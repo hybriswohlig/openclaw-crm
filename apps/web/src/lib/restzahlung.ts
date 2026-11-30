@@ -1,24 +1,24 @@
 /**
- * Wie der Restbetrag nach der Anzahlung bezahlt wird (KV/AB, AGB Kottke § 4 Abs. 4 und § 7).
+ * Wie der Restbetrag nach der Anzahlung vor Ort bezahlt wird (KV/AB, AGB Kottke § 4 Abs. 4 und § 7).
  * Liegt in `quotations.document_details.restzahlung` und geht als
- * `document_details.restzahlung` an die VPS-Vorlage. Fehlt der Wert, gilt der
- * Standardtext: bar oder Echtzeitüberweisung direkt nach Abschluss.
+ * `document_details.restzahlung` an die VPS-Vorlage; das Kundenportal zeigt denselben Satz.
+ * Fehlt der Wert, gilt der Standard: bar oder Echtzeitüberweisung direkt nach Abschluss.
  *
  * - bar: komplett bar an die Crew vor Ort
  * - echtzeit: komplett per Echtzeitüberweisung, solange die Crew vor Ort ist
  * - bar_echtzeit: `barEur` bar, der Rest per Echtzeitüberweisung
- * - rechnung: Zahlung im Nachgang auf Rechnung, `zielTage` Tage Zahlungsziel
+ *
+ * Ein späteres Zahlungsziel („auf Rechnung“) gibt es bewusst nicht: Fälligkeit
+ * (`faelligAm`), Mahnlauf und Portal gehen vom Tag des Einsatzes aus.
  */
-export type RestzahlungArt = "bar" | "echtzeit" | "bar_echtzeit" | "rechnung";
+export type RestzahlungArt = "bar" | "echtzeit" | "bar_echtzeit";
 
 export interface Restzahlung {
   art: RestzahlungArt;
   barEur?: number;
-  zielTage?: number;
 }
 
-export const RESTZAHLUNG_ARTEN: readonly RestzahlungArt[] = ["bar", "echtzeit", "bar_echtzeit", "rechnung"];
-export const ZIEL_TAGE_STANDARD = 14;
+export const RESTZAHLUNG_ARTEN: readonly RestzahlungArt[] = ["bar", "echtzeit", "bar_echtzeit"];
 
 export class RestzahlungFehler extends Error {}
 
@@ -29,7 +29,7 @@ export class RestzahlungFehler extends Error {}
 export function restzahlungPruefen(wert: unknown): Restzahlung | null {
   if (wert == null) return null;
   if (typeof wert !== "object") throw new RestzahlungFehler("restzahlung muss ein Objekt oder null sein.");
-  const { art, barEur, zielTage } = wert as Record<string, unknown>;
+  const { art, barEur } = wert as Record<string, unknown>;
   if (!RESTZAHLUNG_ARTEN.includes(art as RestzahlungArt)) {
     throw new RestzahlungFehler(`restzahlung.art muss eines von ${RESTZAHLUNG_ARTEN.join(" | ")} sein.`);
   }
@@ -38,19 +38,35 @@ export function restzahlungPruefen(wert: unknown): Restzahlung | null {
     if (!Number.isFinite(bar) || bar <= 0) throw new RestzahlungFehler("Bitte den Baranteil in Euro angeben (größer als 0).");
     return { art, barEur: Math.round(bar * 100) / 100 };
   }
-  if (art === "rechnung") {
-    const tage = zielTage == null || zielTage === "" ? ZIEL_TAGE_STANDARD : Number(zielTage);
-    if (!Number.isInteger(tage) || tage < 1 || tage > 60) throw new RestzahlungFehler("Das Zahlungsziel muss zwischen 1 und 60 Tagen liegen.");
-    return { art, zielTage: tage };
-  }
   return { art: art as RestzahlungArt };
 }
 
-/** Wie `restzahlungPruefen`, aber ungültige gespeicherte Werte zählen als Standard (Vorbelegung). */
+/** Wie `restzahlungPruefen`, aber ungültige gespeicherte Werte zählen als Standard (Vorbelegung, Portal). */
 export function restzahlungLesen(wert: unknown): Restzahlung | null {
   try {
     return restzahlungPruefen(wert);
   } catch {
     return null;
+  }
+}
+
+function euro(betrag: number): string {
+  return new Intl.NumberFormat("de-DE", { style: "currency", currency: "EUR" }).format(betrag);
+}
+
+/**
+ * Kundensatz zur vereinbarten Restzahlung, ohne Du/Sie (wie der Standardsatz im Portal).
+ * `null` beim Standard: dann gilt der allgemeine Satz.
+ */
+export function restzahlungSatz(r: Restzahlung | null, umzug: boolean): string | null {
+  if (!r) return null;
+  const wann = umzug ? "am Umzugstag direkt nach dem Umzug" : "am Einsatztag direkt nach dem Einsatz";
+  switch (r.art) {
+    case "bar":
+      return `Der Restbetrag ist ${wann} in bar an das Team vor Ort zu zahlen.`;
+    case "echtzeit":
+      return `Der Restbetrag ist ${wann} per Echtzeitüberweisung zu zahlen, solange das Team vor Ort ist.`;
+    case "bar_echtzeit":
+      return `Vom Restbetrag sind ${wann} ${euro(r.barEur ?? 0)} in bar an das Team vor Ort und der übrige Betrag per Echtzeitüberweisung zu zahlen.`;
   }
 }

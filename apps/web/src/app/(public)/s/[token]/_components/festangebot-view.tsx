@@ -164,7 +164,7 @@ export function FestangebotView({
                   <strong>Anzahlung</strong> {formatPortalMoney(deposit)}
                 </p>
               )}
-              <RestbetragHinweis firmaSlug={ctx.branding.firmaSlug} serviceType={ctx.annahmeRecht.serviceType} />
+              <RestbetragHinweis firmaSlug={ctx.branding.firmaSlug} serviceType={ctx.annahmeRecht.serviceType} restzahlung={ctx.annahmeRecht.restzahlung} />
               {kva.validUntil && (
                 <p className={gueltigkeitAbgelaufen ? "portal-fest-expired" : undefined}>
                   Gültig bis {formatLongDate(kva.validUntil)}

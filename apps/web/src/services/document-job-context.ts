@@ -4,6 +4,7 @@
  * quotation (or accepted KVA snapshot). Receipts come from booked payments.
  */
 import { and, desc, eq, sql } from "drizzle-orm";
+import { restzahlungPruefen, RestzahlungFehler } from "@/lib/restzahlung";
 import { db } from "@/db";
 import { objects } from "@/db/schema/objects";
 import { records } from "@/db/schema/records";
@@ -402,6 +403,15 @@ export async function attachDocumentJobContext(
       quotation?.paymentMethodPreference === "card",
     validUntil: clientDetails.validUntil || storedDetails.validUntil || quotation?.validUntil || undefined,
   };
+  // Restzahlung vom Client (Dialog, MCP) prüfen; ungültig bricht ab statt still auf Standard zu fallen.
+  if (clientDetails.restzahlung !== undefined) {
+    try {
+      details.restzahlung = restzahlungPruefen(clientDetails.restzahlung);
+    } catch (err) {
+      if (err instanceof RestzahlungFehler) throw new Error(err.message);
+      throw err;
+    }
+  }
 
   if (quotation) {
     // AB: Stunden aus der Annahme (der Schnappschuss trägt sie als `stunden`, nicht in documentDetails).

@@ -145,7 +145,7 @@ describe("PATCH /deals/[recordId]/quotation/anzahlung", () => {
   });
 
   it("Restzahlung null setzt auf Standard zurück, ohne Schlüssel bleibt sie unberührt", async () => {
-    mocks.zeilen = [{ id: "q1", documentDetails: { restzahlung: { art: "rechnung", zielTage: 7 } } }];
+    mocks.zeilen = [{ id: "q1", documentDetails: { restzahlung: { art: "echtzeit" } } }];
     await PATCH(patch({ restzahlung: null }), p());
     expect((mocks.updateSet.mock.calls[0][0] as Record<string, unknown>).documentDetails).toEqual({ restzahlung: null });
     await PATCH(patch({ depositRequiredCents: 1000 }), p());
@@ -153,7 +153,7 @@ describe("PATCH /deals/[recordId]/quotation/anzahlung", () => {
   });
 
   it("ungültige Restzahlung → 400, nichts geschrieben", async () => {
-    for (const restzahlung of [{ art: "scheck" }, { art: "bar_echtzeit" }, { art: "rechnung", zielTage: 90 }, "bar"]) {
+    for (const restzahlung of [{ art: "scheck" }, { art: "bar_echtzeit" }, { art: "rechnung", zielTage: 14 }, "bar"]) {
       const res = await PATCH(patch({ restzahlung }), p());
       expect(res.status).toBe(400);
     }
@@ -162,7 +162,7 @@ describe("PATCH /deals/[recordId]/quotation/anzahlung", () => {
 
   it("ohne Quotation: Restzahlung kommt in die neue Zeile", async () => {
     mocks.zeilen = [];
-    await PATCH(patch({ restzahlung: { art: "rechnung" } }), p());
-    expect(mocks.insertValues).toHaveBeenCalledWith(expect.objectContaining({ documentDetails: { restzahlung: { art: "rechnung", zielTage: 14 } } }));
+    await PATCH(patch({ restzahlung: { art: "bar" } }), p());
+    expect(mocks.insertValues).toHaveBeenCalledWith(expect.objectContaining({ documentDetails: { restzahlung: { art: "bar" } } }));
   });
 });

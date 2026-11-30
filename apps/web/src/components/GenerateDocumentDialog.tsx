@@ -28,7 +28,6 @@ import { auftragFuerLeistung, fehltFuerLeistung, listenLink } from "@/lib/kv-vor
 import { anpassungCent, type RechnungAnpassung } from "@/lib/geld";
 import {
   restzahlungPruefen,
-  ZIEL_TAGE_STANDARD,
   type Restzahlung,
   type RestzahlungArt,
 } from "@/lib/restzahlung";
@@ -246,9 +245,13 @@ export function GenerateDocumentDialog({
     prefill?.restzahlung?.art ?? "standard"
   );
   const [restBarEur, setRestBarEur] = useState(prefill?.restzahlung?.barEur ?? 0);
-  const [restZielTage, setRestZielTage] = useState(
-    prefill?.restzahlung?.zielTage ?? ZIEL_TAGE_STANDARD
-  );
+  // Nur eine bewusst geänderte Wahl wird gesendet: alte Einstiege ohne Vorbelegung
+  // (DealDocumentActions, Zeitschätzung) überschreiben die gespeicherte sonst mit Standard.
+  const [restGeaendert, setRestGeaendert] = useState(false);
+  function restWaehlen(art: RestzahlungArt | "standard") {
+    setRestArt(art);
+    setRestGeaendert(true);
+  }
   const [stammkundenrabatt, setStammkundenrabatt] = useState(
     prefill?.stammkundenrabatt ?? false
   );
@@ -391,7 +394,7 @@ export function GenerateDocumentDialog({
   /** null = Standard. Wirft bei ungültigem Baranteil oder Zahlungsziel. */
   function buildRestzahlung(): Restzahlung | null {
     if (restArt === "standard") return null;
-    return restzahlungPruefen({ art: restArt, barEur: restBarEur, zielTage: restZielTage });
+    return restzahlungPruefen({ art: restArt, barEur: restBarEur });
   }
 
   function applyChip(
@@ -413,7 +416,8 @@ export function GenerateDocumentDialog({
       setStartError(`Für diese Leistung fehlt noch: ${fehlt.join(", ")}. Bitte in der Akte unter „Kunde und Adressen“ ergänzen.`);
       return;
     }
-    const mitRestzahlung = documentType === "AB" || documentType === "KV";
+    // Nur Kottke (eigene AGB § 4 Abs. 4); Ceylan behält den Standardsatz.
+    const mitRestzahlung = isKottke && restGeaendert && (documentType === "AB" || documentType === "KV");
     let restzahlung: Restzahlung | null = null;
     if (mitRestzahlung) {
       try {
@@ -432,8 +436,35 @@ export function GenerateDocumentDialog({
       // right payment instructions (girocode for bank, paypal.me URL for
       // PayPal, no payment block for cash). Best-effort: failure here doesn't
       // block PDF generation.
-      // Die Restzahlung geht immer mit (null = Standard), damit AB und Rechnung sie später kennen.
+      // Eine geänderte Restzahlung muss am Angebot gespeichert sein, sonst wichen AB,
+      // Portal und Rechnung vom PDF ab. Nach der Annahme ist sie festgelegt (409).
       if (mitRestzahlung) {
+        let res: Response;
+        try {
+          res = await fetch(`/api/v1/deals/${deal.dealRecordId}/quotation/anzahlung`, {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              ...(anzahlungBetrag > 0
+                ? {
+                    depositRequiredCents: Math.round(anzahlungBetrag * 100),
+                    paymentMethodPreference: anzahlungMethod === "bar" ? "cash" : anzahlungMethod,
+                  }
+                : {}),
+              restzahlung,
+            }),
+          });
+        } catch {
+          throw new Error("Die Restzahlung konnte nicht gespeichert werden. Bitte noch einmal versuchen.");
+        }
+        if (!res.ok) {
+          throw new Error(
+            res.status === 409
+              ? "Der KV ist schon angenommen, die Restzahlung gilt wie angenommen. Für eine Änderung zuerst die Annahme aufheben."
+              : "Die Restzahlung konnte nicht gespeichert werden. Bitte die Angaben prüfen."
+          );
+        }
+      } else if ((documentType === "AB" || documentType === "KV") && anzahlungBetrag > 0) {
         try {
           await fetch(
             `/api/v1/deals/${deal.dealRecordId}/quotation/anzahlung`,
@@ -441,14 +472,9 @@ export function GenerateDocumentDialog({
               method: "PATCH",
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({
-                ...(anzahlungBetrag > 0
-                  ? {
-                      depositRequiredCents: Math.round(anzahlungBetrag * 100),
-                      paymentMethodPreference:
-                        anzahlungMethod === "bar" ? "cash" : anzahlungMethod,
-                    }
-                  : {}),
-                restzahlung,
+                depositRequiredCents: Math.round(anzahlungBetrag * 100),
+                paymentMethodPreference:
+                  anzahlungMethod === "bar" ? "cash" : anzahlungMethod,
               }),
             }
           );
@@ -881,7 +907,7 @@ export function GenerateDocumentDialog({
           </div>
 
           {/* ── Restzahlung nach Abschluss (KV/AB) ─────────────────────── */}
-          {(documentType === "KV" || documentType === "AB") && (
+          {isKottke && (documentType === "KV" || documentType === "AB") && (
             <fieldset className="rounded-lg border border-gray-200 p-3 dark:border-gray-700">
               <legend className="px-1 text-sm font-medium">Restzahlung nach Abschluss</legend>
               <div className="grid grid-cols-3 gap-2">
@@ -889,45 +915,43 @@ export function GenerateDocumentDialog({
                   label="Standard"
                   hint="Bar oder Echtzeit, Kunde wählt"
                   checked={restArt === "standard"}
-                  onChange={() => setRestArt("standard")}
+                  onChange={() => restWaehlen("standard")}
                 />
                 <AnzahlungRadio
                   label="Bar"
                   hint="Crew kassiert alles"
                   checked={restArt === "bar"}
-                  onChange={() => setRestArt("bar")}
+                  onChange={() => restWaehlen("bar")}
                 />
                 <AnzahlungRadio
                   label="Echtzeitüberweisung"
                   hint="Gutschrift vor Abfahrt"
                   checked={restArt === "echtzeit"}
-                  onChange={() => setRestArt("echtzeit")}
+                  onChange={() => restWaehlen("echtzeit")}
                 />
                 <AnzahlungRadio
                   label="Teil bar + Echtzeit"
                   hint="Baranteil festlegen"
                   checked={restArt === "bar_echtzeit"}
-                  onChange={() => setRestArt("bar_echtzeit")}
-                />
-                <AnzahlungRadio
-                  label="Auf Rechnung"
-                  hint="Zahlung im Nachgang"
-                  checked={restArt === "rechnung"}
-                  onChange={() => setRestArt("rechnung")}
+                  onChange={() => restWaehlen("bar_echtzeit")}
                 />
               </div>
               {restArt === "bar_echtzeit" && (
                 <div className="mt-3 grid grid-cols-2 gap-3">
-                  <NumberField label="Davon bar (€)" value={restBarEur} onChange={setRestBarEur} step={50} />
-                </div>
-              )}
-              {restArt === "rechnung" && (
-                <div className="mt-3 grid grid-cols-2 gap-3">
-                  <NumberField label="Zahlungsziel (Tage)" value={restZielTage} onChange={setRestZielTage} step={1} />
+                  <NumberField
+                    label="Davon bar (€)"
+                    value={restBarEur}
+                    onChange={(v) => {
+                      setRestBarEur(v);
+                      setRestGeaendert(true);
+                    }}
+                    step={50}
+                  />
                 </div>
               )}
               <p className="mt-2 text-[11px] leading-relaxed text-gray-500">
                 {restzahlungHinweis(restArt, serviceType === "move" || serviceType === "clearance_move")}
+                {restGeaendert ? "" : " Ohne Klick bleibt die am Angebot gespeicherte Wahl."}
               </p>
             </fieldset>
           )}
@@ -1236,9 +1260,7 @@ function restzahlungHinweis(art: RestzahlungArt | "standard", umzug: boolean): s
     case "echtzeit":
       return `Restbetrag per Echtzeitüberweisung, solange die Crew vor Ort ist. Es zählt die Gutschrift auf dem Konto, ein Screenshot der Bank-App reicht nicht.${gut}`;
     case "bar_echtzeit":
-      return `Der Baranteil geht direkt an die Crew, der Rest per Echtzeitüberweisung. Das PDF nennt beide Beträge.${gut}`;
-    case "rechnung":
-      return "Restbetrag im Nachgang auf Rechnung. Die Rechnung übernimmt das Zahlungsziel. Vor Ort gibt es dann kein Druckmittel mehr, also nur für verlässliche Kunden.";
+      return `Der Baranteil geht direkt an die Crew, der Rest per Echtzeitüberweisung. KV, AB und Kundenportal nennen den Baranteil.${gut}`;
     default:
       return "Restbetrag direkt nach Abschluss, bar oder per Echtzeitüberweisung (AGB § 4).";
   }
