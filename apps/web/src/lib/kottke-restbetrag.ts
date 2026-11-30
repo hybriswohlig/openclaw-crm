@@ -16,6 +16,9 @@ export function portalRestbetragSatz(
   const umzug = serviceType == null || serviceType === "move";
   const vereinbart = restzahlungSatz(restzahlung ?? null, umzug);
   if (vereinbart) return vereinbart;
-  const satz = kottkeRestbetragSatz(umzug);
-  return firmaSlug === "kottke" ? satz.replace("(bar oder Überweisung)", "(bar oder Echtzeitüberweisung)") : satz;
+  if (firmaSlug !== "kottke") return kottkeRestbetragSatz(umzug);
+  // Kottke: Zug um Zug bei Ablieferung und Echtzeitüberweisung (AGB § 4 Abs. 3 und 4).
+  return umzug
+    ? "Der Restbetrag ist am Umzugstag bei Ablieferung fällig, auf Verlangen vor dem Entladen der letzten Teile (bar oder Echtzeitüberweisung)."
+    : "Der Restbetrag ist am Einsatztag direkt nach dem Einsatz fällig (bar oder Echtzeitüberweisung).";
 }

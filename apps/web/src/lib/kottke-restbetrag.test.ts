@@ -6,8 +6,9 @@ describe("portalRestbetragSatz", () => {
   const echtzeit = (satz: string) => satz.replace("(bar oder Überweisung)", "(bar oder Echtzeitüberweisung)");
 
   it("Kottke Umzug: am Umzugstag, bar oder Echtzeitüberweisung (AGB § 4 Abs. 4)", () => {
-    expect(portalRestbetragSatz("kottke", "move")).toBe(echtzeit(KOTTKE_RESTBETRAG_UMZUG));
-    expect(portalRestbetragSatz("kottke", null)).toBe(echtzeit(KOTTKE_RESTBETRAG_UMZUG));
+    const satz = "Der Restbetrag ist am Umzugstag bei Ablieferung fällig, auf Verlangen vor dem Entladen der letzten Teile (bar oder Echtzeitüberweisung).";
+    expect(portalRestbetragSatz("kottke", "move")).toBe(satz);
+    expect(portalRestbetragSatz("kottke", null)).toBe(satz);
   });
 
   it("Kottke Küche und Entrümpelung: Einsatztag, ohne das Wort Umzug", () => {

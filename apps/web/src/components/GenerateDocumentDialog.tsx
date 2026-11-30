@@ -417,8 +417,10 @@ export function GenerateDocumentDialog({
       return;
     }
     // Nur Kottke (eigene AGB § 4 Abs. 4); Ceylan behält den Standardsatz.
-    const mitRestzahlung = isKottke && restGeaendert && (documentType === "AB" || documentType === "KV");
+    // Gesendet wird nur, was vom gespeicherten Stand abweicht: ein Klick auf die schon
+    // gewählte Option darf die AB nach der Annahme nicht blockieren (409).
     let restzahlung: Restzahlung | null = null;
+    let mitRestzahlung = isKottke && restGeaendert && (documentType === "AB" || documentType === "KV");
     if (mitRestzahlung) {
       try {
         restzahlung = buildRestzahlung();
@@ -426,6 +428,7 @@ export function GenerateDocumentDialog({
         setStartError(err instanceof Error ? err.message : "Restzahlung ist ungültig.");
         return;
       }
+      mitRestzahlung = JSON.stringify(restzahlung) !== JSON.stringify(prefill?.restzahlung ?? null);
     }
     setSubmitting(true);
     setStartError(null);
@@ -1256,13 +1259,15 @@ function restzahlungHinweis(art: RestzahlungArt | "standard", umzug: boolean): s
   const gut = umzug ? " Bis dahin darf das Umzugsgut im Fahrzeug bleiben (AGB § 7)." : "";
   switch (art) {
     case "bar":
-      return `Der ganze Restbetrag wird direkt nach Abschluss bar an die Crew gezahlt.${gut}`;
+      return `Der ganze Restbetrag wird bar an die Crew gezahlt${umzug ? ", auf Verlangen vor dem Entladen der letzten Teile" : " direkt nach Abschluss"}.${gut}`;
     case "echtzeit":
       return `Restbetrag per Echtzeitüberweisung, solange die Crew vor Ort ist. Es zählt die Gutschrift auf dem Konto, ein Screenshot der Bank-App reicht nicht.${gut}`;
     case "bar_echtzeit":
-      return `Der Baranteil geht direkt an die Crew, der Rest per Echtzeitüberweisung. KV, AB und Kundenportal nennen den Baranteil.${gut}`;
+      return `Der Baranteil geht direkt an die Crew, der Rest per Echtzeitüberweisung. Den Baranteil kleiner als den Restbetrag wählen, sonst gilt alles bar.${gut}`;
     default:
-      return "Restbetrag direkt nach Abschluss, bar oder per Echtzeitüberweisung (AGB § 4).";
+      return umzug
+        ? "Restbetrag bei Ablieferung, auf Verlangen vor dem Entladen der letzten Teile, bar oder per Echtzeitüberweisung (AGB § 4)."
+        : "Restbetrag direkt nach Abschluss, bar oder per Echtzeitüberweisung (AGB § 4).";
   }
 }
 

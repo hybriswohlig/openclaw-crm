@@ -60,7 +60,10 @@ function euro(betrag: number): string {
  */
 export function restzahlungSatz(r: Restzahlung | null, umzug: boolean): string | null {
   if (!r) return null;
-  const wann = umzug ? "am Umzugstag direkt nach dem Umzug" : "am Einsatztag direkt nach dem Einsatz";
+  // Umzug: Zug um Zug bei Ablieferung (AGB § 4 Abs. 3, § 7 Abs. 2), nicht erst „nach dem Umzug“.
+  const wann = umzug
+    ? "am Umzugstag bei Ablieferung, auf Verlangen vor dem Entladen der letzten Teile,"
+    : "am Einsatztag direkt nach dem Einsatz";
   switch (r.art) {
     case "bar":
       return `Der Restbetrag ist ${wann} in bar an das Team vor Ort zu zahlen.`;
