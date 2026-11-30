@@ -8,6 +8,7 @@ import type { PrefilledPreise } from "@/components/GenerateDocumentDialog";
 import { festpreisAlsPauschale, istBepreist } from "@/lib/festpreis-posten";
 import { stundenAngebotAus, type PortalStundenAngebot } from "@openclaw-crm/customer-portal-core";
 import { isKottkeFirma } from "@/lib/kottke-crm-renderer";
+import { restzahlungLesen } from "@/lib/restzahlung";
 
 /** Die Felder des Angebots (`GET /deals/{id}/quotation`), die die Vorbelegung liest. */
 export interface Angebot {
@@ -24,7 +25,7 @@ export interface Angebot {
   /** Gesperrte Kalkulationsversion, aus der die Preise stammen (Plan 5a). */
   calculationVersionId?: string | null;
   /** Plan 5b: `document_details.stunden` beim Stunden-KV aus der Version. */
-  documentDetails?: { stunden?: unknown } | null;
+  documentDetails?: { stunden?: unknown; restzahlung?: unknown } | null;
 }
 
 /**
@@ -190,6 +191,8 @@ export function vorbelegungAusAngebot(
           ? "bank_transfer"
           : "bar";
   }
+  const restzahlung = restzahlungLesen(q.documentDetails?.restzahlung);
+  if (restzahlung) prefill.restzahlung = restzahlung;
   if (!q.isVariable && q.fixedPrice && Number(q.fixedPrice) > 0) {
     if (firma === "ceylan") {
       prefill.modell = "pauschale";

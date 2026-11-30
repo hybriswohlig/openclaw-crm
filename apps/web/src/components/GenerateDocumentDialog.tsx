@@ -26,6 +26,12 @@ import {
 import type { VpsPreise } from "@/lib/angebot-vorbelegung";
 import { auftragFuerLeistung, fehltFuerLeistung, listenLink } from "@/lib/kv-vorpruefung";
 import { anpassungCent, type RechnungAnpassung } from "@/lib/geld";
+import {
+  restzahlungPruefen,
+  ZIEL_TAGE_STANDARD,
+  type Restzahlung,
+  type RestzahlungArt,
+} from "@/lib/restzahlung";
 
 export type Firma = "kottke" | "ceylan";
 
@@ -90,6 +96,8 @@ export interface PrefilledPreise {
   pauschaleBetragCeylan?: number;
   anzahlungBar?: number;
   anzahlungMethod?: AnzahlungMethod;
+  /** Gespeicherte Restzahlung am Angebot (`document_details.restzahlung`). */
+  restzahlung?: Restzahlung;
   stammkundenrabatt?: boolean;
   /**
    * Quotation aus einer gesperrten Kalkulationsversion: beim KV zeigt der Dialog
@@ -233,6 +241,14 @@ export function GenerateDocumentDialog({
   const [anzahlungMethod, setAnzahlungMethod] = useState<AnzahlungMethod>(
     prefill?.anzahlungMethod ?? "bar"
   );
+  // Restzahlung nach Abschluss (AGB Kottke § 4 Abs. 4): Standard, bar, Echtzeit, Teil bar + Echtzeit, auf Rechnung.
+  const [restArt, setRestArt] = useState<RestzahlungArt | "standard">(
+    prefill?.restzahlung?.art ?? "standard"
+  );
+  const [restBarEur, setRestBarEur] = useState(prefill?.restzahlung?.barEur ?? 0);
+  const [restZielTage, setRestZielTage] = useState(
+    prefill?.restzahlung?.zielTage ?? ZIEL_TAGE_STANDARD
+  );
   const [stammkundenrabatt, setStammkundenrabatt] = useState(
     prefill?.stammkundenrabatt ?? false
   );
@@ -372,6 +388,12 @@ export function GenerateDocumentDialog({
     };
   }
 
+  /** null = Standard. Wirft bei ungültigem Baranteil oder Zahlungsziel. */
+  function buildRestzahlung(): Restzahlung | null {
+    if (restArt === "standard") return null;
+    return restzahlungPruefen({ art: restArt, barEur: restBarEur, zielTage: restZielTage });
+  }
+
   function applyChip(
     status: "offen" | "bezahlt",
     weg: "bar" | "karte" | "bank_transfer" | "paypal" | null,
@@ -391,6 +413,16 @@ export function GenerateDocumentDialog({
       setStartError(`Für diese Leistung fehlt noch: ${fehlt.join(", ")}. Bitte in der Akte unter „Kunde und Adressen“ ergänzen.`);
       return;
     }
+    const mitRestzahlung = documentType === "AB" || documentType === "KV";
+    let restzahlung: Restzahlung | null = null;
+    if (mitRestzahlung) {
+      try {
+        restzahlung = buildRestzahlung();
+      } catch (err) {
+        setStartError(err instanceof Error ? err.message : "Restzahlung ist ungültig.");
+        return;
+      }
+    }
     setSubmitting(true);
     setStartError(null);
 
@@ -400,7 +432,8 @@ export function GenerateDocumentDialog({
       // right payment instructions (girocode for bank, paypal.me URL for
       // PayPal, no payment block for cash). Best-effort: failure here doesn't
       // block PDF generation.
-      if ((documentType === "AB" || documentType === "KV") && anzahlungBetrag > 0) {
+      // Die Restzahlung geht immer mit (null = Standard), damit AB und Rechnung sie später kennen.
+      if (mitRestzahlung) {
         try {
           await fetch(
             `/api/v1/deals/${deal.dealRecordId}/quotation/anzahlung`,
@@ -408,9 +441,14 @@ export function GenerateDocumentDialog({
               method: "PATCH",
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({
-                depositRequiredCents: Math.round(anzahlungBetrag * 100),
-                paymentMethodPreference:
-                  anzahlungMethod === "bar" ? "cash" : anzahlungMethod,
+                ...(anzahlungBetrag > 0
+                  ? {
+                      depositRequiredCents: Math.round(anzahlungBetrag * 100),
+                      paymentMethodPreference:
+                        anzahlungMethod === "bar" ? "cash" : anzahlungMethod,
+                    }
+                  : {}),
+                restzahlung,
               }),
             }
           );
@@ -488,6 +526,7 @@ export function GenerateDocumentDialog({
             serviceType: ausPortalLeistung(serviceType).serviceType,
             mitEntruempelung: ausPortalLeistung(serviceType).mitEntruempelung,
             cardAgreed,
+            ...(mitRestzahlung ? { restzahlung } : {}),
             ...(serviceType === "kitchen_installation"
               ? {
                   kitchen: {
@@ -841,6 +880,58 @@ export function GenerateDocumentDialog({
             )}
           </div>
 
+          {/* ── Restzahlung nach Abschluss (KV/AB) ─────────────────────── */}
+          {(documentType === "KV" || documentType === "AB") && (
+            <fieldset className="rounded-lg border border-gray-200 p-3 dark:border-gray-700">
+              <legend className="px-1 text-sm font-medium">Restzahlung nach Abschluss</legend>
+              <div className="grid grid-cols-3 gap-2">
+                <AnzahlungRadio
+                  label="Standard"
+                  hint="Bar oder Echtzeit, Kunde wählt"
+                  checked={restArt === "standard"}
+                  onChange={() => setRestArt("standard")}
+                />
+                <AnzahlungRadio
+                  label="Bar"
+                  hint="Crew kassiert alles"
+                  checked={restArt === "bar"}
+                  onChange={() => setRestArt("bar")}
+                />
+                <AnzahlungRadio
+                  label="Echtzeitüberweisung"
+                  hint="Gutschrift vor Abfahrt"
+                  checked={restArt === "echtzeit"}
+                  onChange={() => setRestArt("echtzeit")}
+                />
+                <AnzahlungRadio
+                  label="Teil bar + Echtzeit"
+                  hint="Baranteil festlegen"
+                  checked={restArt === "bar_echtzeit"}
+                  onChange={() => setRestArt("bar_echtzeit")}
+                />
+                <AnzahlungRadio
+                  label="Auf Rechnung"
+                  hint="Zahlung im Nachgang"
+                  checked={restArt === "rechnung"}
+                  onChange={() => setRestArt("rechnung")}
+                />
+              </div>
+              {restArt === "bar_echtzeit" && (
+                <div className="mt-3 grid grid-cols-2 gap-3">
+                  <NumberField label="Davon bar (€)" value={restBarEur} onChange={setRestBarEur} step={50} />
+                </div>
+              )}
+              {restArt === "rechnung" && (
+                <div className="mt-3 grid grid-cols-2 gap-3">
+                  <NumberField label="Zahlungsziel (Tage)" value={restZielTage} onChange={setRestZielTage} step={1} />
+                </div>
+              )}
+              <p className="mt-2 text-[11px] leading-relaxed text-gray-500">
+                {restzahlungHinweis(restArt, serviceType === "move" || serviceType === "clearance_move")}
+              </p>
+            </fieldset>
+          )}
+
           {/* Optional free-text / chips: special payment cases (e.g. RE already paid) */}
           <div className="rounded border border-dashed border-gray-300 p-3 dark:border-gray-600">
             <button
@@ -1135,6 +1226,22 @@ function NumberField({
       />
     </label>
   );
+}
+
+function restzahlungHinweis(art: RestzahlungArt | "standard", umzug: boolean): string {
+  const gut = umzug ? " Bis dahin darf das Umzugsgut im Fahrzeug bleiben (AGB § 7)." : "";
+  switch (art) {
+    case "bar":
+      return `Der ganze Restbetrag wird direkt nach Abschluss bar an die Crew gezahlt.${gut}`;
+    case "echtzeit":
+      return `Restbetrag per Echtzeitüberweisung, solange die Crew vor Ort ist. Es zählt die Gutschrift auf dem Konto, ein Screenshot der Bank-App reicht nicht.${gut}`;
+    case "bar_echtzeit":
+      return `Der Baranteil geht direkt an die Crew, der Rest per Echtzeitüberweisung. Das PDF nennt beide Beträge.${gut}`;
+    case "rechnung":
+      return "Restbetrag im Nachgang auf Rechnung. Die Rechnung übernimmt das Zahlungsziel. Vor Ort gibt es dann kein Druckmittel mehr, also nur für verlässliche Kunden.";
+    default:
+      return "Restbetrag direkt nach Abschluss, bar oder per Echtzeitüberweisung (AGB § 4).";
+  }
 }
 
 function AnzahlungRadio({

@@ -10,7 +10,7 @@ const mocks = vi.hoisted(() => ({
   transaction: vi.fn(),
   schritte: [] as string[],
   sperrSql: [] as unknown[],
-  zeilen: [] as { id: string }[],
+  zeilen: [] as { id: string; documentDetails?: Record<string, unknown> | null }[],
   updateSet: vi.fn(),
   insertValues: vi.fn(),
 }));
@@ -133,5 +133,36 @@ describe("PATCH /deals/[recordId]/quotation/anzahlung", () => {
     expect(res.status).toBe(200);
     expect(mocks.schritte).toEqual(["sperre", "annahme", "lesen", "insert"]);
     expect(mocks.insertValues).toHaveBeenCalledWith(expect.objectContaining({ dealRecordId: "deal_1", depositRequiredCents: 2500 }));
+  });
+
+  it("Restzahlung landet in document_details, andere Details bleiben", async () => {
+    mocks.zeilen = [{ id: "q1", documentDetails: { cardAgreed: true, restzahlung: { art: "bar" } } }];
+    const res = await PATCH(patch({ restzahlung: { art: "bar_echtzeit", barEur: 300.004 } }), p());
+    expect(res.status).toBe(200);
+    const set = mocks.updateSet.mock.calls[0][0] as Record<string, unknown>;
+    expect(set.documentDetails).toEqual({ cardAgreed: true, restzahlung: { art: "bar_echtzeit", barEur: 300 } });
+    expect(set).not.toHaveProperty("depositRequiredCents");
+  });
+
+  it("Restzahlung null setzt auf Standard zurück, ohne Schlüssel bleibt sie unberührt", async () => {
+    mocks.zeilen = [{ id: "q1", documentDetails: { restzahlung: { art: "rechnung", zielTage: 7 } } }];
+    await PATCH(patch({ restzahlung: null }), p());
+    expect((mocks.updateSet.mock.calls[0][0] as Record<string, unknown>).documentDetails).toEqual({ restzahlung: null });
+    await PATCH(patch({ depositRequiredCents: 1000 }), p());
+    expect(mocks.updateSet.mock.calls[1][0]).not.toHaveProperty("documentDetails");
+  });
+
+  it("ungültige Restzahlung → 400, nichts geschrieben", async () => {
+    for (const restzahlung of [{ art: "scheck" }, { art: "bar_echtzeit" }, { art: "rechnung", zielTage: 90 }, "bar"]) {
+      const res = await PATCH(patch({ restzahlung }), p());
+      expect(res.status).toBe(400);
+    }
+    expect(mocks.transaction).not.toHaveBeenCalled();
+  });
+
+  it("ohne Quotation: Restzahlung kommt in die neue Zeile", async () => {
+    mocks.zeilen = [];
+    await PATCH(patch({ restzahlung: { art: "rechnung" } }), p());
+    expect(mocks.insertValues).toHaveBeenCalledWith(expect.objectContaining({ documentDetails: { restzahlung: { art: "rechnung", zielTage: 14 } } }));
   });
 });
