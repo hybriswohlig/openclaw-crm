@@ -657,8 +657,9 @@ export async function fotosAbarbeiten(jetzt = new Date()): Promise<Ergebnis[]> {
         : await fotosErkennen(stapel.workspaceId, fotos, { bilderJeBatch: 1, maxBatches: 2 });
       if (!erkannt.ok) fehler = erkannt.error;
       else {
-        if (erkannt.skippedIds.length > 0) {
-          await fotosVormerken(stapel.workspaceId, dealRecordId, null, erkannt.skippedIds);
+        const rest = erkannt.skippedIds ?? [];
+        if (rest.length > 0) {
+          await fotosVormerken(stapel.workspaceId, dealRecordId, null, rest);
         }
         const u = await nacheinander(dealRecordId, () => fotoItemsUebernehmen(stapel.workspaceId, dealRecordId, erkannt.items, erkannt));
         r = { analysiert: erkannt.analyzed, zugeordnet: u.matched, neu: u.added };
