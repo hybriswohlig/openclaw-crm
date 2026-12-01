@@ -81,7 +81,7 @@ import {
   type ChannelType,
 } from "@/components/inbox/compose-whatsapp-modal";
 import { mitAlt } from "@/lib/handy-links";
-import { VerlaufNachladenButton } from "@/components/inbox/verlauf-nachladen-button";
+import { VerlaufNachladenButton } from "@/components/neu/akte/verlauf-nachladen-button";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 

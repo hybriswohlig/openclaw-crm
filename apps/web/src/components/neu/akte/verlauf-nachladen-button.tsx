@@ -7,6 +7,7 @@ import { verlaufNachladenText } from "@/lib/baileys-history-resync";
 /**
  * Asks the CRM to pull older WhatsApp messages for this chat.
  * The server talks to the bridge. This button does not send a message.
+ * Lives under the new UI so the Gespräch panel does not import the old inbox.
  */
 export function VerlaufNachladenButton({
   conversationId,

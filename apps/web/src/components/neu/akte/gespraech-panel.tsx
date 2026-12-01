@@ -13,7 +13,7 @@ import { DokumenteAnsicht } from "./dokumente-ansicht";
 import { Eingabe } from "./eingabe";
 import { EntwurfKarte } from "./entwurf-karte";
 import { FotosAnsicht, FotoVollbild, type Foto } from "./fotos-ansicht";
-import { VerlaufNachladenButton } from "@/components/inbox/verlauf-nachladen-button";
+import { VerlaufNachladenButton } from "./verlauf-nachladen-button";
 import { inhouseVerlaufGespraechId } from "@/lib/gespraech";
 import { fensterZu } from "./gespraech-texte";
 import { GespraechVerlauf, KANAL_LABEL } from "./gespraech-verlauf";
