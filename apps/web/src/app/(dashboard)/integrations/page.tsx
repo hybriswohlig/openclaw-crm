@@ -1133,6 +1133,8 @@ interface ChannelAccount {
     | null;
   baileysOwnJid: string | null;
   baileysLastSeenAt: string | null;
+  /** Null when the bridge has not issued a QR. Used to tell a hung resume apart from a live scan. */
+  baileysQrPayload?: string | null;
   baileysLastDisconnectReason: string | null;
 }
 
@@ -1376,7 +1378,9 @@ function ChannelAccountsSection({ canManage }: { canManage: boolean }) {
   // `repair` clears that account's auth inside the panel (POST /baileys/repair)
   // before the bridge starts, so a logged-out session gets a fresh QR and the
   // row id — and its conversations — stay put.
-  // `resume` only restarts a socket whose creds are still valid. Reactivating
+  // `resume` only restarts a socket whose creds are still valid. A
+  // `connecting` row with no QR that is older than the timeout is `repair`
+  // instead: start() would no-op on that socket. Reactivating
   // here is safe because we do not delete auth; doing it before a repair would
   // let the bridge reconcile the dead session back in.
   async function openPairing(acc: ChannelAccount) {
