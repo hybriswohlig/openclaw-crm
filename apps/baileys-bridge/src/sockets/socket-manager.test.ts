@@ -4,6 +4,7 @@ import type { WASocket } from "baileys";
 import { PERSIST_DEBOUNCE_MS } from "../auth-state/crm-auth-state.js";
 import type { CrmClient, PairingPayload } from "../lib/crm-client.js";
 import { createLogger } from "../lib/logger.js";
+import { BAILEYS_CONNECTION_FAILURE_LIMIT } from "./lifecycle.js";
 import { SocketManager } from "./socket-manager.js";
 
 const A = "82027c02-f0da-49db-923a-12a1d0f9a552";
@@ -80,16 +81,23 @@ describe("SocketManager.reset", () => {
     const opened: Array<{
       meId: string | null;
       syncFullHistory: boolean;
+      version: string | null;
+      browserSet: boolean;
       sock: ReturnType<typeof fakeSocket>;
     }> = [];
     const manager = new SocketManager({
       crm,
       log,
+      async resolveWaVersion() {
+        return { version: [2, 3000, 1056491763], isLatest: true };
+      },
       openSocket(config) {
         const sock = fakeSocket();
         opened.push({
           meId: config.auth?.creds?.me?.id ?? null,
           syncFullHistory: config.syncFullHistory === true,
+          version: config.version ? config.version.join(".") : null,
+          browserSet: config.browser != null,
           sock,
         });
         return sock as unknown as WASocket;
@@ -126,6 +134,8 @@ describe("SocketManager.reset", () => {
     assert.deepEqual(blobs.get(B), { creds: { me: { id: "session-b" } }, keys: {} });
 
     assert.equal(opened.length, 3);
+    assert.equal(opened.every((row) => row.version === "2.3000.1056491763"), true);
+    assert.equal(opened.every((row) => row.browserSet === false), true);
     const fresh = opened[2];
     assert.ok(fresh);
     assert.equal(fresh.meId, null);
@@ -158,5 +168,158 @@ describe("SocketManager.reset", () => {
     assert.equal(opened.length, 3);
     assert.equal(opened[1]?.sock.ended, false);
     assert.equal(fresh.sock.ended, false);
+  });
+});
+
+describe("SocketManager connection failure", () => {
+  afterEach(() => {
+    mock.timers.reset();
+  });
+
+  it("passes the fetched WhatsApp version, leaves the browser default, and stops after 10 failures", async () => {
+    mock.timers.enable({ apis: ["setTimeout"] });
+    const pairings: PairingPayload[] = [];
+    const crm = {
+      async getAuthState() {
+        return null;
+      },
+      async putAuthState() {},
+      async getHistoryCursor() {
+        return { supported: false, historySince: null };
+      },
+      async postPairing(payload: PairingPayload) {
+        pairings.push(payload);
+      },
+    } as unknown as CrmClient;
+    const opened: Array<{ version: string | null; browserSet: boolean; sock: ReturnType<typeof fakeSocket> }> = [];
+    let fetches = 0;
+    const manager = new SocketManager({
+      crm,
+      log: createLogger("silent"),
+      async resolveWaVersion() {
+        fetches += 1;
+        return { version: [2, 3000, 1056491763], isLatest: true };
+      },
+      openSocket(config) {
+        const sock = fakeSocket();
+        opened.push({
+          version: config.version ? config.version.join(".") : null,
+          browserSet: config.browser != null,
+          sock,
+        });
+        return sock as unknown as WASocket;
+      },
+    });
+
+    await manager.start(A);
+    const failure = {
+      connection: "close",
+      lastDisconnect: {
+        error: { message: "Connection Failure", output: { statusCode: 405 } },
+      },
+    };
+    for (let n = 1; n <= BAILEYS_CONNECTION_FAILURE_LIMIT - 1; n += 1) {
+      await opened.at(-1)!.sock.emit("connection.update", failure);
+      mock.timers.tick(80_000);
+      await tick();
+      await tick();
+      assert.equal(opened.length, n + 1);
+    }
+    await opened.at(-1)!.sock.emit("connection.update", failure);
+    mock.timers.tick(80_000);
+    await tick();
+    await tick();
+
+    assert.equal(opened.length, BAILEYS_CONNECTION_FAILURE_LIMIT);
+    assert.equal(fetches, 1);
+    assert.equal(opened.every((row) => row.version === "2.3000.1056491763" && row.browserSet === false), true);
+    const errors = pairings.filter((row) => row.status === "error");
+    assert.equal(errors.length, 1);
+    assert.equal(errors[0]?.accountId, A);
+    assert.match(errors[0]?.disconnectReason ?? "", /Code 405/);
+    assert.match(errors[0]?.disconnectReason ?? "", /10 Versuchen/);
+    assert.equal(pairings.some((row) => row.accountId === B), false);
+  });
+
+  it("still opens a socket when the version lookup throws, without pinning a browser", async () => {
+    const opened: Array<{ version: string | null; browserSet: boolean }> = [];
+    const manager = new SocketManager({
+      crm: {
+        async getAuthState() {
+          return null;
+        },
+        async putAuthState() {},
+        async getHistoryCursor() {
+          return { supported: false, historySince: null };
+        },
+        async postPairing() {},
+      } as unknown as CrmClient,
+      log: createLogger("silent"),
+      async resolveWaVersion() {
+        throw new Error("github down");
+      },
+      openSocket(config) {
+        opened.push({
+          version: config.version ? config.version.join(".") : null,
+          browserSet: config.browser != null,
+        });
+        return fakeSocket() as unknown as WASocket;
+      },
+    });
+    await manager.start(A);
+    assert.deepEqual(opened, [{ version: null, browserSet: false }]);
+  });
+
+  it("resets the streak on a different close, so only consecutive failures stop the socket", async () => {
+    mock.timers.enable({ apis: ["setTimeout"] });
+    const pairings: PairingPayload[] = [];
+    const socks: Array<ReturnType<typeof fakeSocket>> = [];
+    const manager = new SocketManager({
+      crm: {
+        async getAuthState() {
+          return null;
+        },
+        async putAuthState() {},
+        async getHistoryCursor() {
+          return { supported: false, historySince: null };
+        },
+        async postPairing(payload: PairingPayload) {
+          pairings.push(payload);
+        },
+      } as unknown as CrmClient,
+      log: createLogger("silent"),
+      async resolveWaVersion() {
+        return { version: [2, 3000, 1056491763], isLatest: true };
+      },
+      openSocket() {
+        const sock = fakeSocket();
+        socks.push(sock);
+        return sock as unknown as WASocket;
+      },
+    });
+    await manager.start(A);
+    const failure = {
+      connection: "close",
+      lastDisconnect: {
+        error: { message: "Connection Failure", output: { statusCode: 405 } },
+      },
+    };
+    async function closeAndWait(payload: unknown) {
+      await socks.at(-1)!.emit("connection.update", payload);
+      mock.timers.tick(80_000);
+      await tick();
+      await tick();
+    }
+    await closeAndWait(failure);
+    await closeAndWait({
+      connection: "close",
+      lastDisconnect: { error: { message: "Timed Out", output: { statusCode: 408 } } },
+    });
+    for (let n = 0; n < BAILEYS_CONNECTION_FAILURE_LIMIT - 1; n += 1) {
+      await closeAndWait(failure);
+    }
+    // Initial socket, the first failure, the timeout, then nine more failures.
+    assert.equal(socks.length, 1 + 1 + 1 + (BAILEYS_CONNECTION_FAILURE_LIMIT - 1));
+    assert.equal(pairings.some((row) => row.status === "error"), false);
   });
 });

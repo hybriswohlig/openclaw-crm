@@ -28,9 +28,11 @@ import {
 import {
   BAILEYS_RESUME_GIVE_UP_MS,
   classifyDisconnect,
+  isConnectionFailure,
   pushPairingUpdate,
   resumeConnectGaveUp,
 } from "./lifecycle.js";
+import { resolveWaWebVersion, type ResolvedWaVersion } from "./wa-version.js";
 
 interface Entry {
   accountId: string;
@@ -56,6 +58,8 @@ interface Entry {
   // Bumped by stop/reset so a close or reconnect from the socket we just
   // ended cannot overwrite the next spawn for this same account.
   epoch: number;
+  /** Consecutive CB:failure ("Connection Failure") closes. Reset by any other result. */
+  connectionFailureStreak: number;
 }
 
 type OpenSocket = (config: Parameters<typeof makeWASocket>[0]) => WASocket;
@@ -68,6 +72,11 @@ export interface SocketManagerOptions {
    * without opening a WhatsApp socket.
    */
   openSocket?: OpenSocket;
+  /**
+   * Test seam. Production calls fetchLatestBaileysVersion. Tests pass a
+   * stub so the suite does not call GitHub.
+   */
+  resolveWaVersion?: () => Promise<ResolvedWaVersion>;
 }
 
 export class SocketManager {
@@ -75,6 +84,9 @@ export class SocketManager {
   private readonly crm: CrmClient;
   private readonly log: Logger;
   private readonly openSocket: OpenSocket;
+  private readonly resolveWaVersion: () => Promise<ResolvedWaVersion>;
+  /** Cached after a lookup that actually returned a tuple. */
+  private cachedWaVersion: ResolvedWaVersion | null = null;
   /** WhatsApp ids this process just sent. History catch-up must not re-ingest them. */
   private readonly bridgeSendIds = new Set<string>();
 
@@ -82,6 +94,7 @@ export class SocketManager {
     this.crm = opts.crm;
     this.log = opts.log;
     this.openSocket = opts.openSocket ?? ((config) => makeWASocket(config));
+    this.resolveWaVersion = opts.resolveWaVersion ?? resolveWaWebVersion;
   }
 
   has(accountId: string): boolean {
@@ -120,11 +133,13 @@ export class SocketManager {
       resumeAbandoned: false,
       resumeWatch: null,
       epoch: 0,
+      connectionFailureStreak: 0,
     };
     entry.status = "starting";
     entry.lastError = null;
     entry.stopRequested = false;
     entry.resumeAbandoned = false;
+    entry.connectionFailureStreak = 0;
     this.entries.set(accountId, entry);
     await this.spawnSocket(entry);
   }
@@ -278,6 +293,26 @@ export class SocketManager {
 
   // ── private ───────────────────────────────────────────────────────────
 
+  private async currentWaVersion(): Promise<ResolvedWaVersion> {
+    if (this.cachedWaVersion?.version) return this.cachedWaVersion;
+    try {
+      const resolved = await this.resolveWaVersion();
+      if (resolved.version) {
+        this.cachedWaVersion = resolved;
+        this.log.info(
+          { version: resolved.version.join("."), latest: resolved.isLatest },
+          "[manager] whatsapp web version",
+        );
+      } else {
+        this.log.warn("[manager] whatsapp web version unavailable, using library default");
+      }
+      return resolved;
+    } catch (err) {
+      this.log.warn({ err }, "[manager] whatsapp web version lookup failed");
+      return { isLatest: false };
+    }
+  }
+
   private rememberBridgeSend(id: string): void {
     this.bridgeSendIds.add(id);
     if (this.bridgeSendIds.size <= 4000) return;
@@ -385,6 +420,8 @@ export class SocketManager {
 
       const cursor = await this.crm.getHistoryCursor(accountId);
       if (stale()) return;
+      const waVersion = await this.currentWaVersion();
+      if (stale()) return;
       // `registered` stays false on restored sessions in this deployment.
       // A missing `me` id is the fresh-pair case that still needs a QR.
       const freshPair = !authState.state.creds.me?.id;
@@ -409,6 +446,9 @@ export class SocketManager {
       }
 
       const sock = this.openSocket({
+        // Browser stays the library default (macOS / Chrome). The handshake
+        // rejection is the client revision, not that platform string.
+        ...(waVersion.version ? { version: waVersion.version } : {}),
         auth: authState.state,
         logger: accountLog as never,
         printQRInTerminal: false,
@@ -454,6 +494,7 @@ export class SocketManager {
         if (qr) {
           this.clearResumeWatch(entry);
           entry.resumeAbandoned = false;
+          entry.connectionFailureStreak = 0;
           entry.status = "awaiting_qr";
           await pushPairingUpdate(
             { accountId, crm: this.crm, log: accountLog },
@@ -472,6 +513,7 @@ export class SocketManager {
         if (connection === "open") {
           this.clearResumeWatch(entry);
           entry.resumeAbandoned = false;
+          entry.connectionFailureStreak = 0;
           entry.status = "connected";
           entry.retryCount = 0;
           entry.lastError = null;
@@ -492,7 +534,16 @@ export class SocketManager {
             entry.status = "error";
             return;
           }
-          const decision = classifyDisconnect(lastDisconnect, entry.retryCount);
+          if (isConnectionFailure(lastDisconnect)) {
+            entry.connectionFailureStreak += 1;
+          } else {
+            entry.connectionFailureStreak = 0;
+          }
+          const decision = classifyDisconnect(
+            lastDisconnect,
+            entry.retryCount,
+            entry.connectionFailureStreak,
+          );
           if (decision.action === "stop_logged_out") {
             entry.status = "logged_out";
             try {
