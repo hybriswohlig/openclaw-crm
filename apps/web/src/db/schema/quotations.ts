@@ -146,6 +146,16 @@ export interface QuotationDocumentDetails {
   reference?: string;
   /** Plan 5b: Stunden-KV aus der gesperrten Version (Entscheidung 7). Fehlt bei Festpreis und altem Stunden-KV. */
   stunden?: StundenAngebot;
+  /**
+   * KV trotz fehlender Belade- oder Entladeadresse. Wer, wann und mit welchem Grund
+   * bestätigt hat, dass der Preis auf Annahmen beruht.
+   */
+  adresseRisiko?: {
+    userId: string | null;
+    quelle: "mensch" | "agent";
+    zeit: string;
+    grund: string;
+  };
 }
 
 /** Annahmen, auf denen der Angebotspreis beruht (siehe quotations-Spalte). */

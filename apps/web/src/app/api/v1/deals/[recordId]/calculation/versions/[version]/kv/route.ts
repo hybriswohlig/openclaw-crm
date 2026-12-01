@@ -29,7 +29,11 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ rec
   const version = versionAusPfad(segment);
   if (version === null) return ungueltigeVersion();
 
-  const body = (await req.json().catch(() => ({}))) as { copy?: unknown } | null;
+  const body = (await req.json().catch(() => ({}))) as {
+    copy?: unknown;
+    allowMissingAddress?: unknown;
+    reason?: unknown;
+  } | null;
   let copy;
   try {
     copy = parseDocumentCopy(body?.copy, "KV");
@@ -44,6 +48,9 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ rec
       version,
       copy,
       updatedBy: ctx.userId,
+      allowMissingAddress: body?.allowMissingAddress === true,
+      reason: typeof body?.reason === "string" ? body.reason : null,
+      durchAgent: ctx.authMethod === "api_key",
     });
     return success(r);
   } catch (err) {

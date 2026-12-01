@@ -1544,6 +1544,8 @@ function anpassungText(u: AlteUebersteuerung, v: VersionsZeile): string {
       return `${HEBEL_TEXT[u.key as HebelArt] ?? u.key}: ${u.wert === true ? "einrechnen, nicht einzeln zeigen" : "wieder einzeln"}`;
     case "festpreis":
       return `Festpreis: ${euroText(cent(zahl(u.wert) ?? 0))}`;
+    case "adresse_risiko":
+      return `KV ohne Adresse: ${u.grund}`;
     case "montage": {
       const w = u.wert && typeof u.wert === "object" && "positionen" in u.wert ? (u.wert as MontageWert).positionen : {};
       const seiten = Object.values(w).flatMap((x) => [x.abbau, x.aufbau]);

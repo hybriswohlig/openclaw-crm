@@ -148,6 +148,40 @@ describe("quotation mapping", () => {
     expect(text).toContain("400,00");
   });
 
+  it("fehlende Einzugsadresse bleibt „Adresse folgt“ und übernimmt die Auszugsstraße nicht", async () => {
+    const { html, text } = await rendered({
+      kind: "KV",
+      deal: {
+        ...deal,
+        fromAddress: "Königstr. 1, 70173 Stuttgart",
+        toAddress: "Adresse folgt",
+      },
+      quotation: priceSourceFromStored(quotation()),
+    });
+    expect(html).toContain("Auszug");
+    expect(html).toContain("Königstr. 1, 70173 Stuttgart");
+    expect(html).toContain("Einzug");
+    expect(html).toContain("Adresse folgt");
+    expect(text).toContain("Auszug: Königstr. 1, 70173 Stuttgart");
+    expect(text).toContain("Einzug: Adresse folgt");
+    expect(text).not.toContain("Einzug: Königstr");
+  });
+
+  it("ohne beide Adressen entfallen die Zeilen, statt eine Straße zu erfinden", async () => {
+    const { html, text } = await rendered({
+      kind: "KV",
+      deal: { ...deal, fromAddress: undefined, toAddress: undefined },
+      quotation: priceSourceFromStored(quotation()),
+    });
+    expect(html).not.toContain("Auszug");
+    expect(html).not.toContain("Einzug");
+    expect(text).not.toContain("Auszug:");
+    expect(text).not.toContain("Einzug:");
+    expect(text).not.toContain("Königstr");
+    expect(text).not.toContain("Gartenweg");
+    expect(text).toContain("1.847,65");
+  });
+
   it("prints positions when they add up to the fixed price", async () => {
     const { model, html } = await rendered({
       kind: "KV",

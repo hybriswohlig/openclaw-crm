@@ -446,6 +446,9 @@ async function dispatch(client: CrmClient, name: string, args: Args): Promise<un
             ...(copy && typeof copy === "object" ? { copy } : {}),
             notifyCustomer: bool(args.notifyCustomer) === true,
             ...dueDateBody(args.dueDate ?? args.rechnungFaelligAm),
+            ...(bool(args.allowMissingAddress) === true
+              ? { allowMissingAddress: true, reason: str(args.reason ?? "") }
+              : {}),
           },
         }
       );

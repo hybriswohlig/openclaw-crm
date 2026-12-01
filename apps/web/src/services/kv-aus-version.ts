@@ -11,6 +11,8 @@
  */
 import type { DocumentCopy } from "@openclaw-crm/document-templates";
 import { angebotPasstZuVersion, type AngebotsWahl, type Plan5Schalter, type VersionsPreise } from "@/lib/angebot-wahl";
+import { fehlendeAdressen } from "@/lib/kalkulation-annahmen";
+import { ADRESSE_RISIKO_TEXT } from "@/lib/kalkulation-p15";
 import { versionsPreiseAusZeile } from "@/lib/kalkulation-versionen";
 import { ohnePreisangaben } from "@/lib/ohne-preisangaben";
 import type { DealDocumentMeta } from "@/services/deal-documents";
@@ -22,7 +24,7 @@ export type KvAusVersionErgebnis =
   | { renderer: "vps"; hinweis: string };
 
 type VersionFuerKv = Pick<VersionsZeile, "id" | "status"> &
-  Partial<Pick<VersionsZeile, "pricingMode" | "priceCents" | "kvItems" | "packagePrices" | "dayPrices">>;
+  Partial<Pick<VersionsZeile, "pricingMode" | "priceCents" | "kvItems" | "packagePrices" | "dayPrices" | "rechnerRequest" | "overrides">>;
 
 export interface KvAusVersionOptionen {
   ladeVersion?: (ws: string, deal: string, version: number) => Promise<VersionFuerKv | null>;
@@ -97,7 +99,16 @@ function textOhnePreise(copy: DocumentCopy | undefined): DocumentCopy {
 }
 
 export async function kvAusVersion(
-  input: { workspaceId: string; dealRecordId: string; version: number; copy?: DocumentCopy; updatedBy: string | null },
+  input: {
+    workspaceId: string;
+    dealRecordId: string;
+    version: number;
+    copy?: DocumentCopy;
+    updatedBy: string | null;
+    allowMissingAddress?: boolean;
+    reason?: string | null;
+    durchAgent?: boolean;
+  },
   optionen: KvAusVersionOptionen = {}
 ): Promise<KvAusVersionErgebnis> {
   const d = await abhaengigkeiten(optionen);
@@ -149,6 +160,14 @@ export async function kvAusVersion(
       hinweis: `Kottke-KV über „Dokument erzeugen“ erstellen; die Preise kommen aus Version v${n}.`,
     };
   }
+  if (version.rechnerRequest) {
+    const offen = fehlendeAdressen(version.rechnerRequest);
+    const bestaetigt = (version.overrides ?? []).some((u) => u.art === "adresse_risiko" && u.key === "kv" && u.wert !== null);
+    const grund = typeof input.reason === "string" ? input.reason.trim() : "";
+    if ((offen.beladen || offen.entladen) && !bestaetigt && (input.allowMissingAddress !== true || grund.length < 3)) {
+      throw new VersionsFehler("ADRESSE_FEHLT", ADRESSE_RISIKO_TEXT);
+    }
+  }
 
   const gespeichert = await d.speichereKv({
     workspaceId,
@@ -157,6 +176,9 @@ export async function kvAusVersion(
     copy: textOhnePreise(input.copy),
     notifyCustomer: false,
     updatedBy: input.updatedBy,
+    ...(input.allowMissingAddress === true
+      ? { allowMissingAddress: true as const, adresseRisikoGrund: input.reason ?? null, durchAgent: input.durchAgent === true }
+      : {}),
     // Bis zum Rendern kann eine andere Version gesperrt oder der Preis von Hand
     // geändert worden sein: gespeichert wird nur, was aus genau dieser Version kommt.
     pruefeVersion: async (gerendert) => {

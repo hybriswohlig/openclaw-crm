@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import type { KostenPosten } from "@/services/rechner/client";
 import { prozentText, punkteText, reglerTexte, reglerZustand } from "./regler";
 import { euroText, kartenAnzeige, type KalkulationJson, type KalkulationsStatus } from "./anzeige";
+import { ADRESSE_RISIKO_TEXT } from "@/lib/kalkulation-p15";
 
 interface Antwort {
   status: KalkulationsStatus;
@@ -87,11 +88,32 @@ export function KalkulationKarte({ recordId, onUebernommen }: { recordId: string
     if (spanne && !window.confirm(`Nur eine Spanne vorhanden. Obergrenze ${obergrenze} als Festpreis ins Angebot übernehmen?`)) return;
     setArbeitet("uebernehmen");
     try {
-      const res = await fetch(`/api/v1/deals/${recordId}/calculation/apply`, {
+      const koerper = (risiko: boolean) =>
+        JSON.stringify({
+          bestaetigtSpanne: spanne,
+          ...(margeProzent !== null ? { margeProzent } : {}),
+          ...(risiko ? { allowMissingAddress: true, reason: ADRESSE_RISIKO_TEXT } : {}),
+        });
+      let res = await fetch(`/api/v1/deals/${recordId}/calculation/apply`, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ bestaetigtSpanne: spanne, ...(margeProzent !== null ? { margeProzent } : {}) }),
+        body: koerper(false),
       });
+      if (!res.ok) {
+        const vorab = (await res.json().catch(() => null)) as { error?: { message?: string } | string } | null;
+        const meldung = typeof vorab?.error === "string" ? vorab.error : vorab?.error?.message;
+        if (meldung === ADRESSE_RISIKO_TEXT && window.confirm(ADRESSE_RISIKO_TEXT)) {
+          res = await fetch(`/api/v1/deals/${recordId}/calculation/apply`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: koerper(true),
+          });
+        } else if (!res.ok) {
+          toast.error(meldung ?? "Übernahme fehlgeschlagen");
+          await laden(false);
+          return;
+        }
+      }
       if (res.ok) {
         const ok = (await res.json().catch(() => null)) as { data?: { gueltigkeitHinweis?: string | null } } | null;
         toast.success("Festpreis, Posten und Leistungen ins Angebot übernommen");

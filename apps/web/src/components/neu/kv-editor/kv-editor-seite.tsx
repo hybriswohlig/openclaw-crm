@@ -20,6 +20,7 @@ import { KvGepusht, KvHinweis, KvKalkulationNeu, KvKeinKv, KvKonflikte } from ".
 import { KvChat } from "./kv-chat";
 import { antwortAlsEintrag, eigenerEintrag, uebernehmenEingabe, type ChatEintrag } from "./kv-chat-logik";
 import { PushDialog, ZusammenfuehrenDialog } from "./kv-dialoge";
+import { ADRESSE_RISIKO_TEXT } from "@/lib/kalkulation-p15";
 import { fehlerText, offeneKonflikte, pushbar } from "./kv-editor-logik";
 import { apiQuelle, fehlerDaten, type ApiAntwort, type KvEditorQuelle } from "./kv-editor-quelle";
 import { KvFormular, type FormularFehler } from "./kv-formular";
@@ -224,7 +225,10 @@ export function KvEditor({
     if (anzahlAenderungen(e) === 0) return;
     setLaeuft("speichern");
     setFormFehler(null);
-    const r = await quelle.standAnlegen(e);
+    let r = await quelle.standAnlegen(e);
+    if (!r.ok && fehlerText(r.code, r.message, fehlerDaten(r)) === ADRESSE_RISIKO_TEXT && window.confirm(ADRESSE_RISIKO_TEXT)) {
+      r = await quelle.standAnlegen(e, true);
+    }
     setLaeuft(null);
     if (r.ok) {
       await neuerStand(r.data, `Stand ${r.data.nummer} gespeichert.`);
@@ -255,7 +259,10 @@ export function KvEditor({
       return;
     }
     setLaeuft("speichern");
-    const r = await quelle.standAnlegen(e);
+    let r = await quelle.standAnlegen(e);
+    if (!r.ok && fehlerText(r.code, r.message, fehlerDaten(r)) === ADRESSE_RISIKO_TEXT && window.confirm(ADRESSE_RISIKO_TEXT)) {
+      r = await quelle.standAnlegen(e, true);
+    }
     setLaeuft(null);
     if (r.ok) {
       setMerge(null);
@@ -300,10 +307,13 @@ export function KvEditor({
     setPushFehler(text);
   }
 
-  async function schreiben(art: Lauf, lauf: () => Promise<ApiAntwort<KvStandKopf>>, meldung: (s: KvStandKopf) => string, standId: string) {
+  async function schreiben(art: Lauf, lauf: (risiko?: boolean) => Promise<ApiAntwort<KvStandKopf>>, meldung: (s: KvStandKopf) => string, standId: string) {
     setLaeuft(art);
     setBandFehler(null);
-    const r = await lauf();
+    let r = await lauf();
+    if (!r.ok && fehlerText(r.code, r.message, fehlerDaten(r)) === ADRESSE_RISIKO_TEXT && window.confirm(ADRESSE_RISIKO_TEXT)) {
+      r = await lauf(true);
+    }
     setLaeuft(null);
     if (r.ok) {
       if (art === "uebertragen") setKalkNeu(null);
@@ -321,7 +331,7 @@ export function KvEditor({
       toast.message(`Stand ${arbeit.nummer} hat schon dieselben Änderungen wie Stand ${alt.nummer}.`);
       return;
     }
-    await schreiben("entwurf", () => quelle.standAnlegen(e), (s) => `Stand ${s.nummer} aus Stand ${alt.nummer} angelegt.`, arbeit.id);
+    await schreiben("entwurf", (risiko) => quelle.standAnlegen(e, risiko), (s) => `Stand ${s.nummer} aus Stand ${alt.nummer} angelegt.`, arbeit.id);
   }
 
   async function konflikt(stand: KvStandKopf, schluessel: string, aktion: "uebernehmen" | "verwerfen") {
@@ -361,7 +371,10 @@ export function KvEditor({
     setUebernimmt(e.nachrichtId);
     setLaeuft("uebernehmen");
     setChatFehler(null);
-    const r = await quelle.standAnlegen(eingabe);
+    let r = await quelle.standAnlegen(eingabe);
+    if (!r.ok && fehlerText(r.code, r.message, fehlerDaten(r)) === ADRESSE_RISIKO_TEXT && window.confirm(ADRESSE_RISIKO_TEXT)) {
+      r = await quelle.standAnlegen(eingabe, true);
+    }
     setLaeuft(null);
     setUebernimmt(null);
     if (r.ok) {
@@ -406,7 +419,7 @@ export function KvEditor({
           <KvKalkulationNeu
             text={kalkNeu.text}
             beschaeftigt={beschaeftigt}
-            onUebertragen={() => void schreiben("uebertragen", () => quelle.uebertragen(kalkNeu.standId), (s) => `Auf den neuen KV übertragen, Stand ${s.nummer}.`, kalkNeu.standId)}
+            onUebertragen={() => void schreiben("uebertragen", (risiko) => quelle.uebertragen(kalkNeu.standId, risiko), (s) => `Auf den neuen KV übertragen, Stand ${s.nummer}.`, kalkNeu.standId)}
           />
         ) : null}
         {bandFehler ? (
@@ -420,7 +433,7 @@ export function KvEditor({
         <KvHinweis
           ansicht={a}
           beschaeftigt={beschaeftigt}
-          onUebertragen={(id) => void schreiben("uebertragen", () => quelle.uebertragen(id), (s) => `Änderungen übertragen, Stand ${s.nummer}.`, id)}
+          onUebertragen={(id) => void schreiben("uebertragen", (risiko) => quelle.uebertragen(id, risiko), (s) => `Änderungen übertragen, Stand ${s.nummer}.`, id)}
         />
         {konfliktStand ? (
           <KvKonflikte
@@ -467,7 +480,7 @@ export function KvEditor({
             pdfUrl={quelle.pdfUrl(gewaehlt.id)}
             jetzt={jetzt}
             beschaeftigt={beschaeftigt}
-            onNeuDrucken={() => void schreiben("neu_drucken", () => quelle.neuDrucken(gewaehlt.id), (s) => `Stand ${s.nummer} wird neu gedruckt.`, gewaehlt.id)}
+            onNeuDrucken={() => void schreiben("neu_drucken", (risiko) => quelle.neuDrucken(gewaehlt.id, risiko), (s) => `Stand ${s.nummer} wird neu gedruckt.`, gewaehlt.id)}
           />
         </div>
         {rechts === "formular" ? (

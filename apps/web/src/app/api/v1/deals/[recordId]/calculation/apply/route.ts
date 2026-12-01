@@ -35,7 +35,14 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ rec
   const ctx = await getAuthContext(req);
   if (!ctx) return unauthorized(req);
   const { recordId } = await params;
-  const body = (await req.json().catch(() => ({}))) as { bestaetigtSpanne?: boolean; margeProzent?: unknown };
+  const body = (await req.json().catch(() => ({}))) as {
+    bestaetigtSpanne?: boolean;
+    margeProzent?: unknown;
+    ohneAdresseBestaetigt?: boolean;
+    allowMissingAddress?: boolean;
+    adresseRisikoGrund?: unknown;
+    reason?: unknown;
+  };
   // Ein Client-Preis wird nie gelesen. Nicht-numerische Marge (z. B. "25") wird über NaN abgelehnt.
   const margeProzent = typeof body.margeProzent === "number" ? body.margeProzent : body.margeProzent == null ? null : Number.NaN;
   // API-Schlüssel = Agenten; Sitzung = Mensch.
@@ -79,9 +86,12 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ rec
         autor
       ));
     }
+    const grund = typeof body.adresseRisikoGrund === "string" ? body.adresseRisikoGrund : typeof body.reason === "string" ? body.reason : undefined;
     const r = await sperren(ctx.workspaceId, recordId, version.version, autor, {
       bestaetigtSpanne: body.bestaetigtSpanne === true,
       nurMarge: true,
+      ohneAdresseBestaetigt: body.ohneAdresseBestaetigt === true || body.allowMissingAddress === true,
+      ...(grund ? { adresseRisikoGrund: grund } : {}),
     });
     // Hinweis zur Gültigkeit (Umzug bald, Datum vorbei) für die Kalkulationskarte.
     return success({ ...(r.quotation ?? {}), gueltigkeitHinweis: r.gueltigkeitHinweis });

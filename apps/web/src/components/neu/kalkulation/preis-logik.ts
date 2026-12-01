@@ -5,6 +5,7 @@
  * Termin-Dialog“. Ohne React, ohne Server-Importe. Keine Gedankenstriche.
  */
 import { PLAN5_FEHLER_TEXT, type KernBefund, type PreisModus } from "@/lib/angebot-wahl";
+import { ADRESSE_RISIKO_TEXT } from "@/lib/kalkulation-p15";
 import { euroText } from "@/lib/anzeige";
 import type { KalkulationsAnsicht, PaketAnsicht, StundenAnsicht } from "@/lib/kalkulations-ansicht";
 import { PAKET_HEBEL_LABEL } from "@/lib/paket-hebel";
@@ -167,8 +168,10 @@ export interface SperrKoerper {
   erwartetPreisCent?: number;
   erwartetPreisHash?: string;
   modusWechselBestaetigt?: true;
-  /** Plan 15: „Preis ohne echte Fahrzeiten“ bestätigt */
+  /** Fehlende Belade- oder Entladeadresse bestätigt. */
   ohneAdresseBestaetigt?: true;
+  /** Grund dieser Bestätigung, gespeichert an Version und KV. */
+  adresseRisikoGrund?: string;
   /** Plan 16: Annahme des alten Angebots aufheben (Admin, nach Rückfrage) */
   annahmeAufhebenBestaetigt?: true;
   /** Team-Vorgabe und gerechnete Größe weichen ab. */
@@ -189,7 +192,10 @@ export function sperrKoerper(
   if (ansicht.preisHash) koerper.erwartetPreisHash = ansicht.preisHash;
   else koerper.erwartetPreisCent = ansicht.kv?.summeCent ?? ansicht.preis.gerundetCent ?? 0;
   if (opts.modusWechselBestaetigt) koerper.modusWechselBestaetigt = true;
-  if (opts.ohneAdresseBestaetigt) koerper.ohneAdresseBestaetigt = true;
+  if (opts.ohneAdresseBestaetigt) {
+    koerper.ohneAdresseBestaetigt = true;
+    koerper.adresseRisikoGrund = ADRESSE_RISIKO_TEXT;
+  }
   if (opts.annahmeAufhebenBestaetigt) koerper.annahmeAufhebenBestaetigt = true;
   if (opts.teamAbweichungBestaetigt) koerper.teamAbweichungBestaetigt = true;
   return koerper;

@@ -15,6 +15,7 @@ vi.mock("@/db", () => ({
 
 import { quotationLineItems, quotations } from "@/db/schema/quotations";
 import { PLAN5_FEHLER_TEXT, type Plan5Schalter } from "@/lib/angebot-wahl";
+import { ADRESSE_RISIKO_TEXT } from "@/lib/kalkulation-p15";
 import { UebersteuerungFehler } from "@/lib/kalkulation-versionen";
 import { AngebotAngenommenError } from "./kva-annahme";
 import { angebotAusVersionSchreiben, type AngebotsEingabe, type Quotation } from "./quotations";
@@ -554,16 +555,66 @@ describe("sperren", () => {
     );
   });
 
-  it("Plan 15 (Bauteil 5): ohne Entladeadresse beim Umzug: Agent 409 ADRESSE_FEHLT, Mensch erst nach Rückfrage", async () => {
+  it("ohne Entladeadresse: 409 mit dem Bestätigungssatz, mit Grund sperrt Mensch und Agent und speichert die Bestätigung", async () => {
     const t = aufbau();
     t.setzeLead({ ...lead(3), auftragsart: "umzug" });
     await entwurfHolenOderAnlegen("ws", "deal1", MENSCH, t.deps);
-    await expect(sperren("ws", "deal1", 1, AGENT, {}, t.deps)).rejects.toMatchObject({ code: "ADRESSE_FEHLT", status: 409 });
-    await expect(sperren("ws", "deal1", 1, AGENT, { ohneAdresseBestaetigt: true }, t.deps)).rejects.toMatchObject({ code: "ADRESSE_FEHLT" });
-    await expect(sperren("ws", "deal1", 1, MENSCH, {}, t.deps)).rejects.toMatchObject({ code: "ADRESSE_FEHLT" });
+    await expect(sperren("ws", "deal1", 1, AGENT, {}, t.deps)).rejects.toMatchObject({
+      code: "ADRESSE_FEHLT",
+      status: 409,
+      message: ADRESSE_RISIKO_TEXT,
+    });
+    await expect(sperren("ws", "deal1", 1, AGENT, { ohneAdresseBestaetigt: true }, t.deps)).rejects.toMatchObject({
+      code: "ADRESSE_FEHLT",
+      message: ADRESSE_RISIKO_TEXT,
+    });
+    await expect(sperren("ws", "deal1", 1, MENSCH, { ohneAdresseBestaetigt: true }, t.deps)).rejects.toMatchObject({
+      code: "ADRESSE_FEHLT",
+      message: ADRESSE_RISIKO_TEXT,
+    });
     expect(t.speicher.sperrenUndAngebot).not.toHaveBeenCalled();
-    await sperren("ws", "deal1", 1, MENSCH, { ohneAdresseBestaetigt: true }, t.deps);
-    expect(t.speicher.sperrenUndAngebot).toHaveBeenCalledTimes(1);
+
+    const mensch = await sperren("ws", "deal1", 1, MENSCH, { ohneAdresseBestaetigt: true, adresseRisikoGrund: ADRESSE_RISIKO_TEXT }, t.deps);
+    expect(mensch.version.overrides).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          art: "adresse_risiko",
+          key: "kv",
+          wert: true,
+          grund: ADRESSE_RISIKO_TEXT,
+          autor: MENSCH,
+        }),
+      ])
+    );
+    const eingabe = vi.mocked(t.speicher.sperrenUndAngebot).mock.calls[0][3];
+    expect(eingabe.documentDetails?.adresseRisiko).toMatchObject({
+      userId: "usr_1",
+      quelle: "mensch",
+      grund: ADRESSE_RISIKO_TEXT,
+    });
+    expect(eingabe.documentDetails?.adresseRisiko?.zeit).toEqual(expect.any(String));
+
+    const t2 = aufbau();
+    t2.setzeLead({ ...lead(3), auftragsart: "umzug" });
+    await entwurfHolenOderAnlegen("ws", "deal1", AGENT, t2.deps);
+    const agent = await sperren(
+      "ws",
+      "deal1",
+      1,
+      AGENT,
+      { ohneAdresseBestaetigt: true, adresseRisikoGrund: "Beladeadresse kommt vom Kunden nach" },
+      t2.deps
+    );
+    expect(agent.version.overrides).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ art: "adresse_risiko", key: "kv", wert: true, grund: "Beladeadresse kommt vom Kunden nach", autor: AGENT }),
+      ])
+    );
+    expect(vi.mocked(t2.speicher.sperrenUndAngebot).mock.calls[0][3].documentDetails?.adresseRisiko).toMatchObject({
+      userId: null,
+      quelle: "agent",
+      grund: "Beladeadresse kommt vom Kunden nach",
+    });
   });
 
   it("Review I1: Adressen nur aus dem Chat sind unbestätigt: Agent 409, Mensch erst nach Rückfrage", async () => {

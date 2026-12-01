@@ -66,8 +66,8 @@ import {
 } from "@/lib/kalkulation-versionen";
 import type { AngebotsEingabe, Quotation } from "@/services/quotations";
 import { meldeKorrektur, rufeRechner, type RechnerAntwort, type RechnerErgebnis } from "@/services/rechner/client";
-import { adressenZumSperren, teamAbweichungText } from "@/lib/kalkulation-annahmen";
-import { ADRESSE_CHAT_TEXT, ADRESSE_FEHLT_TEXT } from "@/lib/kalkulation-p15";
+import { adressenZumSperren, fehlendeAdressen, teamAbweichungText } from "@/lib/kalkulation-annahmen";
+import { ADRESSE_CHAT_TEXT, ADRESSE_RISIKO_TEXT } from "@/lib/kalkulation-p15";
 import { eingabeHash, mitEinsatzFeldern, mitPlan5Feldern, rechnerAnfrageAus, type LeadDaten, type RechnerAnfrage } from "@/services/rechner/eingabe";
 import { fahrzeugWahlWeicht, naechsteFahrzeugAnfrage } from "@/services/rechner/entruempelung-fahrzeug";
 import { ergebnisVeraltet, type KalkulationsZeile } from "@/services/rechner/kalkulation";
@@ -926,7 +926,7 @@ export async function uebersteuern(
 
     // Zurücknehmen (wert null) heißt: Rechnerwert gilt; das ist keine Korrektur. Die Marge,
     // Paket- und Tagespreise meldet erst das Sperren; Darstellung und Preismodus nie.
-    if (neue.wert !== null && neue.art !== "marge" && neue.art !== "festpreis" && neue.art !== "kv_einrechnen" && !PLAN5_ARTEN.has(neue.art)) {
+    if (neue.wert !== null && neue.art !== "marge" && neue.art !== "festpreis" && neue.art !== "kv_einrechnen" && neue.art !== "adresse_risiko" && !PLAN5_ARTEN.has(neue.art)) {
       const tarif = ziel.tariff ?? gespeichert.tariff;
       meldeImHintergrund(d, {
         crm_deal_record_id: deal,
@@ -949,7 +949,7 @@ export async function uebersteuern(
   }
 }
 
-const OHNE_RECHNER: ReadonlySet<string> = new Set(["paketpreis", "tagespreis", "kv_darstellung", "kv_einrechnen", "festpreis"]);
+const OHNE_RECHNER: ReadonlySet<string> = new Set(["paketpreis", "tagespreis", "kv_darstellung", "kv_einrechnen", "festpreis", "adresse_risiko"]);
 
 /**
  * Plan 16 (Entscheidung Inhaber, Review M3): die Marge der alten Version gilt im Änderungsentwurf
@@ -1153,8 +1153,10 @@ export interface SperrBody {
   erwartetPreisHash?: string;
   /** Ein Mensch bestätigt, dass aus dem Stunden-KV ein Festpreis wird. */
   modusWechselBestaetigt?: boolean;
-  /** Plan 15 (Bauteil 5): ein Mensch bestätigt „Preis ohne echte Fahrzeiten“ (Belade- oder Entladeadresse fehlt). */
+  /** Belade- oder Entladeadresse fehlt: zusammen mit `adresseRisikoGrund` die Bestätigung. */
   ohneAdresseBestaetigt?: boolean;
+  /** Grund der Bestätigung. Wird mit Nutzer und Zeit an der Version und am KV gespeichert. */
+  adresseRisikoGrund?: string;
   /**
    * Plan 16 (Bauteil 4): ein Mensch (Admin, prüft die Route) bestätigt, dass die Annahme des Kunden
    * aufgehoben wird und der Kunde das neue Angebot erneut annehmen muss.
@@ -1275,12 +1277,35 @@ export async function sperren(
   if (v.error !== null || !v.rechnerResult || !v.rechnerRequest) {
     throw new VersionsFehler("RECHNER_FEHLER", `Kalkulation nicht aktuell: ${v.error ?? "Noch keine Kalkulation vorhanden."}`);
   }
-  // Plan 15 (Bauteil 5): ohne Belade- oder Entladeadresse nur nach Rückfrage (Mensch); ein Agent nie.
-  // Adressen aus dem Chat zählen als vorhanden. Die Kalkulationskarte (`nurMarge`) gilt als bestätigt.
-  // Review I1: eine Adresse nur aus dem Chat ist unbestätigt und braucht dieselbe Rückfrage.
+  // Fehlende Belade- oder Entladeadresse: Mensch und Agent nur mit Bestätigung und Grund.
+  // Die Bestätigung landet als Übersteuerung auf der Version (Nutzer, Zeit, Grund) und am KV.
+  // Review I1: eine Adresse nur aus dem Chat ist unbestätigt. Das bleibt eine Menschen-Rückfrage.
   const fehlt = adressenZumSperren(v.rechnerRequest, lead);
-  if ((fehlt.beladen || fehlt.entladen) && (autor.quelle === "agent" || (body.ohneAdresseBestaetigt !== true && body.nurMarge !== true))) {
-    throw new VersionsFehler("ADRESSE_FEHLT", fehlt.ausChat ? ADRESSE_CHAT_TEXT : ADRESSE_FEHLT_TEXT);
+  const echt = fehlendeAdressen(v.rechnerRequest);
+  const risikoGrund = typeof body.adresseRisikoGrund === "string" ? body.adresseRisikoGrund.trim() : "";
+  let adresseAck: { userId: string | null; quelle: "mensch" | "agent"; zeit: string; grund: string } | null = null;
+  if (echt.beladen || echt.entladen) {
+    if (body.ohneAdresseBestaetigt !== true || risikoGrund.length < 3) {
+      throw new VersionsFehler("ADRESSE_FEHLT", ADRESSE_RISIKO_TEXT);
+    }
+    if (!v.overrides.some((u) => u.art === "adresse_risiko" && u.key === "kv" && u.wert !== null)) {
+      const angehaengt = await uebersteuern(
+        ws,
+        deal,
+        v.version,
+        { art: "adresse_risiko", key: "kv", wert: true, grund: risikoGrund },
+        autor,
+        opts
+      );
+      v = angehaengt.version;
+    }
+    const u = v.overrides.find((x) => x.art === "adresse_risiko" && x.key === "kv" && x.wert !== null);
+    if (u) adresseAck = { userId: u.autor.userId, quelle: u.autor.quelle, zeit: u.zeit, grund: u.grund };
+  } else if ((fehlt.beladen || fehlt.entladen) && (autor.quelle === "agent" || (body.ohneAdresseBestaetigt !== true && body.nurMarge !== true))) {
+    throw new VersionsFehler("ADRESSE_FEHLT", ADRESSE_CHAT_TEXT);
+  }
+  if (v.error !== null || !v.rechnerResult || !v.rechnerRequest) {
+    throw new VersionsFehler("RECHNER_FEHLER", `Kalkulation nicht aktuell: ${v.error ?? "Noch keine Kalkulation vorhanden."}`);
   }
   const teamVorgabe = wirksamerWert(v.overrides, "eingabe", "team");
   const teamHinweis = teamAbweichungText(
@@ -1394,6 +1419,10 @@ export async function sperren(
     }
     sperrKvItems = r.preise.kvItems;
     plan5Sperre = { preise: r.preise, standard: r.standard, stunden: r.stunden };
+  }
+
+  if (adresseAck) {
+    eingabe = { ...eingabe, documentDetails: { ...(eingabe.documentDetails ?? {}), adresseRisiko: adresseAck } };
   }
 
   const aufhebGrund = `Angebot geändert, neue Version v${v.version}`;

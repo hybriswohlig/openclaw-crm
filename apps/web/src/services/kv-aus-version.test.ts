@@ -5,6 +5,7 @@ vi.mock("@/db", () => ({
   db: new Proxy({}, { get(_t, p) { if (p === "then" || typeof p === "symbol") return undefined; throw new Error(`@/db im Test (${String(p)})`); } }),
 }));
 
+import { ADRESSE_RISIKO_TEXT } from "@/lib/kalkulation-p15";
 import { VersionsFehler, type VersionsZeile } from "./kalkulation-versionen";
 import { kvAusVersion, type KvAusVersionOptionen } from "./kv-aus-version";
 
@@ -97,6 +98,29 @@ describe("kvAusVersion", () => {
     });
     expect(m.ladeVersion).toHaveBeenCalledWith("ws_1", "deal_1", 2);
     expect(m.ladeAngebotsVersionId).toHaveBeenCalledWith("deal_1");
+  });
+
+  it("fehlende Entladeadresse: 409, mit Flag und Grund wird der KV gespeichert", async () => {
+    m.ladeVersion.mockResolvedValue(
+      version({
+        rechnerRequest: { auftragsart: "umzug", von_adresse: "Königstr. 1, 70173 Stuttgart" },
+        overrides: [],
+      } as Partial<VersionsZeile>)
+    );
+    const ohne = await fehlerVon(kvAusVersion(eingabe, opt));
+    expect(ohne.code).toBe("ADRESSE_FEHLT");
+    expect(ohne.message).toBe(ADRESSE_RISIKO_TEXT);
+    expect(m.speichereKv).not.toHaveBeenCalled();
+
+    await kvAusVersion({ ...eingabe, allowMissingAddress: true, reason: ADRESSE_RISIKO_TEXT, durchAgent: true }, opt);
+    expect(m.speichereKv).toHaveBeenCalledWith(
+      expect.objectContaining({
+        allowMissingAddress: true,
+        adresseRisikoGrund: ADRESSE_RISIKO_TEXT,
+        durchAgent: true,
+        notifyCustomer: false,
+      })
+    );
   });
 
   it("Texte laufen durch ohnePreisangaben; leerer Rest fällt weg", async () => {

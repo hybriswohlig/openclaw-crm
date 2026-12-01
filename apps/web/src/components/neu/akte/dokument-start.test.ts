@@ -31,10 +31,10 @@ const daten = (over: Partial<KvHinweisDaten> = {}): KvHinweisDaten => ({
 });
 
 describe("dokumentStart (Vorprüfung der neuen Oberfläche)", () => {
-  it("Viktoria: ohne Auszugsadresse kein Dokumentdialog, sondern „Es fehlen noch Angaben“", () => {
+  it("Viktoria: ohne Auszugsadresse Bestätigung statt Formular", () => {
     const s = dokumentStart("d1", ctx({ move_from_address: null }), daten(), "KV");
-    expect(s.art).toBe("angaben");
-    if (s.art !== "angaben") return;
+    expect(s.art).toBe("adresse_risiko");
+    if (s.art !== "adresse_risiko") return;
     expect(s.pruefung.felder.filter((f) => f.fehlt).map((f) => f.feld)).toEqual(["auszug"]);
   });
 
@@ -57,7 +57,7 @@ describe("dokumentStart (Vorprüfung der neuen Oberfläche)", () => {
   });
 
   it("leeres Adress-Objekt zählt als fehlend", () => {
-    expect(dokumentStart("d1", ctx({ move_from_address: { line1: " " } }), daten(), "KV").art).toBe("angaben");
+    expect(dokumentStart("d1", ctx({ move_from_address: { line1: " " } }), daten(), "KV").art).toBe("adresse_risiko");
   });
 
   it("Leistung aus der Vorprüfung geht in den Dokumentdialog (Entrümpelung bleibt Entrümpelung)", () => {

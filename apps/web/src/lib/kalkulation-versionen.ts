@@ -114,7 +114,9 @@ export type UebersteuerungsArt =
   /** Betrag eines Hebel-Postens in den Hauptposten falten. Der Service bleibt bei der Firma. */
   | "kv_einrechnen"
   /** Fester Kundenpreis in Euro. Die Marge ergibt sich daraus und der Preis bleibt stehen. */
-  | "festpreis";
+  | "festpreis"
+  /** KV trotz fehlender Belade- oder Entladeadresse, mit Grund. Geht nicht an den Rechner. */
+  | "adresse_risiko";
 
 /** Wert von Paket- und Tagespreis (Euro); ohne Bezeichnung, damit Leser von Posten-Werten weiter passen. */
 export interface PreisWert {
@@ -216,6 +218,7 @@ const ARTEN: readonly UebersteuerungsArt[] = [
   "preismodus",
   "kv_einrechnen",
   "festpreis",
+  "adresse_risiko",
 ];
 /** Arten aus Plan 5b: nur mit dem Firmen-Schalter, keine außer `preismodus` geht an den Rechner. */
 export const PLAN5_ARTEN: ReadonlySet<UebersteuerungsArt> = new Set(["paketpreis", "tagespreis", "kv_darstellung", "preismodus"]);
@@ -496,6 +499,12 @@ export function pruefeUebersteuerung(e: { art: string; key: string; wert: unknow
       if (n === null || n <= 0) throw new UebersteuerungFehler("Festpreis muss größer als 0 sein");
       return { art, key, wert: Math.round(n * 100) / 100, grund };
     }
+    case "adresse_risiko": {
+      if (key !== "kv") throw new UebersteuerungFehler("Adresse: Schlüssel muss kv sein");
+      if (e.wert !== null && e.wert !== true) throw new UebersteuerungFehler("Adresse-Risiko muss bestätigt sein");
+      if (e.wert === true && grund.length < 3) throw new UebersteuerungFehler("Grund fehlt");
+      return { art, key, wert: e.wert, grund };
+    }
   }
 }
 
@@ -712,6 +721,7 @@ export function anfrageMitUebersteuerungen(
       case "preismodus":
       case "kv_einrechnen":
       case "festpreis":
+      case "adresse_risiko":
         break;
     }
   }
@@ -961,6 +971,8 @@ export function rechnerwertFuer(
       return false;
     case "festpreis":
       return ergebnis?.preis?.festpreis ?? null;
+    case "adresse_risiko":
+      return null;
   }
 }
 

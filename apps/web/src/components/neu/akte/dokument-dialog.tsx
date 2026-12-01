@@ -20,6 +20,7 @@ import {
 import { vorbelegungAusAngebot, type Angebot } from "@/lib/angebot-vorbelegung";
 import type { LeadContext } from "@/lib/deal-doc-data";
 import type { PortalLeistung } from "@openclaw-crm/customer-portal-core";
+import { ADRESSE_FOLGT, ADRESSE_RISIKO_TEXT } from "@/lib/kalkulation-p15";
 import type { KvHinweisDaten, Vorpruefung } from "@/lib/kv-vorpruefung";
 import { apiAufruf } from "./api";
 import type { DokumentArt } from "./akte-dock";
@@ -31,8 +32,9 @@ type Zustand =
   | { art: "fehlt" }
   | { art: "preis_fehlt" }
   | { art: "angaben"; pruefung: Vorpruefung; leistung?: PortalLeistung }
+  | { art: "adresse_risiko"; pruefung: Vorpruefung; deal: DealData; leistung?: PortalLeistung; prefill: PrefilledPreise | undefined }
   | { art: "fehler"; meldung: string }
-  | { art: "bereit"; deal: DealData; prefill: PrefilledPreise | undefined };
+  | { art: "bereit"; deal: DealData; prefill: PrefilledPreise | undefined; allowMissingAddress?: boolean };
 
 /** Aus der Akte AB und Rechnung; die Kalkulationsseite öffnet den KV für Kottke (Plan 4, Entscheidung 6). */
 export type DokumentDialogArt = DokumentArt | "KV";
@@ -83,6 +85,16 @@ export function DokumentDialog({
       if (start.art === "firma_fehlt") return setZustand({ art: "fehlt" });
       if (start.art === "preis_fehlt") return setZustand({ art: "preis_fehlt" });
       if (start.art === "angaben") return setZustand({ art: "angaben", pruefung: start.pruefung, leistung: a.data?.kvHinweise?.leistungsart });
+      if (start.art === "adresse_risiko" && art === "KV") {
+        return setZustand({
+          art: "adresse_risiko",
+          pruefung: start.pruefung,
+          deal: start.deal,
+          leistung: a.data?.kvHinweise?.leistungsart,
+          prefill: vorbelegungAusAngebot(q.ok ? (q.data ?? null) : null, start.deal.firma),
+        });
+      }
+      if (start.art !== "bereit") return setZustand({ art: "angaben", pruefung: start.pruefung, leistung: a.data?.kvHinweise?.leistungsart });
       setZustand({ art: "bereit", deal: start.deal, prefill: vorbelegungAusAngebot(q.ok ? (q.data ?? null) : null, start.deal.firma) });
     },
     [dealId, art]
@@ -106,10 +118,52 @@ export function DokumentDialog({
           documentType={art}
           deal={zustand.deal}
           prefill={zustand.prefill}
+          allowMissingAddress={zustand.allowMissingAddress === true}
           rechnung={art === "RE" ? rechnung : undefined}
           kopfZusatz={kopfZusatz ? <div className="neu-hell-fest">{kopfZusatz}</div> : undefined}
         />
       </div>
+    );
+  }
+
+  if (zustand.art === "adresse_risiko") {
+    const deal = zustand.deal;
+    const leistung = zustand.leistung;
+    const ohneZiel = leistung === "clearance" || leistung === "kitchen_installation";
+    return (
+      <GlassDialog open onOpenChange={(offen) => !offen && onSchliessen()}>
+        <GlassDialogContent container={portalZiel} closeLabel="Schließen">
+          <GlassDialogTitle className="akte-dialog-titel">Kostenvoranschlag</GlassDialogTitle>
+          <GlassDialogDescription className="akte-dialog-text">{ADRESSE_RISIKO_TEXT}</GlassDialogDescription>
+          <div className="akte-dialog-knoepfe">
+            <GlassButton type="button" variant="ghost" onClick={onSchliessen}>
+              Abbrechen
+            </GlassButton>
+            <GlassButton
+              type="button"
+              onClick={() => {
+                const mitPlatzhalter: DealData = {
+                  ...deal,
+                  kunde: { ...deal.kunde, adresse: deal.kunde.adresse?.trim() ? deal.kunde.adresse : ADRESSE_FOLGT },
+                  auftrag: {
+                    ...deal.auftrag,
+                    strecke_von: deal.auftrag.strecke_von?.trim() ? deal.auftrag.strecke_von : ADRESSE_FOLGT,
+                    strecke_nach: ohneZiel || deal.auftrag.strecke_nach?.trim() ? deal.auftrag.strecke_nach : ADRESSE_FOLGT,
+                  },
+                };
+                setZustand({
+                  art: "bereit",
+                  deal: leistung ? { ...mitPlatzhalter, serviceType: leistung } : mitPlatzhalter,
+                  prefill: zustand.prefill,
+                  allowMissingAddress: true,
+                });
+              }}
+            >
+              Trotzdem erstellen (eigenes Risiko)
+            </GlassButton>
+          </div>
+        </GlassDialogContent>
+      </GlassDialog>
     );
   }
 

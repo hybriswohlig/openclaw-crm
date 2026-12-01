@@ -745,7 +745,7 @@ export const TOOLS: ToolDef[] = [
   {
     name: "crm_render_document",
     description:
-      "Render a KV, AB or RE PDF with the CRM template and store it on the deal. This opts into the new renderer; crm_generate_document without renderer still starts the VPS job. documentType is KV, AB or RE. Prices, positions, deposit, validity and payment method come only from the stored quotation; an AB uses the accepted snapshot when one exists. Customer, addresses and the service date come from the deal. The default intro, closing and payment-due sentence follow the service (quotation service type, lead type, one-off transport, piano or storage) and the Sie/du register from the conversation and the deal. The remaining balance is due on the moving day, right after the move (on the job day for any other service). There is no term of N days and no auf Rechnung. Quotation notes are never printed. Optional copy or document_copy is { intro, closing, remarks } as plain text, at most 4000 characters each: those replace the matching default and do not change prices. notifyCustomer defaults to false, so this sends no WhatsApp and no email. Returns the stored deal document and templateVersion. Kottke (firma kottke, operating company 5af07382-33b5-4538-a6d5-017132543ac4) is rejected for every documentType with: Für Kottke nur VPS-Template: crm_generate_document ohne renderer. Use crm_generate_document without a renderer so the VPS template runs. Ceylan and every other company are unchanged.",
+      "Render a KV, AB or RE PDF with the CRM template and store it on the deal. This opts into the new renderer; crm_generate_document without renderer still starts the VPS job. documentType is KV, AB or RE. Prices, positions, deposit, validity and payment method come only from the stored quotation; an AB uses the accepted snapshot when one exists. Customer, addresses and the service date come from the deal. A KV with a missing Belade- or Entladeadresse is refused for an agent (409 ADRESSE_FEHLT) unless allowMissingAddress is true and reason is set. The acknowledgement is stored on the quotation with the user, the time and the reason. The PDF prints 'Adresse folgt' where an address is missing and never invents a street. The default intro, closing and payment-due sentence follow the service (quotation service type, lead type, one-off transport, piano or storage) and the Sie/du register from the conversation and the deal. The remaining balance is due on the moving day, right after the move (on the job day for any other service). There is no term of N days and no auf Rechnung. Quotation notes are never printed. Optional copy or document_copy is { intro, closing, remarks } as plain text, at most 4000 characters each: those replace the matching default and do not change prices. notifyCustomer defaults to false, so this sends no WhatsApp and no email. Returns the stored deal document and templateVersion. Kottke (firma kottke, operating company 5af07382-33b5-4538-a6d5-017132543ac4) is rejected for every documentType with: Für Kottke nur VPS-Template: crm_generate_document ohne renderer. Use crm_generate_document without a renderer so the VPS template runs. Ceylan and every other company are unchanged.",
     inputSchema: {
       type: "object",
       properties: {
@@ -770,6 +770,14 @@ export const TOOLS: ToolDef[] = [
         dueDate: {
           type: "string",
           description: "RE only. ISO YYYY-MM-DD. Omitted means the move date, or the invoice date when the invoice is issued on or after the move day. A later day is not used.",
+        },
+        allowMissingAddress: {
+          type: "boolean",
+          description: "KV only. Required with reason when Belade- or Entladeadresse is missing.",
+        },
+        reason: {
+          type: "string",
+          description: "Why the KV is created without the missing address. Stored with user and time.",
         },
       },
       required: ["recordId", "documentType"],

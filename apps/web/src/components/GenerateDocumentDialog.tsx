@@ -24,6 +24,7 @@ import {
   showCrmRendererChoice,
 } from "@/lib/kottke-crm-renderer";
 import type { VpsPreise } from "@/lib/angebot-vorbelegung";
+import { ADRESSE_RISIKO_TEXT } from "@/lib/kalkulation-p15";
 import { auftragFuerLeistung, fehltFuerLeistung, listenLink } from "@/lib/kv-vorpruefung";
 import { anpassungCent, type RechnungAnpassung } from "@/lib/geld";
 import {
@@ -198,6 +199,8 @@ interface Props {
   rechnung?: RechnungAusSchritt;
   /** Oben im Formular, von der neuen Oberfläche (Pakete-Zeile beim KV, kv-danach). */
   kopfZusatz?: ReactNode;
+  /** KV trotz fehlender Belade- oder Entladeadresse, nach der Bestätigung im Dialog. */
+  allowMissingAddress?: boolean;
 }
 
 export function GenerateDocumentDialog({
@@ -211,6 +214,7 @@ export function GenerateDocumentDialog({
   onZiel,
   rechnung,
   kopfZusatz,
+  allowMissingAddress = false,
 }: Props) {
   const isKottke = deal.firma === "kottke";
   const [modell, setModell] = useState<Preismodell>(
@@ -521,6 +525,9 @@ export function GenerateDocumentDialog({
               documentType,
               copy: copyPayload(),
               notifyCustomer: false,
+              ...(documentType === "KV" && allowMissingAddress
+                ? { allowMissingAddress: true, reason: ADRESSE_RISIKO_TEXT }
+                : {}),
               ...(documentType === "RE" && rechnung ? { rechnung } : {}),
             }),
           }
@@ -546,6 +553,12 @@ export function GenerateDocumentDialog({
         params: {
           firma: deal.firma,
           document_type: documentType,
+          ...(documentType === "KV" && allowMissingAddress
+            ? {
+                allowMissingAddress: true,
+                reason: ADRESSE_RISIKO_TEXT,
+              }
+            : {}),
           kunde: deal.kunde,
           auftrag: auftragFuerLeistung(deal.auftrag, serviceType),
           preise: buildPreise(),

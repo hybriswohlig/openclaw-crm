@@ -154,14 +154,14 @@ export function OhneAdresseDialog({
   return (
     <GlassDialog open onOpenChange={(offen) => !offen && !laeuft && onAbbrechen()}>
       <GlassDialogContent container={portalZiel} closeLabel="Schließen">
-        <GlassDialogTitle className="akte-dialog-titel">{fehlt.ausChat ? "Adresse aus dem Chat, unbestätigt" : "Preis ohne echte Fahrzeiten"}</GlassDialogTitle>
-        <GlassDialogDescription className="akte-dialog-text">{was}. {meldung}</GlassDialogDescription>
+        <GlassDialogTitle className="akte-dialog-titel">{fehlt.ausChat ? "Adresse aus dem Chat, unbestätigt" : "Adressen fehlen"}</GlassDialogTitle>
+        <GlassDialogDescription className="akte-dialog-text">{fehlt.ausChat ? `${was}. ${meldung}` : meldung}</GlassDialogDescription>
         <div className="akte-dialog-knoepfe">
           <GlassButton type="button" variant="ghost" onClick={onAbbrechen} disabled={laeuft}>
             Abbrechen
           </GlassButton>
           <GlassButton type="button" onClick={onBestaetigen} disabled={laeuft}>
-            {laeuft ? "Sperrt …" : "Trotzdem sperren"}
+            {laeuft ? "Sperrt …" : fehlt.ausChat ? "Trotzdem sperren" : "Trotzdem erstellen (eigenes Risiko)"}
           </GlassButton>
         </div>
       </GlassDialogContent>

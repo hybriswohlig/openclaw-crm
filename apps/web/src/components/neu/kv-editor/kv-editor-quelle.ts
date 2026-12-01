@@ -5,6 +5,7 @@
  * mit `code`, `message` und `fehler.daten` (`KvEditorFehlerDaten`).
  */
 import { apiAufruf, jsonAufruf, type ApiAntwort } from "@/components/neu/akte/api";
+import { ADRESSE_RISIKO_TEXT } from "@/lib/kalkulation-p15";
 import {
   kvEditorApiPfad,
   type KiAntwort,
@@ -32,15 +33,15 @@ export interface KvEditorQuelle {
   /** GET …/staende/<id>/pdf (inline); null, wenn es kein PDF gibt (Testdaten ohne Datei). */
   pdfUrl(standId: string): string | null;
   /** POST …/staende (201): neuer Entwurf, Hand oder KI (`kiNachrichtId`). */
-  standAnlegen(e: StandAnlegenEingabe): Promise<ApiAntwort<KvStandKopf>>;
+  standAnlegen(e: StandAnlegenEingabe, risiko?: boolean): Promise<ApiAntwort<KvStandKopf>>;
   /** POST …/staende/<id>/neu-drucken (201): neuer Stand mit derselben Liste. */
-  neuDrucken(standId: string): Promise<ApiAntwort<KvStandKopf>>;
+  neuDrucken(standId: string, risiko?: boolean): Promise<ApiAntwort<KvStandKopf>>;
   /** POST …/staende/<id>/pushen */
   pushen(standId: string, e: PushenEingabe): Promise<ApiAntwort<PushenAntwort>>;
   /** POST …/konflikte */
   konflikte(e: KonflikteEingabe): Promise<ApiAntwort<KonflikteAntwort>>;
   /** POST …/staende/<id>/uebertragen (`KALKULATION_NEU`, Hinweis `quelle_ohne_stand`). */
-  uebertragen(standId: string): Promise<ApiAntwort<KvStandKopf>>;
+  uebertragen(standId: string, risiko?: boolean): Promise<ApiAntwort<KvStandKopf>>;
   /** POST …/chat */
   chat(e: KvChatEingabe): Promise<ApiAntwort<KiAntwort>>;
   /** GET …/chat */
@@ -64,11 +65,14 @@ export function apiQuelle(dealId: string): KvEditorQuelle {
     stand: (id) => apiAufruf(stand(id)),
     standKopf: (id) => apiAufruf(`${stand(id)}/kopf`),
     pdfUrl: (id) => `${stand(id)}/pdf`,
-    standAnlegen: (e) => apiAufruf(`${basis}/staende`, jsonAufruf("POST", e)),
-    neuDrucken: (id) => apiAufruf(`${stand(id)}/neu-drucken`, jsonAufruf("POST", {})),
+    standAnlegen: (e, risiko) =>
+      apiAufruf(`${basis}/staende`, jsonAufruf("POST", risiko ? { ...e, allowMissingAddress: true, reason: ADRESSE_RISIKO_TEXT } : e)),
+    neuDrucken: (id, risiko) =>
+      apiAufruf(`${stand(id)}/neu-drucken`, jsonAufruf("POST", risiko ? { allowMissingAddress: true, reason: ADRESSE_RISIKO_TEXT } : {})),
     pushen: (id, e) => apiAufruf(`${stand(id)}/pushen`, jsonAufruf("POST", e)),
     konflikte: (e) => apiAufruf(`${basis}/konflikte`, jsonAufruf("POST", e)),
-    uebertragen: (id) => apiAufruf(`${stand(id)}/uebertragen`, jsonAufruf("POST", {})),
+    uebertragen: (id, risiko) =>
+      apiAufruf(`${stand(id)}/uebertragen`, jsonAufruf("POST", risiko ? { allowMissingAddress: true, reason: ADRESSE_RISIKO_TEXT } : {})),
     chat: (e) => apiAufruf(`${basis}/chat`, jsonAufruf("POST", e)),
     chatVerlauf: () => apiAufruf(`${basis}/chat`),
   };

@@ -134,20 +134,24 @@ export interface KvEditorOptionen {
   annahmeGemeldet?: typeof annahmeAufgehobenMelden;
   /** KI-Quellen außer `stand` (den liefert der Dienst). */
   ki?: Partial<Omit<KvKiQuellen, "stand">>;
+  /** KV trotz fehlender Belade- oder Entladeadresse, nach ausdrücklicher Bestätigung. */
+  adresseRisiko?: { grund: string; userId: string } | null;
 }
 
-type Q = Required<Omit<KvEditorOptionen, "ki" | "gepruefte">> & {
+type Q = Required<Omit<KvEditorOptionen, "ki" | "gepruefte" | "adresseRisiko">> & {
   ki: KvEditorOptionen["ki"];
   gepruefte: KvEditorOptionen["gepruefte"];
 };
 
 function mitStandard(o: KvEditorOptionen = {}): Q {
+  const { adresseRisiko, ...rest } = o;
   return {
     jetzt: () => new Date(),
     gepruefte: undefined,
     dealKopf: dealKopfStandard,
     ausgangGrundlageVps: ausgangGrundlageVpsStandard,
-    vpsPaket: vpsPaketStandard,
+    vpsPaket: (ws, deal, grundlage, aenderungen, gepruefte) =>
+      vpsPaketStandard(ws, deal, grundlage, aenderungen, gepruefte, adresseRisiko),
     vpsStarten: vpsStartenStandard,
     crmBasis: crmBasisStandard,
     crmDruck: crmDruckStandard,
@@ -971,12 +975,14 @@ async function vpsPaketStandard(
   deal: string,
   grundlage: KvGrundlageVps,
   aenderungen: ListeAus,
-  gepruefte: ReadonlySet<string> | undefined
+  gepruefte: ReadonlySet<string> | undefined,
+  adresseRisiko?: { grund: string; userId: string } | null
 ): Promise<KvVpsPaket> {
   const { kvEingabeAusDeal } = await import("./kv-eingabe-aus-deal");
   const { rewriteKundeParamsFromDeal } = await import("./doc-customer-name");
   const { kundeAdresseErgaenzen } = await import("./doc-kunde-adresse");
-  const { angabenFehlenText, fehlendeVpsAngaben } = await import("@/lib/dokument-angaben");
+  const { angabenFehlenText, adresseFolgtEinsetzen, fehlendeVpsAngaben, kvRouteOffen } = await import("@/lib/dokument-angaben");
+  const { ADRESSE_RISIKO_TEXT } = await import("@/lib/kalkulation-p15");
   const { attachDocumentJobContext } = await import("./document-job-context");
 
   let params = await kvEingabeAusDeal(ws, deal, grundlage);
@@ -992,7 +998,29 @@ async function vpsPaketStandard(
     console.warn("[kv-editor] Kundenanschrift aus dem Lead nicht geladen:", err);
   }
   const fehlt = fehlendeVpsAngaben(params);
-  if (fehlt.length > 0) {
+  const offen = kvRouteOffen(params);
+  const nurAdresse = fehlt.every((f) => f === "auszug") && (fehlt.includes("auszug") || offen.beladen || offen.entladen);
+  if (nurAdresse) {
+    const grund = adresseRisiko?.grund.trim() ?? "";
+    if (grund.length < 3) throw fehler("ANGABEN_FEHLEN", ADRESSE_RISIKO_TEXT, { text: ADRESSE_RISIKO_TEXT });
+    params = adresseFolgtEinsetzen(params);
+    const details = (params.document_details && typeof params.document_details === "object" ? params.document_details : {}) as Record<string, unknown>;
+    const ack = { userId: adresseRisiko!.userId, quelle: "mensch" as const, zeit: new Date().toISOString(), grund };
+    params.document_details = { ...details, adresseRisiko: ack };
+    const { quotations } = await import("@/db/schema/quotations");
+    const { eq } = await import("drizzle-orm");
+    const [angebot] = await db
+      .select({ id: quotations.id, documentDetails: quotations.documentDetails })
+      .from(quotations)
+      .where(eq(quotations.dealRecordId, deal))
+      .limit(1);
+    if (angebot) {
+      await db
+        .update(quotations)
+        .set({ documentDetails: { ...(angebot.documentDetails ?? {}), adresseRisiko: ack } })
+        .where(eq(quotations.id, angebot.id));
+    }
+  } else if (fehlt.length > 0) {
     const text = angabenFehlenText("KV", fehlt);
     throw fehler("ANGABEN_FEHLEN", text, { text });
   }

@@ -741,6 +741,12 @@ async function dispatch(client: CrmClient, name: string, args: Args): Promise<un
       if (args.teamAbweichungBestaetigt !== undefined) {
         body.teamAbweichungBestaetigt = bool(args.teamAbweichungBestaetigt);
       }
+      if (args.allowMissingAddress !== undefined) {
+        body.allowMissingAddress = bool(args.allowMissingAddress);
+      }
+      if (args.reason !== undefined && args.reason !== null && args.reason !== "") {
+        body.reason = str(args.reason);
+      }
       return client.request(
         `/api/v1/deals/${encodeURIComponent(str(args.recordId))}/calculation/versions/${encodeURIComponent(str(args.version))}/lock`,
         { method: "POST", body }
@@ -756,6 +762,8 @@ async function dispatch(client: CrmClient, name: string, args: Args): Promise<un
     case "crm_render_kv_from_version": {
       const body: Record<string, unknown> = {};
       if (args.copy !== undefined) body.copy = asBody(args.copy);
+      if (args.allowMissingAddress !== undefined) body.allowMissingAddress = bool(args.allowMissingAddress);
+      if (args.reason !== undefined && args.reason !== null && args.reason !== "") body.reason = str(args.reason);
       return client.request(
         `/api/v1/deals/${encodeURIComponent(str(args.recordId))}/calculation/versions/${encodeURIComponent(str(args.version))}/kv`,
         { method: "POST", body }
@@ -828,6 +836,9 @@ async function dispatch(client: CrmClient, name: string, args: Args): Promise<un
               ...(copy && typeof copy === "object" ? { copy } : {}),
               notifyCustomer: bool(args.notifyCustomer) === true,
               ...dueDateBody(args.dueDate ?? paramObj.dueDate ?? args.rechnungFaelligAm),
+              ...(bool(args.allowMissingAddress ?? paramObj.allowMissingAddress) === true
+                ? { allowMissingAddress: true, reason: str(args.reason ?? paramObj.reason ?? "") }
+                : {}),
             },
           }
         );
@@ -839,6 +850,9 @@ async function dispatch(client: CrmClient, name: string, args: Args): Promise<un
           params: {
             ...paramObj,
             _deal_record_id: str(args.recordId),
+            ...(bool(args.allowMissingAddress) === true
+              ? { allowMissingAddress: true, reason: str(args.reason ?? "") }
+              : {}),
             ...(args.imageAttachmentIds !== undefined
               ? { _image_attachment_ids: args.imageAttachmentIds }
               : {}),
@@ -859,6 +873,9 @@ async function dispatch(client: CrmClient, name: string, args: Args): Promise<un
             ...(copy && typeof copy === "object" ? { copy } : {}),
             notifyCustomer: bool(args.notifyCustomer) === true,
             ...dueDateBody(args.dueDate ?? args.rechnungFaelligAm),
+            ...(bool(args.allowMissingAddress) === true
+              ? { allowMissingAddress: true, reason: str(args.reason ?? "") }
+              : {}),
           },
         }
       );
