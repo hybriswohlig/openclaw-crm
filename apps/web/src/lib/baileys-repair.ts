@@ -14,12 +14,14 @@ export const BAILEYS_REPAIR_EVENT = "kottke:baileys-repair";
 export const KANAL_ACCOUNTS_ANCHOR = "kanal-accounts";
 
 /**
- * `crm-auth-state` debounces writes by 500ms, and a flush that finds an
- * in-flight write schedules one more. 800ms lets that last write land
- * before the auth blob is deleted. Kept out of the route module: Next.js
- * only allows HTTP handlers and route config to be exported from route.ts.
+ * Fallback when the bridge has no POST /accounts/:id/reset (404, old
+ * process). The auth adapter debounces 500ms, and a PUT already on the
+ * wire can still finish after a short wait. Three seconds lets that write
+ * land before the blob is deleted; the route deletes once more immediately
+ * before /start. Kept out of the route module: Next.js only allows HTTP
+ * handlers and route config to be exported from route.ts.
  */
-export const BAILEYS_REPAIR_FLUSH_WAIT_MS = 800;
+export const BAILEYS_REPAIR_FLUSH_WAIT_MS = 3_000;
 
 /**
  * How long `connecting` may sit with no QR before it is a hung resume of

@@ -53,23 +53,35 @@ interface Entry {
   // handler must not schedule another resume of the same dead creds.
   resumeAbandoned: boolean;
   resumeWatch: ReturnType<typeof setTimeout> | null;
+  // Bumped by stop/reset so a close or reconnect from the socket we just
+  // ended cannot overwrite the next spawn for this same account.
+  epoch: number;
 }
+
+type OpenSocket = (config: Parameters<typeof makeWASocket>[0]) => WASocket;
 
 export interface SocketManagerOptions {
   crm: CrmClient;
   log: Logger;
+  /**
+   * Production uses Baileys. Tests pass a fake so a reset can be exercised
+   * without opening a WhatsApp socket.
+   */
+  openSocket?: OpenSocket;
 }
 
 export class SocketManager {
   private readonly entries = new Map<string, Entry>();
   private readonly crm: CrmClient;
   private readonly log: Logger;
+  private readonly openSocket: OpenSocket;
   /** WhatsApp ids this process just sent. History catch-up must not re-ingest them. */
   private readonly bridgeSendIds = new Set<string>();
 
   constructor(opts: SocketManagerOptions) {
     this.crm = opts.crm;
     this.log = opts.log;
+    this.openSocket = opts.openSocket ?? ((config) => makeWASocket(config));
   }
 
   has(accountId: string): boolean {
@@ -107,6 +119,7 @@ export class SocketManager {
       stopRequested: false,
       resumeAbandoned: false,
       resumeWatch: null,
+      epoch: 0,
     };
     entry.status = "starting";
     entry.lastError = null;
@@ -120,20 +133,22 @@ export class SocketManager {
   async stop(accountId: string): Promise<void> {
     const entry = this.entries.get(accountId);
     if (!entry) return;
-    this.clearResumeWatch(entry);
-    entry.stopRequested = true;
-    try {
-      await entry.authState?.flush();
-    } catch (err) {
-      this.log.warn({ err, accountId }, "[manager] flush on stop failed");
+    await this.halt(entry, "flush");
+  }
+
+  /**
+   * Drop this account's saved session and open a fresh socket that can
+   * emit a QR. Does not flush the old creds. No other account is stopped
+   * or started.
+   */
+  async reset(accountId: string): Promise<void> {
+    const entry = this.entries.get(accountId);
+    if (entry) {
+      await this.halt(entry, "discard");
+    } else {
+      await this.crm.putAuthState(accountId, null);
     }
-    try {
-      entry.sock?.end(undefined);
-    } catch (err) {
-      this.log.warn({ err, accountId }, "[manager] sock.end threw");
-    }
-    entry.sock = null;
-    entry.status = "stopped";
+    await this.start(accountId);
   }
 
   async stopAll(): Promise<void> {
@@ -270,6 +285,48 @@ export class SocketManager {
     if (oldest) this.bridgeSendIds.delete(oldest);
   }
 
+  /**
+   * `flush` writes the latest creds (normal stop). `discard` cancels that
+   * write, deletes the CRM blob, and only then ends the socket so a
+   * creds.update from the dying socket cannot put the old session back.
+   */
+  private async halt(entry: Entry, mode: "flush" | "discard"): Promise<void> {
+    const { accountId } = entry;
+    this.clearResumeWatch(entry);
+    entry.stopRequested = true;
+    entry.epoch += 1;
+
+    const auth = entry.authState;
+    if (mode === "discard") entry.authState = null;
+
+    let discardError: unknown = null;
+    try {
+      if (mode === "flush") {
+        await auth?.flush();
+      } else if (auth) {
+        await auth.clear();
+      } else {
+        await this.crm.putAuthState(accountId, null);
+      }
+    } catch (err) {
+      if (mode === "flush") {
+        this.log.warn({ err, accountId }, "[manager] flush on stop failed");
+      } else {
+        discardError = err;
+        this.log.warn({ err, accountId }, "[manager] reset clear failed");
+      }
+    }
+
+    try {
+      entry.sock?.end(undefined);
+    } catch (err) {
+      this.log.warn({ err, accountId }, "[manager] sock.end threw");
+    }
+    entry.sock = null;
+    entry.status = "stopped";
+    if (discardError) throw discardError;
+  }
+
   private clearResumeWatch(entry: Entry): void {
     if (!entry.resumeWatch) return;
     clearTimeout(entry.resumeWatch);
@@ -286,9 +343,10 @@ export class SocketManager {
     if (!resuming) return;
     const startedAt = Date.now();
     const { accountId } = entry;
+    const epoch = entry.epoch;
     entry.resumeWatch = setTimeout(() => {
       const live = this.entries.get(accountId);
-      if (!live || live !== entry) return;
+      if (!live || live !== entry || live.epoch !== epoch) return;
       const elapsedMs = Date.now() - startedAt;
       if (!resumeConnectGaveUp({ resuming: true, status: live.status, elapsedMs })) {
         return;
@@ -311,8 +369,10 @@ export class SocketManager {
 
   private async spawnSocket(entry: Entry): Promise<void> {
     const { accountId } = entry;
+    const epoch = entry.epoch;
     const accountLog = this.log.child({ accountId });
     this.clearResumeWatch(entry);
+    const stale = () => entry.epoch !== epoch;
 
     try {
       const authState = await makeCrmAuthState({
@@ -320,9 +380,11 @@ export class SocketManager {
         crm: this.crm,
         log: accountLog,
       });
+      if (stale()) return;
       entry.authState = authState;
 
       const cursor = await this.crm.getHistoryCursor(accountId);
+      if (stale()) return;
       // `registered` stays false on restored sessions in this deployment.
       // A missing `me` id is the fresh-pair case that still needs a QR.
       const freshPair = !authState.state.creds.me?.id;
@@ -346,7 +408,7 @@ export class SocketManager {
         );
       }
 
-      const sock = makeWASocket({
+      const sock = this.openSocket({
         auth: authState.state,
         logger: accountLog as never,
         printQRInTerminal: false,
@@ -361,6 +423,14 @@ export class SocketManager {
             requestFullHistory,
           }),
       });
+      if (stale()) {
+        try {
+          sock.end(undefined);
+        } catch (err) {
+          accountLog.warn({ err }, "[manager] end stale socket failed");
+        }
+        return;
+      }
       entry.sock = sock;
       entry.status = "starting";
       this.armResumeWatch(entry, !freshPair);
@@ -378,6 +448,7 @@ export class SocketManager {
       attachStatusHandler({ accountId, sock, crm: this.crm, log: accountLog });
 
       sock.ev.on("connection.update", async (update) => {
+        if (stale()) return;
         const { connection, lastDisconnect, qr } = update;
 
         if (qr) {
@@ -456,7 +527,7 @@ export class SocketManager {
           setTimeout(() => {
             // Latest entry may have been replaced; re-fetch.
             const live = this.entries.get(accountId);
-            if (!live || live.stopRequested) return;
+            if (!live || live !== entry || live.epoch !== epoch || live.stopRequested) return;
             void this.spawnSocket(live);
           }, decision.delayMs);
         }

@@ -14,25 +14,18 @@
  * Buffer + Uint8Array survive the round trip via `BufferJSON.replacer`
  * /`BufferJSON.reviver` from baileys/Utils.
  */
+// `proto` is a real named ESM export in this Baileys build. require("baileys")
+// loads whatsapp-rust-bridge through a CJS path Node cannot resolve under tsx.
 import {
   initAuthCreds,
   BufferJSON,
+  proto,
   type AuthenticationState,
   type AuthenticationCreds,
   type SignalDataTypeMap,
   type SignalDataSet,
   type SignalKeyStore,
 } from "baileys";
-import { createRequire } from "module";
-
-// Baileys's `proto` namespace is a re-export of WAProto. Node's ESM↔CJS
-// named-export detector picks up `initAuthCreds` / `BufferJSON` but misses
-// `proto` (its shape blocks static enumeration). Falling back to a real CJS
-// require sidesteps the detector and gives us the live module.exports object.
-const require = createRequire(import.meta.url);
-const { proto } = require("baileys") as {
-  proto: typeof import("baileys").proto;
-};
 import type { Logger } from "../lib/logger.js";
 import type { CrmClient } from "../lib/crm-client.js";
 
@@ -45,7 +38,7 @@ interface FullState {
   keys: KeyMap;
 }
 
-const PERSIST_DEBOUNCE_MS = 500;
+export const PERSIST_DEBOUNCE_MS = 500;
 
 export interface CrmAuthStateHandle {
   state: AuthenticationState;
@@ -55,9 +48,18 @@ export interface CrmAuthStateHandle {
    * `state.creds` in place, so we just need to schedule a write.
    */
   markDirty: () => void;
-  /** Force-flush any pending writes (call before shutting the socket). */
+  /**
+   * Write any pending creds and return only once nothing is scheduled or
+   * in flight. A follow-up that used to be left on the debounce timer is
+   * written before this resolves.
+   */
   flush: () => Promise<void>;
-  /** Wipe the blob in the CRM. Used on `loggedOut`. */
+  /**
+   * Drop in-memory creds and delete the CRM blob. Cancels a scheduled
+   * persist, waits out one that has already started, then writes null so
+   * the in-flight snapshot cannot land afterwards. Further markDirty calls
+   * on this handle do not persist.
+   */
   clear: () => Promise<void>;
 }
 
@@ -78,9 +80,13 @@ export async function makeCrmAuthState(params: {
   let cached: FullState = initial;
 
   // Single-flight debounced persistence.
+  // `closed` is set by clear(). A scheduled or later persist must not put
+  // the creds this handle still has in memory back into the CRM.
   let persistTimer: NodeJS.Timeout | null = null;
   let inflight: Promise<void> | null = null;
+  let closed = false;
   const schedulePersist = () => {
+    if (closed) return;
     if (persistTimer) clearTimeout(persistTimer);
     persistTimer = setTimeout(() => {
       persistTimer = null;
@@ -88,17 +94,23 @@ export async function makeCrmAuthState(params: {
     }, PERSIST_DEBOUNCE_MS);
   };
   const persistNow = async (): Promise<void> => {
-    if (inflight) {
-      // Coalesce — a flush will schedule another after this one returns.
+    if (closed) return;
+    // Wait out a write that already captured a snapshot, then write the
+    // current cache. Scheduling another debounce here used to let flush()
+    // return while that follow-up was still pending, so a later delete
+    // lost the race to the PUT.
+    while (inflight) {
       await inflight;
-      schedulePersist();
-      return;
+      if (closed) return;
     }
+    if (closed) return;
     const snapshot = JSON.parse(
       JSON.stringify(cached, BufferJSON.replacer),
     );
-    inflight = (async () => {
+    let write!: Promise<void>;
+    write = (async () => {
       try {
+        if (closed) return;
         await crm.putAuthState(accountId, snapshot);
       } catch (err) {
         log.error(
@@ -106,10 +118,11 @@ export async function makeCrmAuthState(params: {
           "[crm-auth-state] persist failed; will retry on next change",
         );
       } finally {
-        inflight = null;
+        if (inflight === write) inflight = null;
       }
     })();
-    await inflight;
+    inflight = write;
+    await write;
   };
 
   const keys: SignalKeyStore = {
@@ -169,18 +182,30 @@ export async function makeCrmAuthState(params: {
     state,
     markDirty: () => schedulePersist(),
     flush: async () => {
-      if (persistTimer) {
-        clearTimeout(persistTimer);
-        persistTimer = null;
+      if (closed) return;
+      // persistNow waits for an in-flight PUT and then writes the latest
+      // cache. A creds.update during that write only arms the debounce, so
+      // keep going until the timer and the request are both idle.
+      for (;;) {
+        if (closed) return;
+        if (persistTimer) {
+          clearTimeout(persistTimer);
+          persistTimer = null;
+        }
+        await persistNow();
+        if (closed) return;
+        if (!persistTimer && !inflight) return;
       }
-      await persistNow();
-      if (inflight) await inflight;
     },
     clear: async () => {
+      closed = true;
       if (persistTimer) {
         clearTimeout(persistTimer);
         persistTimer = null;
       }
+      // A PUT that already passed the `closed` check still carries the old
+      // snapshot. Wait for it, then delete, so null is the last write.
+      if (inflight) await inflight;
       const fresh: FullState = { creds: initAuthCreds(), keys: {} };
       cached = fresh;
       // Replace the live references the socket holds, so any in-flight
@@ -190,6 +215,7 @@ export async function makeCrmAuthState(params: {
         await crm.putAuthState(accountId, null);
       } catch (err) {
         log.error({ err, accountId }, "[crm-auth-state] clear failed");
+        throw err;
       }
     },
   };

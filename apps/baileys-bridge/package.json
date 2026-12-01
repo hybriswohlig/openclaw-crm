@@ -9,7 +9,7 @@
     "build": "tsc",
     "start": "node dist/index.js",
     "lint": "tsc --noEmit",
-    "test": "node --import tsx --test src/inbound/history.test.ts src/lib/crm-client.test.ts src/outbound/record-send.test.ts src/http/server.test.ts src/sockets/lifecycle.test.ts"
+    "test": "node --import tsx --test src/auth-state/crm-auth-state.test.ts src/inbound/history.test.ts src/lib/crm-client.test.ts src/outbound/record-send.test.ts src/http/server.test.ts src/sockets/lifecycle.test.ts src/sockets/socket-manager.test.ts"
   },
   "dependencies": {
     "baileys": "7.0.0-rc14",

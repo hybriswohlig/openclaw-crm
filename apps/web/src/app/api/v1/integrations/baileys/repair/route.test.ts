@@ -102,14 +102,12 @@ describe("POST /api/v1/integrations/baileys/repair", () => {
     expect(mocks.set).not.toHaveBeenCalled();
   });
 
-  it("clears only the requested account, reactivates it, and starts that socket", async () => {
+  it("resets only the requested account when the bridge accepts /reset", async () => {
     const res = await POST(request());
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ ok: true, accountId: TARGET });
 
-    expect(mocks.deleteSetting).toHaveBeenCalledTimes(1);
-    expect(mocks.deleteSetting).toHaveBeenCalledWith("ws", `baileys.auth_state.${TARGET}`);
-
+    expect(mocks.deleteSetting).not.toHaveBeenCalled();
     expect(mocks.set).toHaveBeenCalledTimes(1);
     expect(mocks.set.mock.calls[0][0]).toMatchObject({
       isActive: true,
@@ -119,41 +117,79 @@ describe("POST /api/v1/integrations/baileys/repair", () => {
       baileysLastDisconnectReason: null,
     });
 
-    const urls = (fetch as unknown as ReturnType<typeof vi.fn>).mock.calls.map((c) => String(c[0]));
-    expect(urls).toEqual([
-      `https://bridge.test/accounts/${TARGET}/health`,
-      `https://bridge.test/accounts/${TARGET}/start`,
-    ]);
+    const calls = (fetch as unknown as ReturnType<typeof vi.fn>).mock.calls;
+    const urls = calls.map((c) => String(c[0]));
+    expect(urls).toEqual([`https://bridge.test/accounts/${TARGET}/reset`]);
     expect(urls.join(" ")).not.toContain(OTHER);
     expect(urls.join(" ")).not.toContain("/send");
-    const startInit = (fetch as unknown as ReturnType<typeof vi.fn>).mock.calls[1][1] as RequestInit;
-    expect(startInit.method).toBe("POST");
-    expect((startInit.headers as Record<string, string>)["X-Bridge-Secret"]).toBe("sek");
+    expect(urls.join(" ")).not.toContain("/start");
+    const resetInit = calls[0][1] as RequestInit;
+    expect(resetInit.method).toBe("POST");
+    expect((resetInit.headers as Record<string, string>)["X-Bridge-Secret"]).toBe("sek");
+    expect(mocks.set.mock.invocationCallOrder[0]).toBeGreaterThan(
+      (fetch as unknown as ReturnType<typeof vi.fn>).mock.invocationCallOrder[0],
+    );
   });
 
-  it("stops a live socket and waits out the auth flush before deleting", async () => {
+  it("falls back when /reset is missing, waits out a late flush, and deletes again before start", async () => {
+    expect(BAILEYS_REPAIR_FLUSH_WAIT_MS).toBeGreaterThanOrEqual(3_000);
     vi.useFakeTimers();
     (fetch as unknown as ReturnType<typeof vi.fn>).mockImplementation(async (url: string) => {
-      if (String(url).endsWith("/health")) {
-        return new Response(JSON.stringify({ id: TARGET, status: "logged_out" }), { status: 200 });
+      const u = String(url);
+      if (u.endsWith("/reset")) {
+        return new Response(JSON.stringify({ error: "Not Found" }), { status: 404 });
+      }
+      if (u.endsWith("/health")) {
+        return new Response(JSON.stringify({ id: TARGET, status: "connecting" }), { status: 200 });
       }
       return new Response(JSON.stringify({ ok: true }), { status: 200 });
     });
 
     const pending = POST(request());
-    await vi.advanceTimersByTimeAsync(BAILEYS_REPAIR_FLUSH_WAIT_MS);
+    await vi.advanceTimersByTimeAsync(BAILEYS_REPAIR_FLUSH_WAIT_MS - 1);
+    expect(mocks.deleteSetting).not.toHaveBeenCalled();
+    const early = (fetch as unknown as ReturnType<typeof vi.fn>).mock.calls.map((c) => String(c[0]));
+    expect(early).toEqual([
+      `https://bridge.test/accounts/${TARGET}/reset`,
+      `https://bridge.test/accounts/${TARGET}/health`,
+      `https://bridge.test/accounts/${TARGET}/stop`,
+    ]);
+
+    await vi.advanceTimersByTimeAsync(1);
     const res = await pending;
     expect(res.status).toBe(200);
 
-    const urls = (fetch as unknown as ReturnType<typeof vi.fn>).mock.calls.map((c) => String(c[0]));
+    expect(mocks.deleteSetting).toHaveBeenCalledTimes(2);
+    expect(mocks.deleteSetting).toHaveBeenNthCalledWith(1, "ws", `baileys.auth_state.${TARGET}`);
+    expect(mocks.deleteSetting).toHaveBeenNthCalledWith(2, "ws", `baileys.auth_state.${TARGET}`);
+    expect(mocks.set).toHaveBeenCalledTimes(1);
+
+    const calls = (fetch as unknown as ReturnType<typeof vi.fn>).mock.calls;
+    const urls = calls.map((c) => String(c[0]));
     expect(urls).toEqual([
+      `https://bridge.test/accounts/${TARGET}/reset`,
       `https://bridge.test/accounts/${TARGET}/health`,
       `https://bridge.test/accounts/${TARGET}/stop`,
       `https://bridge.test/accounts/${TARGET}/start`,
     ]);
-    const deleteOrder = mocks.deleteSetting.mock.invocationCallOrder[0];
-    const startOrder = (fetch as unknown as ReturnType<typeof vi.fn>).mock.invocationCallOrder[2];
-    expect(deleteOrder).toBeLessThan(startOrder);
+    expect(urls.join(" ")).not.toContain(OTHER);
+    expect(urls.join(" ")).not.toContain("/send");
+    const deleteAgain = mocks.deleteSetting.mock.invocationCallOrder[1];
+    const startOrder = (fetch as unknown as ReturnType<typeof vi.fn>).mock.invocationCallOrder[3];
+    expect(mocks.set.mock.invocationCallOrder[0]).toBeLessThan(deleteAgain);
+    expect(deleteAgain).toBeLessThan(startOrder);
+  });
+
+  it("does not stop or delete when /reset fails for a reason other than 404", async () => {
+    (fetch as unknown as ReturnType<typeof vi.fn>).mockResolvedValue(
+      new Response(JSON.stringify({ error: "reset_failed" }), { status: 500 }),
+    );
+    const res = await POST(request());
+    expect(res.status).toBe(502);
+    expect(mocks.deleteSetting).not.toHaveBeenCalled();
+    expect(mocks.set).not.toHaveBeenCalled();
+    const urls = (fetch as unknown as ReturnType<typeof vi.fn>).mock.calls.map((c) => String(c[0]));
+    expect(urls).toEqual([`https://bridge.test/accounts/${TARGET}/reset`]);
   });
 
   it("does not delete the session when the bridge rejects the secret", async () => {
