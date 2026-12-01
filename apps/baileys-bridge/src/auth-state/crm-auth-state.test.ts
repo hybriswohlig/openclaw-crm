@@ -137,4 +137,34 @@ describe("crm auth persist", () => {
     assert.equal(puts.length, 2);
     assert.equal(stored, null);
   });
+
+  it("keeps the catch-up flag in memory until a persist, and clears it immediately", async () => {
+    const puts: unknown[] = [];
+    const crm = {
+      async getAuthState() {
+        return {
+          creds: { me: { id: "491511112233:1@s.whatsapp.net" } },
+          keys: {},
+          historyCatchupPending: true,
+        };
+      },
+      async putAuthState(_id: string, state: unknown) {
+        puts.push(state);
+      },
+    } as unknown as CrmClient;
+    const handle = await makeCrmAuthState({
+      accountId: ACCOUNT,
+      crm,
+      log: createLogger("silent"),
+    });
+    assert.equal(handle.isHistoryCatchupPending(), true);
+    assert.equal(puts.length, 0);
+    await handle.setHistoryCatchupPending(false);
+    assert.equal(handle.isHistoryCatchupPending(), false);
+    assert.equal(puts.length, 1);
+    assert.equal(
+      (puts[0] as { historyCatchupPending: boolean }).historyCatchupPending,
+      false,
+    );
+  });
 });

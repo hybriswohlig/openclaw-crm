@@ -13,6 +13,8 @@ import { DokumenteAnsicht } from "./dokumente-ansicht";
 import { Eingabe } from "./eingabe";
 import { EntwurfKarte } from "./entwurf-karte";
 import { FotosAnsicht, FotoVollbild, type Foto } from "./fotos-ansicht";
+import { VerlaufNachladenButton } from "./verlauf-nachladen-button";
+import { inhouseVerlaufGespraechId } from "@/lib/gespraech";
 import { fensterZu } from "./gespraech-texte";
 import { GespraechVerlauf, KANAL_LABEL } from "./gespraech-verlauf";
 import { NotizenAnsicht } from "./notizen-ansicht";
@@ -169,6 +171,7 @@ export function GespraechPanel({
   }, [onNeuLaden]);
 
   const chat = nurChat || ansicht === "chat";
+  const verlaufId = inhouseVerlaufGespraechId(gespraech.kanaele, gewaehltId);
 
   return (
     <GlassPanel variant="panel" className="akte-panel akte-gespraech-panel" data-ohne-dock={ohneDock || undefined}>
@@ -198,6 +201,13 @@ export function GespraechPanel({
               ))}
             </GlassSegmentedControl>
           )}
+          {verlaufId ? (
+            <VerlaufNachladenButton
+              conversationId={verlaufId}
+              onDone={() => void onNeuLaden()}
+              className="akte-gespraech-verlauf-laden"
+            />
+          ) : null}
           {kopfRechts}
         </div>
       </div>

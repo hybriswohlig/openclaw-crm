@@ -32,6 +32,19 @@ function fakeManager() {
       records.push(args);
       return recordOk;
     },
+    async syncChatHistory() {
+      return {
+        ok: true as const,
+        empty: true,
+        reason: "whatsapp_returned_nothing" as const,
+        received: 0,
+        inWindow: 0,
+        posted: 0,
+        duplicates: 0,
+        failed: 0,
+        mediaDownloaded: 0,
+      };
+    },
   };
   return {
     manager,
@@ -194,6 +207,71 @@ describe("POST /accounts/:id/send", () => {
     });
     assert.equal(res.statusCode, 500);
     assert.deepEqual(fake.records, []);
+    await app.close();
+  });
+});
+
+describe("POST /accounts/:id/history-sync", () => {
+  it("requires the bridge secret, does not send, and reports an empty WhatsApp reply", async () => {
+    const fake = fakeManager();
+    const calls: unknown[] = [];
+    fake.manager.syncChatHistory = async (_id, args) => {
+      calls.push(args);
+      return {
+        ok: true,
+        empty: true,
+        reason: "whatsapp_returned_nothing",
+        received: 0,
+        inWindow: 0,
+        posted: 0,
+        duplicates: 0,
+        failed: 0,
+        mediaDownloaded: 0,
+      };
+    };
+    const app = await buildServer({
+      port: 0,
+      bridgeSecret: "secret",
+      manager: fake.manager,
+      log: createLogger("silent"),
+    });
+    const denied = await app.inject({
+      method: "POST",
+      url: `/accounts/${KOTTKE}/history-sync`,
+      headers: { "content-type": "application/json" },
+      payload: {
+        peerJid: "491511112233@s.whatsapp.net",
+        anchor: {
+          remoteJid: "491511112233@s.whatsapp.net",
+          id: "OLD",
+          fromMe: false,
+          timestampMs: 1_700_000_000_000,
+        },
+      },
+    });
+    assert.equal(denied.statusCode, 401);
+    assert.deepEqual(calls, []);
+    assert.deepEqual(fake.sends, []);
+
+    const res = await app.inject({
+      method: "POST",
+      url: `/accounts/${KOTTKE}/history-sync`,
+      headers: { "x-bridge-secret": "secret", "content-type": "application/json" },
+      payload: {
+        peerJid: "491511112233@s.whatsapp.net",
+        anchor: {
+          remoteJid: "491511112233@s.whatsapp.net",
+          id: "OLD",
+          fromMe: false,
+          timestampMs: 1_700_000_000_000,
+        },
+      },
+    });
+    assert.equal(res.statusCode, 200);
+    assert.equal(res.json().empty, true);
+    assert.equal(res.json().reason, "whatsapp_returned_nothing");
+    assert.equal(calls.length, 1);
+    assert.deepEqual(fake.sends, []);
     await app.close();
   });
 });

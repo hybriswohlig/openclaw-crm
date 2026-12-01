@@ -81,6 +81,7 @@ import {
   type ChannelType,
 } from "@/components/inbox/compose-whatsapp-modal";
 import { mitAlt } from "@/lib/handy-links";
+import { VerlaufNachladenButton } from "@/components/neu/akte/verlauf-nachladen-button";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -741,6 +742,7 @@ function ConversationView({
   onAiPausedChange,
   onDealLinked,
   onKontaktartChange,
+  reloadHistory = false,
 }: {
   conv: Conversation;
   onBack: () => void;
@@ -753,6 +755,8 @@ function ConversationView({
   /** Vom Kontext-Panel: Konversation wurde mit einem Lead verknüpft. */
   onDealLinked?: (dealRecordId: string) => void;
   onKontaktartChange?: (next: { kontaktart: string; lane?: Conversation["lane"] }) => void;
+  /** Persönliches WhatsApp über die Inhouse-Bridge. WABA bleibt ohne den Knopf. */
+  reloadHistory?: boolean;
 }) {
   const router = useRouter();
   const [messages, setMessages] = useState<Message[]>([]);
@@ -1293,6 +1297,13 @@ function ConversationView({
           <Bot className="h-3.5 w-3.5" />
           {aiPaused ? "Assistent aus" : "Assistent an"}
         </button>
+        {reloadHistory && (
+          <VerlaufNachladenButton
+            conversationId={conv.id}
+            onDone={() => void fetchMessages(true)}
+            className="hidden sm:inline-flex items-center text-xs font-medium px-2.5 py-1.5 rounded-lg border border-border text-muted-foreground hover:text-foreground hover:bg-muted disabled:opacity-50"
+          />
+        )}
 
         {/* Context panel toggle */}
         <button
@@ -1331,6 +1342,16 @@ function ConversationView({
                     <ExternalLink className="h-4 w-4" />
                     Lead öffnen
                   </button>
+                )}
+                {reloadHistory && (
+                  <VerlaufNachladenButton
+                    conversationId={conv.id}
+                    onDone={() => {
+                      setShowMenu(false);
+                      void fetchMessages(true);
+                    }}
+                    className="sm:hidden flex w-full items-center px-3 py-2 text-left text-sm hover:bg-muted"
+                  />
                 )}
                 {isMobilePhone(conv.contactPhone, isWa) && (
                   <a
@@ -2666,6 +2687,13 @@ export default function InboxPage() {
                   <ConversationView
                     key={selected.id}
                     conv={selected}
+                    reloadHistory={accounts.some(
+                      (a) =>
+                        a.id === selected.channelAccountId &&
+                        a.channelType === "whatsapp" &&
+                        !a.waPhoneNumberId &&
+                        a.baileysBridgeProvider === "inhouse",
+                    )}
                     onBack={() => setSelected(null)}
                     onAgentStageChange={(stage) => handleAgentStageChange(selected.id, stage)}
                     onOpenCompose={() => setComposeOpen(true)}

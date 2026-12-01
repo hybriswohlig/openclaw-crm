@@ -36,6 +36,31 @@ export interface BridgeControl {
   health(): ReturnType<SocketManager["health"]>;
   /** Persist a send that already succeeded. Must not call sendMessage. */
   recordBridgeSend(args: BridgeSendRecord): Promise<boolean>;
+  /**
+   * Pull older messages for one chat from the linked phone.
+   * Must not call sendMessage or send a read receipt.
+   */
+  syncChatHistory(
+    accountId: string,
+    args: {
+      peerJid: string;
+      anchor: { remoteJid: string; id: string; fromMe: boolean; timestampMs: number };
+      count?: number;
+    },
+  ): Promise<
+    | {
+        ok: true;
+        empty: boolean;
+        reason: "whatsapp_returned_nothing" | "outside_window" | null;
+        received: number;
+        inWindow: number;
+        posted: number;
+        duplicates: number;
+        failed: number;
+        mediaDownloaded: number;
+      }
+    | { ok: false; error: "not_connected" | "not_a_chat" | "unavailable"; message: string }
+  >;
 }
 
 export interface ServerOptions {
@@ -65,6 +90,22 @@ const PEER_WA_ID = z
     /^\+?\d{6,20}(?::\d+)?(?:@(?:lid|hosted\.lid|hosted|s\.whatsapp\.net|c\.us|g\.us))?$/,
     "peerWaId must be digits or a JID like 123@lid / 123@s.whatsapp.net",
   );
+
+const HistorySyncBody = z.object({
+  peerJid: z
+    .string()
+    .regex(
+      /^\d{6,20}(?::\d+)?@(?:lid|hosted\.lid|hosted|s\.whatsapp\.net|c\.us)$/,
+      "peerJid must be a 1:1 JID",
+    ),
+  anchor: z.object({
+    remoteJid: z.string().min(6),
+    id: z.string().min(1).max(128),
+    fromMe: z.boolean(),
+    timestampMs: z.number().int().positive(),
+  }),
+  count: z.number().int().positive().max(50).optional(),
+});
 
 const SendBody = z.discriminatedUnion("kind", [
   z.object({
@@ -197,6 +238,46 @@ export async function buildServer(opts: ServerOptions): Promise<FastifyInstance>
           error: "send_failed",
           message: err instanceof Error ? err.message : String(err),
         });
+      }
+    },
+  );
+
+  // Older messages for one chat. Peer-data request to the linked phone.
+  // Never sends a chat message. An empty WhatsApp reply is 200 with
+  // `empty: true`, so the CRM can say so instead of showing a failure.
+  app.post<{ Params: { id: string } }>(
+    "/accounts/:id/history-sync",
+    async (req, reply) => {
+      const { id } = req.params;
+      const parsed = HistorySyncBody.safeParse(req.body);
+      if (!parsed.success) {
+        return reply.code(400).send({
+          error: "invalid_body",
+          issues: parsed.error.flatten(),
+        });
+      }
+      try {
+        const result = await opts.manager.syncChatHistory(id, parsed.data);
+        if (!result.ok && result.error === "not_connected") {
+          return reply.code(409).send(result);
+        }
+        if (!result.ok && result.error === "not_a_chat") {
+          return reply.code(400).send(result);
+        }
+        if (!result.ok) {
+          return reply.code(502).send(result);
+        }
+        if (result.failed > 0 && result.posted === 0 && result.duplicates === 0) {
+          return reply.code(502).send({
+            ok: false,
+            error: "history_ingest_failed",
+            message: "Die Nachrichten konnten nicht im CRM gespeichert werden.",
+          });
+        }
+        return result;
+      } catch (err) {
+        opts.log.error({ err, accountId: id }, "[http] history-sync failed");
+        return reply.code(500).send({ error: "history_sync_failed" });
       }
     },
   );

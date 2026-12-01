@@ -68,6 +68,26 @@
   margin-left: auto;
 }
 
+[data-neu] button.akte-gespraech-verlauf-laden {
+  display: inline-flex;
+  align-items: center;
+  padding: 5px 11px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--fill-3);
+  box-shadow: inset 0 0 0 1px var(--rim);
+  color: var(--ink-2);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+[data-neu] button.akte-gespraech-verlauf-laden:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
 [data-neu] .akte-gespraech-chip {
   display: inline-flex;
   align-items: center;

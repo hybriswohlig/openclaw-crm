@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   anpassungLabel,
   gespraechZusammenfuehren,
+  inhouseVerlaufGespraechId,
   kannSendenAus,
   systemzeilenAus,
   vorauswahlAus,
@@ -313,6 +314,30 @@ describe("kannSendenAus", () => {
     expect(kannSendenAus({ ...basis, kanal: "sms" })).toBe(false);
     expect(kannSendenAus({ ...basis, direkt: false, waPhoneNumberId: "pn_1" })).toBe(false);
     expect(kannSendenAus({ ...basis, direkt: false, kanal: "email" })).toBe(false);
+  });
+});
+
+describe("inhouseVerlaufGespraechId", () => {
+  const kanal = (
+    gespraechId: string,
+    over: { kanal?: string; istWaba?: boolean; kannSenden?: boolean } = {},
+  ) => ({
+    gespraechId,
+    kanal: over.kanal ?? "whatsapp",
+    istWaba: over.istWaba ?? false,
+    kannSenden: over.kannSenden ?? true,
+  });
+
+  it("nimmt den gewählten Inhouse-Chat und lässt WABA und E-Mail aus", () => {
+    const kanaele = [
+      kanal("waba", { istWaba: true }),
+      kanal("mail", { kanal: "email" }),
+      kanal("wa"),
+    ];
+    expect(inhouseVerlaufGespraechId(kanaele, "waba")).toBe("wa");
+    expect(inhouseVerlaufGespraechId(kanaele, "wa")).toBe("wa");
+    expect(inhouseVerlaufGespraechId([kanal("waba", { istWaba: true })], "waba")).toBeNull();
+    expect(inhouseVerlaufGespraechId([kanal("fremd", { kannSenden: false })], null)).toBeNull();
   });
 });
 

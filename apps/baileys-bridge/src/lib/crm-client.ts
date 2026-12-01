@@ -96,12 +96,36 @@ export interface PairingPayload {
   disconnectReason?: string | null;
 }
 
+export interface CrmIngestResult {
+  ok: boolean;
+  duplicate: boolean;
+  skipped: boolean;
+}
+
 export interface StatusPayload {
   accountId: string;
   externalMessageId: string;
   status: "sent" | "delivered" | "read" | "failed";
   timestamp?: string;
   errorReason?: string | null;
+}
+
+async function readIngestResult(res: Response): Promise<CrmIngestResult> {
+  const json = (await res.json().catch(() => ({}))) as {
+    duplicate?: boolean;
+    skipped?: boolean;
+    intern?: boolean;
+    stored?: boolean;
+  };
+  return {
+    ok: res.ok,
+    duplicate: json.duplicate === true,
+    // `stored: false` is the history no-op (window, group, internal). A
+    // duplicate row is stored already, so it is not a skip.
+    skipped:
+      json.duplicate !== true &&
+      (json.skipped === true || json.intern === true || json.stored === false),
+  };
 }
 
 export class CrmClient {
@@ -209,24 +233,27 @@ export class CrmClient {
     }
   }
 
-  async postInbound(p: InboundPayload): Promise<void> {
-    await this.fetch("/api/v1/inbox/whatsapp/baileys-inbound", {
+  async postInbound(p: InboundPayload): Promise<CrmIngestResult> {
+    const res = await this.fetch("/api/v1/inbox/whatsapp/baileys-inbound", {
       method: "POST",
       body: JSON.stringify(p),
     });
+    return readIngestResult(res);
   }
 
   /** @returns false when the CRM refused the row (the WhatsApp send already happened). */
   async postOutbound(p: OutboundPayload): Promise<boolean> {
+    const result = await this.postOutboundResult(p);
+    return result.ok;
+  }
+
+  /** Same write as `postOutbound`, plus the duplicate/skip flags history needs. */
+  async postOutboundResult(p: OutboundPayload): Promise<CrmIngestResult> {
     const res = await this.fetch("/api/v1/inbox/whatsapp/baileys-outbound", {
       method: "POST",
       body: JSON.stringify(p),
     });
-    if (!res.ok) return false;
-    // 2xx includes the internal-number no-op (`{ intern: true }`), which is
-    // an intentional skip rather than a failed record.
-    await res.json().catch(() => ({}));
-    return true;
+    return readIngestResult(res);
   }
 
   async postPairing(p: PairingPayload): Promise<void> {

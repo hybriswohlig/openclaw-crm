@@ -245,6 +245,22 @@ export function systemzeilenAus(f: SystemFakten, jetzt: Date = new Date()): Syst
  * der Kanal aus dem CRM senden kann: WABA, Baileys `inhouse` oder E-Mail
  * (dieselben Wege wie `sendeAntwort` in `services/inbox-senden.ts`).
  */
+/**
+ * Which conversation the "Verlauf nachladen" button reloads.
+ * Only an in-house Baileys chat (WhatsApp, not WABA, and sendable, which
+ * excludes the OpenClaw bridge). The selected channel wins when it qualifies.
+ */
+export function inhouseVerlaufGespraechId(
+  kanaele: readonly { gespraechId: string; kanal: string; istWaba: boolean; kannSenden: boolean }[],
+  gewaehltId: string | null,
+): string | null {
+  const passt = (k: { kanal: string; istWaba: boolean; kannSenden: boolean }) =>
+    k.kanal === "whatsapp" && !k.istWaba && k.kannSenden;
+  const gewaehlt = kanaele.find((k) => k.gespraechId === gewaehltId);
+  if (gewaehlt && passt(gewaehlt)) return gewaehlt.gespraechId;
+  return kanaele.find(passt)?.gespraechId ?? null;
+}
+
 export function kannSendenAus(g: {
   direkt: boolean;
   kanal: GespraechKanalArt;

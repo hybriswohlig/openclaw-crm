@@ -41,9 +41,10 @@ export function historyCutoffMs(
 /**
  * Baileys defaults `shouldSyncHistoryMessage` to "everything except FULL".
  * `syncFullHistory: true` asks the phone for those FULL chunks, then the
- * library drops them unless this returns true. A fresh pair accepts FULL;
- * the handler still keeps only the window. A restored session keeps the
- * library default so a reconnect does not decode a full history dump.
+ * library drops them unless this returns true. Accept FULL only while a
+ * pairing catch-up is still pending. The handler still keeps only the
+ * window. A restored session keeps the library default so a reconnect
+ * does not decode a full history dump.
  */
 export function allowHistorySyncType(args: {
   isFull: boolean;
@@ -51,6 +52,131 @@ export function allowHistorySyncType(args: {
 }): boolean {
   if (args.isFull && !args.requestFullHistory) return false;
   return true;
+}
+
+/**
+ * Whether this socket should ask for and accept `HistorySyncType.FULL`.
+ *
+ * The QR socket has no `me.id` yet, but WhatsApp reconnects after the scan
+ * and the socket that actually receives history already has one. Keying off
+ * `!me.id` therefore drops FULL. The persisted catch-up flag stays set from
+ * the start of pairing or a reset until history progress reaches 100.
+ *
+ * A blob that predates the flag and already has an identity is left alone,
+ * so other accounts do not start a full sync on upgrade.
+ */
+export function decideFullHistoryRequest(args: {
+  /** `null` when the auth blob has no flag (older sessions). */
+  catchupPending: boolean | null;
+  hasIdentity: boolean;
+}): { requestFullHistory: boolean } {
+  if (args.catchupPending === true) return { requestFullHistory: true };
+  if (args.catchupPending === false) return { requestFullHistory: false };
+  if (!args.hasIdentity) return { requestFullHistory: true };
+  return { requestFullHistory: false };
+}
+
+/**
+ * Clear the catch-up flag once the phone reports the sync is finished.
+ * On-demand pulls (`fetchMessageHistory`) must not clear it: they are a
+ * later, single-chat repair and are not the pairing sync.
+ */
+export function historyCatchupComplete(args: {
+  progress: number | null | undefined;
+  onDemand: boolean;
+}): boolean {
+  if (args.onDemand) return false;
+  return typeof args.progress === "number" && Number.isFinite(args.progress) && args.progress >= 100;
+}
+
+/** How many older messages one on-demand pull asks the phone for. */
+export const ON_DEMAND_HISTORY_COUNT = 50;
+/** How long a chat resync waits for WhatsApp to return a history chunk. */
+export const HISTORY_RESYNC_TIMEOUT_MS = 20_000;
+
+export interface HistoryChunkStats {
+  received: number;
+  inWindow: number;
+  posted: number;
+  duplicates: number;
+  failed: number;
+  mediaDownloaded: number;
+  progress: number | null;
+  onDemand: boolean;
+}
+
+export interface CrmIngestResult {
+  ok: boolean;
+  duplicate: boolean;
+  skipped: boolean;
+}
+
+/**
+ * Dedupe for a history resync. The CRM also rejects a second row on
+ * `(conversation, externalMessageId)`. This set stops the same id being
+ * posted twice from one bridge process (a chunk that repeats an id, or a
+ * second pull of messages this process already stored). A CRM `duplicate`
+ * is the same rule for rows that were stored before this process started.
+ */
+export function classifyHistoryDelivery(
+  seen: Set<string>,
+  id: string,
+  crm: CrmIngestResult | null,
+): "accept" | "in_process_duplicate" | "posted" | "crm_duplicate" | "skipped" | "failed" {
+  if (seen.has(id)) return "in_process_duplicate";
+  if (!crm) return "accept";
+  if (!crm.ok) return "failed";
+  seen.add(id);
+  if (crm.duplicate) return "crm_duplicate";
+  if (crm.skipped) return "skipped";
+  return "posted";
+}
+
+export interface HistoryResyncOutcome {
+  ok: true;
+  empty: boolean;
+  reason: "whatsapp_returned_nothing" | "outside_window" | null;
+  received: number;
+  inWindow: number;
+  posted: number;
+  duplicates: number;
+  failed: number;
+  mediaDownloaded: number;
+}
+
+/**
+ * What to tell the operator. An empty WhatsApp reply is a result, not an
+ * HTTP failure: the phone often has nothing older than the anchor.
+ */
+export function historyResyncOutcome(args: {
+  timedOut: boolean;
+  received: number;
+  inWindow: number;
+  posted: number;
+  duplicates: number;
+  failed?: number;
+  mediaDownloaded: number;
+}): HistoryResyncOutcome {
+  const counts = {
+    received: args.received,
+    inWindow: args.inWindow,
+    posted: args.posted,
+    duplicates: args.duplicates,
+    failed: args.failed ?? 0,
+    mediaDownloaded: args.mediaDownloaded,
+  };
+  if (args.timedOut || args.received === 0) {
+    return { ok: true, empty: true, reason: "whatsapp_returned_nothing", ...counts, received: args.timedOut ? 0 : args.received };
+  }
+  if (args.inWindow === 0) {
+    return { ok: true, empty: true, reason: "outside_window", ...counts };
+  }
+  return {
+    ok: true,
+    empty: args.posted === 0 && args.duplicates === 0,
+    reason: null,
+    ...counts,
+  };
 }
 
 export function isWithinHistoryWindow(
