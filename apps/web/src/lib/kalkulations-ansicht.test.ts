@@ -223,6 +223,40 @@ describe("ansichtAus: Grundlage", () => {
       },
     ]);
   });
+
+  it("zeigt eine PDF-Seite als Foto mit Dateiname und Seiten-URL", () => {
+    const g = ansichtAus(weberVersion(), rest({
+      fotos: [
+        ...weberFotos(),
+        {
+          id: "att_pdf~p1",
+          quellId: "att_pdf",
+          mimeType: "image/jpeg",
+          fileName: "Grundriss.pdf · Seite 1",
+          seite: 1,
+          createdAt: new Date("2026-11-06T12:00:00.000Z"),
+        },
+        {
+          id: "att_pdf~p2",
+          quellId: "att_pdf",
+          mimeType: "image/jpeg",
+          fileName: "Grundriss.pdf · Seite 2",
+          seite: 2,
+          createdAt: new Date("2026-11-06T12:00:00.000Z"),
+        },
+      ],
+    })).grundlage;
+    expect(g.fotosGesamt).toBe(5);
+    expect(g.fotos.find((f) => f.id === "att_pdf~p1")).toMatchObject({
+      name: "Grundriss.pdf · Seite 1",
+      url: "/api/v1/inbox/attachments/att_pdf/content?page=1",
+    });
+    expect(g.fotos.find((f) => f.id === "att_pdf~p2")).toMatchObject({
+      name: "Grundriss.pdf · Seite 2",
+      url: "/api/v1/inbox/attachments/att_pdf/content?page=2",
+      treffer: [],
+    });
+  });
 });
 
 describe("ansichtAus: Selbstkosten", () => {

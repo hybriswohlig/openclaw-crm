@@ -110,9 +110,19 @@ silent "no image" is detectable — that silence is what sent agents back to
 Only `image/jpeg`, `image/png`, `image/webp` and `image/gif` are eligible for
 an image block (`image/jpg`, the bogus mime WhatsApp sends, is normalised to
 `image/jpeg` for the block while the metadata keeps what the sender claimed).
-Anything else — PDF, HEIC, audio — comes back as base64 plus a `hint` saying
-why (never as an image block that would error the whole call), provided it fits
-the byte budget in §4.
+Anything else — HEIC, audio, a raw PDF — comes back as base64 plus a `hint`
+saying why (never as an image block that would error the whole call), provided
+it fits the byte budget in §4.
+
+A customer `application/pdf` is the exception that still becomes pixels.
+`crm_get_attachment` rasterizes its pages to JPEG (capped, cached in
+`inbox_attachment_pdf_pages`) and, for format `image`, returns one image
+content block per page that fits the budget. The raw PDF bytes are never
+placed in an image block. When the original file is over 3 MB the route
+returns 200 with `rawOmitted: "too_large"`, an empty `contentBase64`, and the
+pages that fit. One page as a file is
+`GET /api/v1/inbox/attachments/{id}/content?page=N`. The stdio MCP has no
+image-block plumbing, so the same pages arrive as `pages[].contentBase64`.
 
 ## 4. Size cap
 
@@ -154,7 +164,9 @@ response — the larger payload, chosen *because* the smaller one was refused.
 Sizing rationale, measured against production (901 attachments): the largest
 **image** is a 2.4 MB JPEG and the median customer photo is ~250 KB, so no
 photo comes near the limit. The rows that do are the non-photo tail — a 9.1 MB
-`video/mp4`, a 4.9 MB PDF — and those belong on `/content`, not in JSON.
+`video/mp4`, a 4.9 MB PDF. Videos still belong on `/content`. A PDF over the
+budget is rasterized first: the JSON body carries the JPEG pages that fit,
+not the raw file.
 
 Ingest allows more than this route returns (WhatsApp media up to 25 MB, email
 attachments up to 10 MB, the Baileys bridge unbounded), so "too large" is a

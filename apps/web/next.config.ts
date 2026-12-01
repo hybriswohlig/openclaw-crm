@@ -17,6 +17,9 @@ for (const filePath of [
 }
 
 const nextConfig: NextConfig = {
+  // pdf.js rastert über das native Canvas-Modul. Als extern bleibt die
+  // .node-Datei in der Function, statt in den Webpack-Bundle zu wandern.
+  serverExternalPackages: ["@napi-rs/canvas"],
   transpilePackages: [
     "@openclaw-crm/shared",
     "@openclaw-crm/customer-portal-core",

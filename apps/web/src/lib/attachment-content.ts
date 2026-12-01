@@ -10,8 +10,9 @@
  * Mime types an MCP client can render as an image content block.
  *
  * Deliberately narrow: these four are what the Anthropic / OpenAI vision APIs
- * accept. Anything else (PDF, HEIC, audio) still gets its base64, just not an
- * image block, because a client that tries to render it errors the whole call.
+ * accept. Anything else (HEIC, audio, a raw PDF) still gets its base64, just
+ * not an image block, because a client that tries to render it errors the
+ * whole call. Rasterized PDF pages are JPEGs and use the image path.
  */
 export const RENDERABLE_IMAGE_MIME_TYPES = [
   "image/jpeg",
@@ -121,6 +122,72 @@ export interface AttachmentPayload {
   createdAt: string;
   /** Present only for voice notes the transcribe cron has processed. */
   transcript?: string;
+  /**
+   * JPEG pages of a customer PDF, already inside the byte budget.
+   * The raw PDF stays in `contentBase64` only when it fits too.
+   */
+  pages?: PdfSeitenEintrag[];
+  /** Pages that existed but did not fit `maxBytes`. */
+  pagesOmitted?: number;
+  /** The original file was over the budget; `pages` carries what fits. */
+  rawOmitted?: "too_large";
+}
+
+export interface PdfSeitenEintrag {
+  page: number;
+  fileName: string;
+  mimeType: string;
+  fileSize: number;
+  contentBase64: string;
+}
+
+export interface PdfSeiteRoh {
+  page: number;
+  fileName: string;
+  mimeType: string;
+  fileSize: number;
+  fileContent: string;
+}
+
+/**
+ * Hängt gerasterte PDF-Seiten an die JSON-Antwort, ohne das Roh-PDF als Bild
+ * auszugeben. Passt das Roh-PDF nicht in `maxBytes`, bleiben nur die Seiten,
+ * die der Reihe nach noch hineinpassen.
+ */
+export function pdfSeitenAnreichern(
+  payload: AttachmentPayload,
+  seiten: readonly PdfSeiteRoh[],
+  maxBytes = MAX_JSON_INLINE_BYTES,
+): AttachmentPayload {
+  if (seiten.length === 0) return payload;
+  const out: AttachmentPayload = { ...payload };
+  let budget = maxBytes;
+  const raw = base64ByteLength(payload.contentBase64);
+  if (raw > maxBytes) {
+    out.contentBase64 = "";
+    out.rawOmitted = "too_large";
+  } else {
+    budget = maxBytes - raw;
+  }
+  const pages: PdfSeitenEintrag[] = [];
+  for (const s of seiten) {
+    if (!isRenderableImage(s.mimeType)) continue;
+    const contentBase64 = normaliseBase64(s.fileContent);
+    const n = base64ByteLength(contentBase64);
+    if (n <= 0 || n > budget) continue;
+    budget -= n;
+    pages.push({
+      page: s.page,
+      fileName: s.fileName,
+      mimeType: normaliseImageMime(s.mimeType),
+      fileSize: s.fileSize,
+      contentBase64,
+    });
+  }
+  if (pages.length > 0) out.pages = pages;
+  const omitted = seiten.length - pages.length;
+  if (omitted > 0) out.pagesOmitted = omitted;
+  return out;
 }
 
 /** Shape one DB row into the JSON body the REST route returns. */

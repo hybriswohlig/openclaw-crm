@@ -442,6 +442,13 @@
       "when": 1794441600000,
       "tag": "0072_mitarbeiter_strasse_fuehrerschein",
       "breakpoints": true
+    },
+    {
+      "idx": 73,
+      "version": "7",
+      "when": 1796083200000,
+      "tag": "0073_pdf_seiten",
+      "breakpoints": true
     }
   ]
 }

@@ -577,6 +577,43 @@ describe("crm_get_attachment", () => {
     expect(String(meta.hint)).toContain("not a renderable image type");
   });
 
+  it("renders cached PDF pages as JPEG blocks and never the raw PDF", async () => {
+    const page = jpegBase64(8);
+    const raw = fillerBase64(32);
+    const { client } = fakeClient(
+      attachmentPayload({
+        mimeType: "application/pdf",
+        fileName: "Wohnzimmer.pdf",
+        contentBase64: raw,
+        isImage: false,
+        pages: [{
+          page: 1,
+          fileName: "Wohnzimmer.pdf · Seite 1",
+          mimeType: "image/jpeg",
+          fileSize: 12,
+          contentBase64: page,
+        }],
+      })
+    );
+
+    const res = await handleTool(client, "crm_get_attachment", { id: "att-1" });
+
+    expect(res.content.filter((c) => c.type === "image")).toEqual([
+      { type: "image", data: page, mimeType: "image/jpeg" },
+    ]);
+    const meta = textBlock(res.content);
+    expect(meta.contentDelivery).toBe("image_block");
+    expect(meta.contentBase64).toBeUndefined();
+    expect(JSON.stringify(meta)).not.toContain(raw);
+    expect(meta.pages).toEqual([{
+      page: 1,
+      fileName: "Wohnzimmer.pdf · Seite 1",
+      mimeType: "image/jpeg",
+      fileSize: 12,
+    }]);
+    expect(String(meta.hint)).toContain("rasterized PDF page");
+  });
+
   it("renders image/jpg, the bogus mime WhatsApp sends, as image/jpeg", async () => {
     const base64 = jpegBase64(8);
     const { client } = fakeClient(

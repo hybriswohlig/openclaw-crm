@@ -15,7 +15,11 @@ import {
   listDealInternalPhotos,
 } from "@/services/deal-photos";
 import { dealPhotoSource } from "@/lib/deal-photo-upload";
+import { istBildMime, istPdfMime, parseFotoId } from "@/services/pdf-seiten";
+import { pdfKachelnFuerDeal } from "@/services/pdf-seiten-cache";
 import { and, desc, eq, inArray, like } from "drizzle-orm";
+
+export const maxDuration = 60;
 
 /**
  * Portal photos for a deal.
@@ -106,8 +110,15 @@ export async function GET(
     Array.isArray(rawIds) ? rawIds.filter((id): id is string => typeof id === "string") : []
   );
 
-  return success({
-    photos: rows.map((r) => ({
+  let kacheln: Awaited<ReturnType<typeof pdfKachelnFuerDeal>> = [];
+  try {
+    kacheln = await pdfKachelnFuerDeal(ctx.workspaceId, recordId);
+  } catch (err) {
+    console.warn("[portal-photos] PDF-Seiten", err instanceof Error ? err.message : "fehler");
+  }
+
+  const photos = [
+    ...rows.map((r) => ({
       id: r.id,
       fileName: r.fileName,
       mimeType: r.mimeType,
@@ -117,7 +128,19 @@ export async function GET(
       source: dealPhotoSource(r),
       customerVisible: dealPhotoSource(r) !== "internal",
     })),
-  });
+    ...kacheln.map((k) => ({
+      id: k.id,
+      fileName: k.fileName,
+      mimeType: k.mimeType,
+      fileSize: k.fileSize,
+      createdAt: k.createdAt,
+      selected: selected.has(k.id),
+      source: "pdf-page" as const,
+      customerVisible: false,
+    })),
+  ].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+
+  return success({ photos });
 }
 
 export async function PUT(
@@ -145,31 +168,34 @@ export async function PUT(
   }
   const attachmentIds = rawIds;
 
-  // Ids must belong to this deal's photo pool (inbound, portal-upload, or internal).
+  // Ids must belong to this deal's photo pool (inbound, portal-upload, internal,
+  // or a page of a customer PDF). A page id is `anhang~pN`.
   if (attachmentIds.length > 0) {
-    const valid = await db
-      .select({ id: inboxMessageAttachments.id })
+    const teile = attachmentIds.map((id) => ({ id, ...parseFotoId(id) }));
+    const eltern = [...new Set(teile.map((t) => t.attachmentId))];
+    const rows = await db
+      .select({ id: inboxMessageAttachments.id, mimeType: inboxMessageAttachments.mimeType })
       .from(inboxMessageAttachments)
       .innerJoin(inboxMessages, eq(inboxMessages.id, inboxMessageAttachments.messageId))
       .where(
         and(
-          inArray(inboxMessageAttachments.id, attachmentIds),
+          inArray(inboxMessageAttachments.id, eltern),
           eq(inboxMessageAttachments.workspaceId, ctx.workspaceId),
           eq(inboxMessageAttachments.dealRecordId, recordId),
-          like(inboxMessageAttachments.mimeType, "image/%"),
           dealSurfacePhotoMessageMatch()
         )
       );
-    const validIds = new Set(valid.map((v) => v.id));
-    const internalIds = await filterDealInternalPhotoIds(
-      ctx.workspaceId,
-      recordId,
-      attachmentIds
+    const mime = new Map(rows.map((r) => [r.id, r.mimeType]));
+    const internalIds = new Set(
+      await filterDealInternalPhotoIds(ctx.workspaceId, recordId, eltern)
     );
-    for (const id of internalIds) validIds.add(id);
-    if (!attachmentIds.every((id) => validIds.has(id))) {
-      return invalidInput();
-    }
+    const ok = teile.every((t) => {
+      const art = mime.get(t.attachmentId);
+      if (t.seite != null) return art != null && istPdfMime(art);
+      if (art && istBildMime(art)) return true;
+      return internalIds.has(t.attachmentId);
+    });
+    if (!ok) return invalidInput();
   }
 
   await emitEvent({

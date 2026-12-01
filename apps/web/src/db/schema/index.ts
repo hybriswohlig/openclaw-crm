@@ -35,6 +35,7 @@ export * from "./kv-editor";
 export * from "./street-view-images";
 export * from "./company-settings";
 export * from "./deal-internal-photos";
+export * from "./pdf-pages";
 export * from "./calendar-feeds";
 export * from "./deal-enrichment";
 export * from "./phone-calls";
