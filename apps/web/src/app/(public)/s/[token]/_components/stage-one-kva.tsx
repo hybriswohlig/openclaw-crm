@@ -386,6 +386,7 @@ function PriceCard({
         <RestbetragHinweis
           firmaSlug={ctx.branding.firmaSlug}
           serviceType={ctx.annahmeRecht.serviceType}
+          restzahlung={ctx.annahmeRecht.restzahlung}
           className="text-[11px] leading-relaxed text-muted-foreground"
         />
 
@@ -533,6 +534,7 @@ function MobilePriceDetails({
         <RestbetragHinweis
           firmaSlug={ctx.branding.firmaSlug}
           serviceType={ctx.annahmeRecht.serviceType}
+          restzahlung={ctx.annahmeRecht.restzahlung}
           className="mt-3 text-[11px] leading-relaxed text-muted-foreground"
         />
       </div>

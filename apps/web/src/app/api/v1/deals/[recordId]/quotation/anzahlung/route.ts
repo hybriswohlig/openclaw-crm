@@ -4,7 +4,8 @@
  *   PATCH /api/v1/deals/[recordId]/quotation/anzahlung
  *   body: {
  *     depositRequiredCents: number | null,
- *     paymentMethodPreference: "bank_transfer" | "paypal" | "cash" | "card" | null
+ *     paymentMethodPreference: "bank_transfer" | "paypal" | "cash" | "card" | null,
+ *     restzahlung?: Restzahlung | null   // in document_details, null = Standard
  *   }
  *
  * Exists because the main quotation PUT endpoint expects the full
@@ -26,6 +27,7 @@ import { db } from "@/db";
 import { quotations } from "@/db/schema/quotations";
 import { angebotSperren } from "@/services/quotations";
 import { annahmeSperrAntwort, pruefeNichtAngenommen } from "@/services/kva-annahme";
+import { restzahlungPruefen, RestzahlungFehler, type Restzahlung } from "@/lib/restzahlung";
 
 export const dynamic = "force-dynamic";
 
@@ -48,6 +50,7 @@ export async function PATCH(
   let body: {
     depositRequiredCents?: number | null;
     paymentMethodPreference?: string | null;
+    restzahlung?: unknown;
   };
   try {
     body = (await req.json()) as typeof body;
@@ -80,6 +83,17 @@ export async function PATCH(
     );
   }
 
+  // Restzahlung (KV/AB): nur wenn der Schlüssel mitkommt; null setzt auf Standard zurück.
+  let restzahlung: Restzahlung | null | undefined;
+  if (body.restzahlung !== undefined) {
+    try {
+      restzahlung = restzahlungPruefen(body.restzahlung);
+    } catch (err) {
+      if (err instanceof RestzahlungFehler) return badRequest(err.message);
+      throw err;
+    }
+  }
+
   // Sperre zuerst, dann Annahme, dann Schreiben (K5). Nach der Annahme 409.
   try {
     await db.transaction(async (tx) => {
@@ -88,7 +102,7 @@ export async function PATCH(
       await pruefeNichtAngenommen(recordId, tx);
 
       const [existing] = await tx
-        .select({ id: quotations.id })
+        .select({ id: quotations.id, documentDetails: quotations.documentDetails })
         .from(quotations)
         .where(eq(quotations.dealRecordId, recordId))
         .limit(1);
@@ -102,6 +116,9 @@ export async function PATCH(
         }
         if (method !== undefined) {
           patch.paymentMethodPreference = method;
+        }
+        if (restzahlung !== undefined) {
+          patch.documentDetails = { ...(existing.documentDetails ?? {}), restzahlung };
         }
         await tx
           .update(quotations)
@@ -117,6 +134,7 @@ export async function PATCH(
               ? null
               : Math.round(deposit),
           paymentMethodPreference: method === undefined ? null : method,
+          ...(restzahlung ? { documentDetails: { restzahlung } } : {}),
           showStandardInclusions: true,
         });
       }
@@ -131,5 +149,6 @@ export async function PATCH(
     depositRequiredCents:
       deposit === undefined ? null : deposit === null ? null : Math.round(deposit),
     paymentMethodPreference: method === undefined ? null : method,
+    ...(restzahlung !== undefined ? { restzahlung } : {}),
   });
 }

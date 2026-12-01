@@ -20,6 +20,10 @@ function stunden(teil: Partial<Angebot> = {}): Angebot {
 }
 
 describe("vorbelegungAusAngebot", () => {
+  it("übernimmt eine gespeicherte Restzahlung, ungültige zählt als Standard", () => {
+    expect(vorbelegungAusAngebot(festpreis({ documentDetails: { restzahlung: { art: "bar_echtzeit", barEur: 400 } } }), "kottke")?.restzahlung).toEqual({ art: "bar_echtzeit", barEur: 400 });
+    expect(vorbelegungAusAngebot(festpreis({ documentDetails: { restzahlung: { art: "scheck" } } }), "kottke")).not.toHaveProperty("restzahlung");
+  });
   it("ohne Angebot nichts", () => {
     expect(vorbelegungAusAngebot(null, "kottke")).toBeUndefined();
   });

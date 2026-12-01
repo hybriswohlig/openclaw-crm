@@ -3,6 +3,7 @@ import { pgTable, text, timestamp, numeric, boolean, integer, date, pgEnum, inde
 import { records } from "./records";
 import { workspaces } from "./workspace";
 import { dealCalculationVersions } from "./deal-calculation-versions";
+import type { Restzahlung } from "@/lib/restzahlung";
 
 export const lineItemTypeEnum = pgEnum("line_item_type", [
   "helper",
@@ -138,6 +139,8 @@ export interface QuotationDocumentDetails {
   to?: { details?: string };
   time?: string;
   cardAgreed?: boolean;
+  /** Wie der Restbetrag gezahlt wird (siehe lib/restzahlung.ts). Fehlt/null = Standard. */
+  restzahlung?: Restzahlung | null;
   depositDue?: string;
   validUntil?: string;
   reference?: string;

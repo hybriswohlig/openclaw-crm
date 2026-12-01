@@ -9,6 +9,7 @@ import {
 } from "@openclaw-crm/customer-portal-core";
 import { PanelHeading } from "./portal-ui";
 import { RestbetragHinweis } from "./restbetrag-hinweis";
+import type { Restzahlung } from "@/lib/restzahlung";
 import { GirocodeQr } from "./girocode-qr";
 
 /**
@@ -28,6 +29,7 @@ export function PaymentSection({
   variant,
   markedPaidAt,
   serviceType,
+  restzahlung,
 }: {
   token: string;
   payment: PaymentInstructions;
@@ -38,6 +40,8 @@ export function PaymentSection({
   markedPaidAt?: string | null;
   /** Used only for the final balance: Kottke states when that balance is due. */
   serviceType?: string | null;
+  /** Im KV vereinbarte Restzahlung (bar, Echtzeit, Teil bar). */
+  restzahlung?: Restzahlung | null;
 }) {
   const [marking, setMarking] = useState(false);
   const [marked, setMarked] = useState(() => !!markedPaidAt);
@@ -78,7 +82,7 @@ export function PaymentSection({
       <PanelHeading icon={CreditCard} title={variant === "deposit" ? "Anzahlung" : "Zahlung"} />
       <div className="space-y-4">
         {variant === "final" && (
-          <RestbetragHinweis firmaSlug={branding.firmaSlug} serviceType={serviceType} />
+          <RestbetragHinweis firmaSlug={branding.firmaSlug} serviceType={serviceType} restzahlung={restzahlung} />
         )}
         <div className="flex flex-wrap items-baseline justify-between gap-2">
           <div className="text-sm text-muted-foreground">Offener Betrag</div>

@@ -73,7 +73,7 @@ export function QuotationPreview({ ctx, token, variant = "full", emailImBrief = 
       {stunden?.modell === "alt" && <p className="mt-2">{stundensatzText(stunden.satzCents, formatPortalMoney)}, abgerechnet nach tatsächlichem Aufwand.</p>}
       {preis.tag && <p className="mt-2">{preis.tagGewaehlt ? `Preis an diesem Tag: ${tagKurz(preis.tag.date)}` : `Preis ${terminPreisHinweis(preis.tag.date, false)} ${tagKurz(preis.tag.date)} Mit der Terminwahl kann er sich ändern.`}</p>}
       {!!ctx.kva.depositRequiredCents && <p className="mt-3">Vereinbarte Anzahlung: {formatPortalMoney(ctx.kva.depositRequiredCents)}</p>}
-      <RestbetragHinweis firmaSlug={ctx.branding.firmaSlug} serviceType={ctx.annahmeRecht.serviceType} className="mt-3" />
+      <RestbetragHinweis firmaSlug={ctx.branding.firmaSlug} serviceType={ctx.annahmeRecht.serviceType} restzahlung={ctx.annahmeRecht.restzahlung} className="mt-3" />
       {ctx.kva.validUntil && <p className="mt-3">Gültig bis: {formatPortalDate(ctx.kva.validUntil)}</p>}
       {(ctx.scope.specialRequests || ctx.scope.inventoryNotes) && <p className="mt-4 whitespace-pre-line"><strong>Besonderheiten</strong><br />{[ctx.scope.specialRequests, ctx.scope.inventoryNotes].filter(Boolean).join("\n")}</p>}
       {(anfahrtKundenSatz(ctx.kva.calculationAssumptions) || grundlagen.length > 0) && <div className="mt-4"><strong>Kalkulationsgrundlagen</strong><ul>{anfahrtKundenSatz(ctx.kva.calculationAssumptions) && <li>{anfahrtKundenSatz(ctx.kva.calculationAssumptions)}</li>}{grundlagen.map(([key, value]) => <li key={key}>{annahmenLabels(ctx)[key] ?? key}: {String(value)}</li>)}</ul></div>}

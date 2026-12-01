@@ -25,7 +25,12 @@ import {
   postBridgeSendRecord,
   type BridgeSendRecord,
 } from "../outbound/record-send.js";
-import { classifyDisconnect, pushPairingUpdate } from "./lifecycle.js";
+import {
+  BAILEYS_RESUME_GIVE_UP_MS,
+  classifyDisconnect,
+  pushPairingUpdate,
+  resumeConnectGaveUp,
+} from "./lifecycle.js";
 
 interface Entry {
   accountId: string;
@@ -44,6 +49,10 @@ interface Entry {
   // True between an explicit stop() and the close handler firing — prevents
   // the auto-reconnect logic from racing with operator intent.
   stopRequested: boolean;
+  // Set when a restored session never leaves `connecting`. The close
+  // handler must not schedule another resume of the same dead creds.
+  resumeAbandoned: boolean;
+  resumeWatch: ReturnType<typeof setTimeout> | null;
 }
 
 export interface SocketManagerOptions {
@@ -96,10 +105,13 @@ export class SocketManager {
       retryCount: 0,
       lastError: null,
       stopRequested: false,
+      resumeAbandoned: false,
+      resumeWatch: null,
     };
     entry.status = "starting";
     entry.lastError = null;
     entry.stopRequested = false;
+    entry.resumeAbandoned = false;
     this.entries.set(accountId, entry);
     await this.spawnSocket(entry);
   }
@@ -108,6 +120,7 @@ export class SocketManager {
   async stop(accountId: string): Promise<void> {
     const entry = this.entries.get(accountId);
     if (!entry) return;
+    this.clearResumeWatch(entry);
     entry.stopRequested = true;
     try {
       await entry.authState?.flush();
@@ -257,9 +270,49 @@ export class SocketManager {
     if (oldest) this.bridgeSendIds.delete(oldest);
   }
 
+  private clearResumeWatch(entry: Entry): void {
+    if (!entry.resumeWatch) return;
+    clearTimeout(entry.resumeWatch);
+    entry.resumeWatch = null;
+  }
+
+  /**
+   * Only for a restored session. A socket that reaches `connected` or a
+   * QR clears this timer; nothing here stops any other account, and a
+   * deploy does not walk already-open sockets.
+   */
+  private armResumeWatch(entry: Entry, resuming: boolean): void {
+    this.clearResumeWatch(entry);
+    if (!resuming) return;
+    const startedAt = Date.now();
+    const { accountId } = entry;
+    entry.resumeWatch = setTimeout(() => {
+      const live = this.entries.get(accountId);
+      if (!live || live !== entry) return;
+      const elapsedMs = Date.now() - startedAt;
+      if (!resumeConnectGaveUp({ resuming: true, status: live.status, elapsedMs })) {
+        return;
+      }
+      live.resumeAbandoned = true;
+      live.status = "error";
+      live.lastError = "resume_timeout";
+      live.resumeWatch = null;
+      try {
+        live.sock?.end(undefined);
+      } catch (err) {
+        this.log.warn({ err, accountId }, "[manager] end after resume timeout failed");
+      }
+      void pushPairingUpdate(
+        { accountId, crm: this.crm, log: this.log.child({ accountId }) },
+        { status: "error", disconnectReason: "resume_timeout" },
+      );
+    }, BAILEYS_RESUME_GIVE_UP_MS);
+  }
+
   private async spawnSocket(entry: Entry): Promise<void> {
     const { accountId } = entry;
     const accountLog = this.log.child({ accountId });
+    this.clearResumeWatch(entry);
 
     try {
       const authState = await makeCrmAuthState({
@@ -310,6 +363,7 @@ export class SocketManager {
       });
       entry.sock = sock;
       entry.status = "starting";
+      this.armResumeWatch(entry, !freshPair);
 
       sock.ev.on("creds.update", () => authState.markDirty());
 
@@ -327,6 +381,8 @@ export class SocketManager {
         const { connection, lastDisconnect, qr } = update;
 
         if (qr) {
+          this.clearResumeWatch(entry);
+          entry.resumeAbandoned = false;
           entry.status = "awaiting_qr";
           await pushPairingUpdate(
             { accountId, crm: this.crm, log: accountLog },
@@ -343,6 +399,8 @@ export class SocketManager {
         }
 
         if (connection === "open") {
+          this.clearResumeWatch(entry);
+          entry.resumeAbandoned = false;
           entry.status = "connected";
           entry.retryCount = 0;
           entry.lastError = null;
@@ -354,8 +412,13 @@ export class SocketManager {
         }
 
         if (connection === "close") {
+          this.clearResumeWatch(entry);
           if (entry.stopRequested) {
             entry.status = "stopped";
+            return;
+          }
+          if (entry.resumeAbandoned) {
+            entry.status = "error";
             return;
           }
           const decision = classifyDisconnect(lastDisconnect, entry.retryCount);
@@ -399,6 +462,7 @@ export class SocketManager {
         }
       });
     } catch (err) {
+      this.clearResumeWatch(entry);
       entry.status = "error";
       entry.lastError = err instanceof Error ? err.message : String(err);
       accountLog.error({ err }, "[manager] spawn failed");

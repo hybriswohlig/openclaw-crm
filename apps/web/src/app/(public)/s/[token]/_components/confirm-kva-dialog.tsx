@@ -249,6 +249,7 @@ export function ConfirmKvaDialog({
               <RestbetragHinweis
                 firmaSlug={ctx.branding.firmaSlug}
                 serviceType={ctx.annahmeRecht.serviceType}
+                restzahlung={ctx.annahmeRecht.restzahlung}
                 className="mt-2 text-xs text-muted-foreground"
               />
             </div>

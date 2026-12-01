@@ -134,6 +134,7 @@ import type { DbExecutor, KvaConfirmationRow as KvaConfirmationZeile, Umzugsrahm
 import { preisZahlungenCent } from "@/lib/preis-zahlungen";
 import { angebotSperren } from "./quotations";
 import { kvStand, wahlPreis, type KvStand, type StundenAngebot } from "@/lib/angebot-wahl";
+import { restzahlungLesen, type Restzahlung } from "@/lib/restzahlung";
 import { euroText, ladeWahlKontext, wahlDatum, wahlPaket, wahlSchreiben } from "./kundenwahl";
 
 // Vertrag (CRM) und Portal-Core beschreiben denselben Stand.
@@ -479,8 +480,9 @@ export async function loadContextByToken(
   const aufgehobenAm = acceptance ? null : letzteAufhebung;
 
   // Rechtsregeln der Annahme; Dialog und confirmKvaForToken nutzen dieselben.
-  const { serviceType, leistung } = await loadLeistung(dealRecordId);
+  const { serviceType, leistung, restzahlung } = await loadLeistung(dealRecordId);
   const annahmeRecht = {
+    restzahlung,
     ...annahmeRegeln({
       serviceType,
       moveDate: scope.moveDate,
@@ -1796,7 +1798,7 @@ async function loadCrew(dealRecordId: string): Promise<CrewMember[]> {
 async function loadLeistung(
   dealRecordId: string,
   ex: DbExecutor = db
-): Promise<{ serviceType: ServiceArt; leistung: PortalLeistung }> {
+): Promise<{ serviceType: ServiceArt; leistung: PortalLeistung; restzahlung: Restzahlung | null }> {
   const [q] = await ex
     .select({ serviceType: quotations.serviceType, documentDetails: quotations.documentDetails })
     .from(quotations)
@@ -1805,7 +1807,11 @@ async function loadLeistung(
     .limit(1);
   const serviceType: ServiceArt =
     q?.serviceType === "kitchen_installation" || q?.serviceType === "clearance" ? q.serviceType : "move";
-  return { serviceType, leistung: portalLeistung(serviceType, q?.documentDetails?.mitEntruempelung) };
+  return {
+    serviceType,
+    leistung: portalLeistung(serviceType, q?.documentDetails?.mitEntruempelung),
+    restzahlung: restzahlungLesen(q?.documentDetails?.restzahlung),
+  };
 }
 
 /**

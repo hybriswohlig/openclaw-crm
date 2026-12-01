@@ -524,6 +524,8 @@ export interface CustomerPortalContext {
     kontakt: FirmaKontakt;
     /** Passt das neueste KV-PDF zur Version der Quotation? „veraltet“ sperrt die Annahme (annahmeKvSperre). */
     kvStand?: KvStand;
+    /** Im KV vereinbarte Restzahlung vor Ort (Kottke AGB § 4 Abs. 4); fehlt/null = Standardsatz. */
+    restzahlung?: { art: "bar" | "echtzeit" | "bar_echtzeit"; barEur?: number } | null;
   };
   /** Leistung für die Texte (Umzug, Küche, Entrümpelung, Entrümpelung + Umzug). Recht folgt annahmeRecht.serviceType. */
   leistung: PortalLeistung;
