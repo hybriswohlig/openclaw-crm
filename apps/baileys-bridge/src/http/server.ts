@@ -15,6 +15,8 @@ import type { SocketManager } from "../sockets/socket-manager.js";
 export interface BridgeControl {
   start(accountId: string): Promise<void>;
   stop(accountId: string): Promise<void>;
+  /** Drop this account's creds and open a fresh socket. No other id. */
+  reset(accountId: string): Promise<void>;
   sendText(
     accountId: string,
     peerWaId: string,
@@ -116,6 +118,24 @@ export async function buildServer(opts: ServerOptions): Promise<FastifyInstance>
       const { id } = req.params;
       await opts.manager.stop(id);
       return { ok: true };
+    },
+  );
+
+  // Re-pair one account. Stop without flushing the old creds, delete them,
+  // then start a socket that can emit a QR. Never 404: a missing socket
+  // still clears the CRM blob and starts. A 404 is reserved for an old
+  // bridge that does not have this route.
+  app.post<{ Params: { id: string } }>(
+    "/accounts/:id/reset",
+    async (req, reply) => {
+      const { id } = req.params;
+      try {
+        await opts.manager.reset(id);
+        return { ok: true };
+      } catch (err) {
+        opts.log.error({ err, accountId: id }, "[http] reset failed");
+        return reply.code(500).send({ error: "reset_failed" });
+      }
     },
   );
 

@@ -9,10 +9,14 @@ const KOTTKE = "acc-kottke";
 function fakeManager() {
   const sends: string[] = [];
   const records: BridgeSendRecord[] = [];
+  const resets: string[] = [];
   let recordOk = true;
   const manager: BridgeControl = {
     async start() {},
     async stop() {},
+    async reset(accountId: string) {
+      resets.push(accountId);
+    },
     health() {
       return [];
     },
@@ -33,11 +37,41 @@ function fakeManager() {
     manager,
     sends,
     records,
+    resets,
     failRecord() {
       recordOk = false;
     },
   };
 }
+
+describe("POST /accounts/:id/reset", () => {
+  it("requires the bridge secret and resets only that account", async () => {
+    const fake = fakeManager();
+    const app = await buildServer({
+      port: 0,
+      bridgeSecret: "secret",
+      manager: fake.manager,
+      log: createLogger("silent"),
+    });
+    const denied = await app.inject({
+      method: "POST",
+      url: `/accounts/${KOTTKE}/reset`,
+    });
+    assert.equal(denied.statusCode, 401);
+    assert.deepEqual(fake.resets, []);
+
+    const res = await app.inject({
+      method: "POST",
+      url: `/accounts/${KOTTKE}/reset`,
+      headers: { "x-bridge-secret": "secret" },
+    });
+    assert.equal(res.statusCode, 200);
+    assert.deepEqual(res.json(), { ok: true });
+    assert.deepEqual(fake.resets, [KOTTKE]);
+    assert.deepEqual(fake.sends, []);
+    await app.close();
+  });
+});
 
 describe("POST /accounts/:id/send", () => {
   it("sends once and records that account's outbound row", async () => {

@@ -1,23 +1,19 @@
 /**
  * Re-pair one existing in-house Baileys account.
  *
- * The add flow calls POST /integrations/baileys/start, which asks the bridge
- * to open a socket. Start reloads auth from the CRM on every spawn, but a
- * logged-out row still has (or can flush) a dead session, so the socket
- * closes again before a QR is issued and the dialog treats `logged_out` as
- * terminal.
+ * Start reloads auth from the CRM. A dead session is flushed back by the
+ * bridge's debounced persist, often after this route has deleted it, so
+ * the next socket resumes and sits in `connecting` with no QR.
  *
- * This route, for the account id in the body only:
- *   1. stops a live socket for that id, if the bridge has one
- *   2. waits out the bridge's 500ms auth-persist debounce so the old socket
- *      cannot write the dead creds back
- *   3. deletes `baileys.auth_state.<id>`
- *   4. marks that row active and awaiting a QR
- *   5. calls the same bridge `POST /accounts/:id/start` the add flow uses
+ * Preferred path, this account id only: POST /accounts/:id/reset on the
+ * bridge. That stops the socket without writing the old creds, drops the
+ * in-memory and CRM auth, and starts a fresh socket that can emit a QR.
  *
- * No other account is selected, stopped, or cleared. Nothing is sent on
- * WhatsApp. The bridge process does not need a new endpoint or a restart:
- * `/health`, `/stop`, and `/start` are the control plane the CRM already calls.
+ * A 404 on that path means the bridge process is older than the route
+ * (the VPS has not been deployed yet). Fall back to stop, a wait long
+ * enough for a late PUT, delete, and a second delete immediately before
+ * start. No other account is selected, stopped, or cleared. Nothing is
+ * sent on WhatsApp.
  */
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
@@ -37,6 +33,26 @@ export const dynamic = "force-dynamic";
 
 function bridgeHeaders(secret: string): HeadersInit {
   return { "X-Bridge-Secret": secret };
+}
+
+function bridgeRejected(message: string, status?: number) {
+  return NextResponse.json(
+    {
+      error: {
+        code: "BRIDGE_REJECTED",
+        ...(status !== undefined ? { status } : {}),
+        message,
+      },
+    },
+    { status: 502 },
+  );
+}
+
+function bridgeUnreachable(message: string) {
+  return NextResponse.json(
+    { error: { code: "BRIDGE_UNREACHABLE", message } },
+    { status: 502 },
+  );
 }
 
 export async function POST(req: NextRequest) {
@@ -101,6 +117,74 @@ export async function POST(req: NextRequest) {
     );
   }
 
+  const authKey = baileysAuthStateKey(account.id);
+  const clearAuth = async (): Promise<NextResponse | null> => {
+    try {
+      await deleteSetting(ctx.workspaceId, authKey);
+      return null;
+    } catch (err) {
+      console.error("[baileys-repair] failed to clear auth state", err);
+      return NextResponse.json(
+        {
+          error: {
+            code: "AUTH_CLEAR_FAILED",
+            message: "Die alte WhatsApp-Sitzung konnte nicht gelöscht werden.",
+          },
+        },
+        { status: 500 },
+      );
+    }
+  };
+
+  const markAwaitingQr = async () => {
+    const now = new Date();
+    await db
+      .update(channelAccounts)
+      .set({
+        isActive: true,
+        baileysPairingStatus: "awaiting_qr",
+        baileysQrPayload: null,
+        baileysQrUpdatedAt: null,
+        baileysPairingCode: null,
+        baileysLastDisconnectReason: null,
+        baileysLastSeenAt: now,
+        updatedAt: now,
+      })
+      .where(
+        and(
+          eq(channelAccounts.id, account.id),
+          eq(channelAccounts.workspaceId, ctx.workspaceId),
+        ),
+      );
+  };
+
+  let reset: Response;
+  try {
+    reset = await fetch(`${url}/accounts/${account.id}/reset`, {
+      method: "POST",
+      headers: bridgeHeaders(secret),
+    });
+  } catch (err) {
+    console.error("[baileys-repair] bridge reset failed", err);
+    return bridgeUnreachable("Die WhatsApp-Bridge ist nicht erreichbar.");
+  }
+  if (reset.status === 401) {
+    return bridgeRejected("Die WhatsApp-Bridge hat die Anmeldung abgelehnt.");
+  }
+
+  // 404 = this bridge build has no /reset yet. Anything else is the new
+  // endpoint: it already cleared this account and started it.
+  if (reset.status !== 404) {
+    if (!reset.ok) {
+      const json = (await reset.json().catch(() => ({}))) as { error?: string };
+      return bridgeRejected(json.error ?? `bridge returned ${reset.status}`, reset.status);
+    }
+    // /reset only constructs the socket. The QR webhook arrives afterwards,
+    // so dropping a stale QR here does not throw away a new one.
+    await markAwaitingQr();
+    return NextResponse.json({ ok: true, accountId: account.id });
+  }
+
   let health: Response;
   try {
     health = await fetch(`${url}/accounts/${account.id}/health`, {
@@ -108,26 +192,10 @@ export async function POST(req: NextRequest) {
     });
   } catch (err) {
     console.error("[baileys-repair] bridge health failed", err);
-    return NextResponse.json(
-      {
-        error: {
-          code: "BRIDGE_UNREACHABLE",
-          message: "Die WhatsApp-Bridge ist nicht erreichbar.",
-        },
-      },
-      { status: 502 },
-    );
+    return bridgeUnreachable("Die WhatsApp-Bridge ist nicht erreichbar.");
   }
   if (health.status === 401) {
-    return NextResponse.json(
-      {
-        error: {
-          code: "BRIDGE_REJECTED",
-          message: "Die WhatsApp-Bridge hat die Anmeldung abgelehnt.",
-        },
-      },
-      { status: 502 },
-    );
+    return bridgeRejected("Die WhatsApp-Bridge hat die Anmeldung abgelehnt.");
   }
 
   // 404 = this account has no socket. Any other status means a socket may
@@ -138,53 +206,18 @@ export async function POST(req: NextRequest) {
       headers: bridgeHeaders(secret),
     });
     if (stop.status === 401) {
-      return NextResponse.json(
-        {
-          error: {
-            code: "BRIDGE_REJECTED",
-            message: "Die WhatsApp-Bridge hat die Anmeldung abgelehnt.",
-          },
-        },
-        { status: 502 },
-      );
+      return bridgeRejected("Die WhatsApp-Bridge hat die Anmeldung abgelehnt.");
     }
     await new Promise((resolve) => setTimeout(resolve, BAILEYS_REPAIR_FLUSH_WAIT_MS));
   }
 
-  try {
-    await deleteSetting(ctx.workspaceId, baileysAuthStateKey(account.id));
-  } catch (err) {
-    console.error("[baileys-repair] failed to clear auth state", err);
-    return NextResponse.json(
-      {
-        error: {
-          code: "AUTH_CLEAR_FAILED",
-          message: "Die alte WhatsApp-Sitzung konnte nicht gelöscht werden.",
-        },
-      },
-      { status: 500 },
-    );
-  }
-
-  const now = new Date();
-  await db
-    .update(channelAccounts)
-    .set({
-      isActive: true,
-      baileysPairingStatus: "awaiting_qr",
-      baileysQrPayload: null,
-      baileysQrUpdatedAt: null,
-      baileysPairingCode: null,
-      baileysLastDisconnectReason: null,
-      baileysLastSeenAt: now,
-      updatedAt: now,
-    })
-    .where(
-      and(
-        eq(channelAccounts.id, account.id),
-        eq(channelAccounts.workspaceId, ctx.workspaceId),
-      ),
-    );
+  const cleared = await clearAuth();
+  if (cleared) return cleared;
+  await markAwaitingQr();
+  // A PUT that was already on the wire can land after the first delete.
+  // Remove the blob again with nothing in between this and /start.
+  const clearedAgain = await clearAuth();
+  if (clearedAgain) return clearedAgain;
 
   let start: Response;
   try {
@@ -194,29 +227,13 @@ export async function POST(req: NextRequest) {
     });
   } catch (err) {
     console.error("[baileys-repair] bridge start failed", err);
-    return NextResponse.json(
-      {
-        error: {
-          code: "BRIDGE_UNREACHABLE",
-          message:
-            "Die Sitzung wurde zurückgesetzt, aber die Bridge hat den Start nicht angenommen. Bitte erneut versuchen.",
-        },
-      },
-      { status: 502 },
+    return bridgeUnreachable(
+      "Die Sitzung wurde zurückgesetzt, aber die Bridge hat den Start nicht angenommen. Bitte erneut versuchen.",
     );
   }
   if (!start.ok) {
     const json = (await start.json().catch(() => ({}))) as { error?: string };
-    return NextResponse.json(
-      {
-        error: {
-          code: "BRIDGE_REJECTED",
-          status: start.status,
-          message: json.error ?? `bridge returned ${start.status}`,
-        },
-      },
-      { status: 502 },
-    );
+    return bridgeRejected(json.error ?? `bridge returned ${start.status}`, start.status);
   }
 
   return NextResponse.json({ ok: true, accountId: account.id });

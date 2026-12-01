@@ -195,13 +195,18 @@ export class CrmClient {
     accountId: string,
     state: unknown | null,
   ): Promise<void> {
-    await this.fetch(
+    const res = await this.fetch(
       `/api/v1/inbox/whatsapp/baileys-creds/${accountId}`,
       {
         method: "PUT",
         body: JSON.stringify({ state }),
       },
     );
+    // A failed delete must not look like success: reset() would then start
+    // the socket on the creds that were supposed to be gone.
+    if (!res.ok) {
+      throw new Error(`putAuthState failed: ${res.status}`);
+    }
   }
 
   async postInbound(p: InboundPayload): Promise<void> {

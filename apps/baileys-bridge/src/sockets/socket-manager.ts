@@ -28,9 +28,11 @@ import {
 import {
   BAILEYS_RESUME_GIVE_UP_MS,
   classifyDisconnect,
+  isConnectionFailure,
   pushPairingUpdate,
   resumeConnectGaveUp,
 } from "./lifecycle.js";
+import { resolveWaWebVersion, type ResolvedWaVersion } from "./wa-version.js";
 
 interface Entry {
   accountId: string;
@@ -53,23 +55,46 @@ interface Entry {
   // handler must not schedule another resume of the same dead creds.
   resumeAbandoned: boolean;
   resumeWatch: ReturnType<typeof setTimeout> | null;
+  // Bumped by stop/reset so a close or reconnect from the socket we just
+  // ended cannot overwrite the next spawn for this same account.
+  epoch: number;
+  /** Consecutive CB:failure ("Connection Failure") closes. Reset by any other result. */
+  connectionFailureStreak: number;
 }
+
+type OpenSocket = (config: Parameters<typeof makeWASocket>[0]) => WASocket;
 
 export interface SocketManagerOptions {
   crm: CrmClient;
   log: Logger;
+  /**
+   * Production uses Baileys. Tests pass a fake so a reset can be exercised
+   * without opening a WhatsApp socket.
+   */
+  openSocket?: OpenSocket;
+  /**
+   * Test seam. Production calls fetchLatestBaileysVersion. Tests pass a
+   * stub so the suite does not call GitHub.
+   */
+  resolveWaVersion?: () => Promise<ResolvedWaVersion>;
 }
 
 export class SocketManager {
   private readonly entries = new Map<string, Entry>();
   private readonly crm: CrmClient;
   private readonly log: Logger;
+  private readonly openSocket: OpenSocket;
+  private readonly resolveWaVersion: () => Promise<ResolvedWaVersion>;
+  /** Cached after a lookup that actually returned a tuple. */
+  private cachedWaVersion: ResolvedWaVersion | null = null;
   /** WhatsApp ids this process just sent. History catch-up must not re-ingest them. */
   private readonly bridgeSendIds = new Set<string>();
 
   constructor(opts: SocketManagerOptions) {
     this.crm = opts.crm;
     this.log = opts.log;
+    this.openSocket = opts.openSocket ?? ((config) => makeWASocket(config));
+    this.resolveWaVersion = opts.resolveWaVersion ?? resolveWaWebVersion;
   }
 
   has(accountId: string): boolean {
@@ -107,11 +132,14 @@ export class SocketManager {
       stopRequested: false,
       resumeAbandoned: false,
       resumeWatch: null,
+      epoch: 0,
+      connectionFailureStreak: 0,
     };
     entry.status = "starting";
     entry.lastError = null;
     entry.stopRequested = false;
     entry.resumeAbandoned = false;
+    entry.connectionFailureStreak = 0;
     this.entries.set(accountId, entry);
     await this.spawnSocket(entry);
   }
@@ -120,20 +148,22 @@ export class SocketManager {
   async stop(accountId: string): Promise<void> {
     const entry = this.entries.get(accountId);
     if (!entry) return;
-    this.clearResumeWatch(entry);
-    entry.stopRequested = true;
-    try {
-      await entry.authState?.flush();
-    } catch (err) {
-      this.log.warn({ err, accountId }, "[manager] flush on stop failed");
+    await this.halt(entry, "flush");
+  }
+
+  /**
+   * Drop this account's saved session and open a fresh socket that can
+   * emit a QR. Does not flush the old creds. No other account is stopped
+   * or started.
+   */
+  async reset(accountId: string): Promise<void> {
+    const entry = this.entries.get(accountId);
+    if (entry) {
+      await this.halt(entry, "discard");
+    } else {
+      await this.crm.putAuthState(accountId, null);
     }
-    try {
-      entry.sock?.end(undefined);
-    } catch (err) {
-      this.log.warn({ err, accountId }, "[manager] sock.end threw");
-    }
-    entry.sock = null;
-    entry.status = "stopped";
+    await this.start(accountId);
   }
 
   async stopAll(): Promise<void> {
@@ -263,11 +293,73 @@ export class SocketManager {
 
   // ── private ───────────────────────────────────────────────────────────
 
+  private async currentWaVersion(): Promise<ResolvedWaVersion> {
+    if (this.cachedWaVersion?.version) return this.cachedWaVersion;
+    try {
+      const resolved = await this.resolveWaVersion();
+      if (resolved.version) {
+        this.cachedWaVersion = resolved;
+        this.log.info(
+          { version: resolved.version.join("."), latest: resolved.isLatest },
+          "[manager] whatsapp web version",
+        );
+      } else {
+        this.log.warn("[manager] whatsapp web version unavailable, using library default");
+      }
+      return resolved;
+    } catch (err) {
+      this.log.warn({ err }, "[manager] whatsapp web version lookup failed");
+      return { isLatest: false };
+    }
+  }
+
   private rememberBridgeSend(id: string): void {
     this.bridgeSendIds.add(id);
     if (this.bridgeSendIds.size <= 4000) return;
     const oldest = this.bridgeSendIds.values().next().value;
     if (oldest) this.bridgeSendIds.delete(oldest);
+  }
+
+  /**
+   * `flush` writes the latest creds (normal stop). `discard` cancels that
+   * write, deletes the CRM blob, and only then ends the socket so a
+   * creds.update from the dying socket cannot put the old session back.
+   */
+  private async halt(entry: Entry, mode: "flush" | "discard"): Promise<void> {
+    const { accountId } = entry;
+    this.clearResumeWatch(entry);
+    entry.stopRequested = true;
+    entry.epoch += 1;
+
+    const auth = entry.authState;
+    if (mode === "discard") entry.authState = null;
+
+    let discardError: unknown = null;
+    try {
+      if (mode === "flush") {
+        await auth?.flush();
+      } else if (auth) {
+        await auth.clear();
+      } else {
+        await this.crm.putAuthState(accountId, null);
+      }
+    } catch (err) {
+      if (mode === "flush") {
+        this.log.warn({ err, accountId }, "[manager] flush on stop failed");
+      } else {
+        discardError = err;
+        this.log.warn({ err, accountId }, "[manager] reset clear failed");
+      }
+    }
+
+    try {
+      entry.sock?.end(undefined);
+    } catch (err) {
+      this.log.warn({ err, accountId }, "[manager] sock.end threw");
+    }
+    entry.sock = null;
+    entry.status = "stopped";
+    if (discardError) throw discardError;
   }
 
   private clearResumeWatch(entry: Entry): void {
@@ -286,9 +378,10 @@ export class SocketManager {
     if (!resuming) return;
     const startedAt = Date.now();
     const { accountId } = entry;
+    const epoch = entry.epoch;
     entry.resumeWatch = setTimeout(() => {
       const live = this.entries.get(accountId);
-      if (!live || live !== entry) return;
+      if (!live || live !== entry || live.epoch !== epoch) return;
       const elapsedMs = Date.now() - startedAt;
       if (!resumeConnectGaveUp({ resuming: true, status: live.status, elapsedMs })) {
         return;
@@ -311,8 +404,10 @@ export class SocketManager {
 
   private async spawnSocket(entry: Entry): Promise<void> {
     const { accountId } = entry;
+    const epoch = entry.epoch;
     const accountLog = this.log.child({ accountId });
     this.clearResumeWatch(entry);
+    const stale = () => entry.epoch !== epoch;
 
     try {
       const authState = await makeCrmAuthState({
@@ -320,9 +415,13 @@ export class SocketManager {
         crm: this.crm,
         log: accountLog,
       });
+      if (stale()) return;
       entry.authState = authState;
 
       const cursor = await this.crm.getHistoryCursor(accountId);
+      if (stale()) return;
+      const waVersion = await this.currentWaVersion();
+      if (stale()) return;
       // `registered` stays false on restored sessions in this deployment.
       // A missing `me` id is the fresh-pair case that still needs a QR.
       const freshPair = !authState.state.creds.me?.id;
@@ -346,7 +445,10 @@ export class SocketManager {
         );
       }
 
-      const sock = makeWASocket({
+      const sock = this.openSocket({
+        // Browser stays the library default (macOS / Chrome). The handshake
+        // rejection is the client revision, not that platform string.
+        ...(waVersion.version ? { version: waVersion.version } : {}),
         auth: authState.state,
         logger: accountLog as never,
         printQRInTerminal: false,
@@ -361,6 +463,14 @@ export class SocketManager {
             requestFullHistory,
           }),
       });
+      if (stale()) {
+        try {
+          sock.end(undefined);
+        } catch (err) {
+          accountLog.warn({ err }, "[manager] end stale socket failed");
+        }
+        return;
+      }
       entry.sock = sock;
       entry.status = "starting";
       this.armResumeWatch(entry, !freshPair);
@@ -378,11 +488,13 @@ export class SocketManager {
       attachStatusHandler({ accountId, sock, crm: this.crm, log: accountLog });
 
       sock.ev.on("connection.update", async (update) => {
+        if (stale()) return;
         const { connection, lastDisconnect, qr } = update;
 
         if (qr) {
           this.clearResumeWatch(entry);
           entry.resumeAbandoned = false;
+          entry.connectionFailureStreak = 0;
           entry.status = "awaiting_qr";
           await pushPairingUpdate(
             { accountId, crm: this.crm, log: accountLog },
@@ -401,6 +513,7 @@ export class SocketManager {
         if (connection === "open") {
           this.clearResumeWatch(entry);
           entry.resumeAbandoned = false;
+          entry.connectionFailureStreak = 0;
           entry.status = "connected";
           entry.retryCount = 0;
           entry.lastError = null;
@@ -421,7 +534,16 @@ export class SocketManager {
             entry.status = "error";
             return;
           }
-          const decision = classifyDisconnect(lastDisconnect, entry.retryCount);
+          if (isConnectionFailure(lastDisconnect)) {
+            entry.connectionFailureStreak += 1;
+          } else {
+            entry.connectionFailureStreak = 0;
+          }
+          const decision = classifyDisconnect(
+            lastDisconnect,
+            entry.retryCount,
+            entry.connectionFailureStreak,
+          );
           if (decision.action === "stop_logged_out") {
             entry.status = "logged_out";
             try {
@@ -456,7 +578,7 @@ export class SocketManager {
           setTimeout(() => {
             // Latest entry may have been replaced; re-fetch.
             const live = this.entries.get(accountId);
-            if (!live || live.stopRequested) return;
+            if (!live || live !== entry || live.epoch !== epoch || live.stopRequested) return;
             void this.spawnSocket(live);
           }, decision.delayMs);
         }

@@ -33,6 +33,14 @@ const MAX_DELAY_MS = 60_000;
  */
 export const BAILEYS_RESUME_GIVE_UP_MS = 45_000;
 
+/**
+ * WhatsApp answers a rejected handshake with Boom message
+ * "Connection Failure" (CB:failure). That is not a transient blip: the
+ * same client keeps failing every minute. Stop after this many in a row
+ * and report an error instead of reconnecting forever.
+ */
+export const BAILEYS_CONNECTION_FAILURE_LIMIT = 10;
+
 const RESUME_SETTLED = new Set([
   "connected",
   "awaiting_qr",
@@ -61,16 +69,37 @@ export function nextBackoffMs(retryCount: number): number {
   return Math.round(jitter);
 }
 
-export function classifyDisconnect(
-  lastDisconnect: ConnectionState["lastDisconnect"],
-  retryCount: number,
-): ConnectionDecision {
+function disconnectError(lastDisconnect: ConnectionState["lastDisconnect"]): {
+  message?: string;
+  statusCode?: number;
+} {
   // Both Boom errors and plain WhatsApp stream errors expose `output.statusCode`.
   // Duck-type the field so we don't bring @hapi/boom in as a direct dep.
   const err = lastDisconnect?.error as
-    | { output?: { statusCode?: number } }
+    | { message?: string; output?: { statusCode?: number } }
     | undefined;
-  const statusCode = err?.output?.statusCode;
+  return { message: err?.message, statusCode: err?.output?.statusCode };
+}
+
+/** CB:failure. The Boom message is exactly "Connection Failure". */
+export function isConnectionFailure(
+  lastDisconnect: ConnectionState["lastDisconnect"],
+): boolean {
+  return disconnectError(lastDisconnect).message === "Connection Failure";
+}
+
+export function connectionFailureReason(statusCode: number | undefined): string {
+  const code = typeof statusCode === "number" ? ` (Code ${statusCode})` : "";
+  return `WhatsApp lehnt die Verbindung ab${code}. Nach ${BAILEYS_CONNECTION_FAILURE_LIMIT} Versuchen gestoppt.`;
+}
+
+export function classifyDisconnect(
+  lastDisconnect: ConnectionState["lastDisconnect"],
+  retryCount: number,
+  /** How many Connection Failures have already happened in a row, including this one. */
+  connectionFailureStreak = 0,
+): ConnectionDecision {
+  const { statusCode } = disconnectError(lastDisconnect);
 
   // Unrecoverable — device unlinked from the phone.
   if (statusCode === DisconnectReason.loggedOut) {
@@ -80,6 +109,13 @@ export function classifyDisconnect(
   // terminal; the operator will need to re-pair.
   if (statusCode === DisconnectReason.connectionReplaced) {
     return { action: "stop_logged_out", reason: "connectionReplaced" };
+  }
+
+  if (isConnectionFailure(lastDisconnect)) {
+    if (connectionFailureStreak >= BAILEYS_CONNECTION_FAILURE_LIMIT) {
+      return { action: "stop_error", reason: connectionFailureReason(statusCode) };
+    }
+    return { action: "reconnect", delayMs: nextBackoffMs(retryCount) };
   }
 
   // Everything else is recoverable. Most common: restartRequired (after QR

@@ -82,3 +82,14 @@ test("a network failure on the cursor does not throw", async () => {
   });
   assert.equal(warnings.length, 1);
 });
+
+test("putAuthState throws when the CRM refuses the write", async () => {
+  const { log } = stubLog();
+  const crm = new CrmClient("https://crm.example", "oc_sk_test_key", log);
+  await withFetch(async () => new Response("nope", { status: 500 }), async () => {
+    await assert.rejects(
+      () => crm.putAuthState("acc-kottke", null),
+      /putAuthState failed: 500/,
+    );
+  });
+});
