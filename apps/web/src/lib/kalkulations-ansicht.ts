@@ -75,7 +75,8 @@ import {
   type AdressInfo,
   type FahrtAnsicht,
 } from "./kalkulation-annahmen";
-import type { AnnahmenKasten, PositionOhneKatalog } from "./kalkulation-p15";
+import { ORT_STRECKE_TEXT, type AnnahmenKasten, type PositionOhneKatalog } from "./kalkulation-p15";
+import { ortsPaar } from "./ortsstrecke";
 import { inventarListe, type InventarListe } from "./kalkulation-inventar";
 
 export type GrundlageFeldTyp = "zahl" | "ganzzahl" | "aufzug" | "ja_nein" | "datum" | "leistung";
@@ -242,6 +243,8 @@ export interface KalkulationsAnsicht {
     renderer: "crm" | "vps";
     /** Plan 15 (Bauteil 5, Review I1): fehlende oder nur aus dem Chat stammende Adressen; `ausChat` = nur unbestätigt, nichts fehlt. */
     adresseFehlt: { beladen: boolean; entladen: boolean; ausChat?: boolean };
+    /** Ort oder PLZ bekannt, Straße nicht. Ein Klick, die Strecke gilt von Ortsmitte zu Ortsmitte. */
+    nurOrt?: boolean;
   };
   grundlage: GrundlageAnsicht;
   /** Plan 15 (Bauteil 15): „Pakete anbieten“ je Deal; null, wenn der Server ihn nicht geladen hat. */
@@ -1545,7 +1548,7 @@ function anpassungText(u: AlteUebersteuerung, v: VersionsZeile): string {
     case "festpreis":
       return `Festpreis: ${euroText(cent(zahl(u.wert) ?? 0))}`;
     case "adresse_risiko":
-      return `KV ohne Adresse: ${u.grund}`;
+      return u.grund === ORT_STRECKE_TEXT ? ORT_STRECKE_TEXT : `KV ohne Adresse: ${u.grund}`;
     case "montage": {
       const w = u.wert && typeof u.wert === "object" && "positionen" in u.wert ? (u.wert as MontageWert).positionen : {};
       const seiten = Object.values(w).flatMap((x) => [x.abbau, x.aufbau]);
@@ -1920,6 +1923,7 @@ export function ansichtAus(v: VersionsZeile, rest: AnsichtRest): KalkulationsAns
             nach: rest.adressen.entladen.quelle === "lead" ? rest.adressen.entladen.text : null,
           })
         : fehlendeAdressen(v.rechnerRequest ?? null),
+      nurOrt: ortsPaar(v.rechnerRequest ?? null) !== null,
     },
     grundlage,
     paketSchalter: rest.paketSchalter ?? null,

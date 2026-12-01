@@ -91,6 +91,12 @@ export const ADRESSE_RISIKO_TEXT =
 
 export const ADRESSE_FEHLT_TEXT = ADRESSE_RISIKO_TEXT;
 
+/** Ein Klick, wenn Ort oder PLZ bekannt sind und die Straße nicht. */
+export const ORT_STRECKE_TEXT = "Nur Orte bekannt, Strecke von Ortsmitte zu Ortsmitte";
+
+/** Markierung der Fahrstrecke von Ortsmitte zu Ortsmitte. */
+export const ORT_OHNE_STRASSE = "Ort, keine genaue Adresse";
+
 // ─── Bauteil 6: KV-Posten-Werkzeug ───────────────────────────────────────────
 
 export const KURZGRUENDE = ["Kunde macht selbst", "nicht nötig", "anders vereinbart"] as const;

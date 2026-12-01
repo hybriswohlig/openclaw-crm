@@ -67,7 +67,8 @@ import {
 import type { AngebotsEingabe, Quotation } from "@/services/quotations";
 import { meldeKorrektur, rufeRechner, type RechnerAntwort, type RechnerErgebnis } from "@/services/rechner/client";
 import { adressenZumSperren, fehlendeAdressen, teamAbweichungText } from "@/lib/kalkulation-annahmen";
-import { ADRESSE_CHAT_TEXT, ADRESSE_RISIKO_TEXT } from "@/lib/kalkulation-p15";
+import { ADRESSE_CHAT_TEXT, ADRESSE_RISIKO_TEXT, ORT_STRECKE_TEXT } from "@/lib/kalkulation-p15";
+import { mitOrtsstrecke, ortsPaar } from "@/lib/ortsstrecke";
 import { eingabeHash, mitEinsatzFeldern, mitPlan5Feldern, rechnerAnfrageAus, type LeadDaten, type RechnerAnfrage } from "@/services/rechner/eingabe";
 import { fahrzeugWahlWeicht, naechsteFahrzeugAnfrage } from "@/services/rechner/entruempelung-fahrzeug";
 import { ergebnisVeraltet, type KalkulationsZeile } from "@/services/rechner/kalkulation";
@@ -150,6 +151,8 @@ export type VersionsFehlerCode =
   | "PREIS_GEAENDERT"
   /** Plan 15 (Bauteil 5): ohne Belade- oder Entladeadresse; Mensch nach Rückfrage, Agent nie. */
   | "ADRESSE_FEHLT"
+  /** Nur Ort oder PLZ: ein Klick, die Strecke rechnet von Ortsmitte zu Ortsmitte. */
+  | "ORT_STRECKE"
   /** Team-Vorgabe und gerechnete Größe weichen ab. Sperren erst nach Bestätigung. */
   | "TEAM_ABWEICHUNG"
   /** Plan 16: ein verschicktes Angebot ändert (sperrt) nur ein Mensch. */
@@ -159,6 +162,7 @@ export type VersionsFehlerCode =
 const FEHLER_STATUS: Record<VersionsFehlerCode, number> = {
   NICHT_GEFUNDEN: 404,
   ADRESSE_FEHLT: 409,
+  ORT_STRECKE: 409,
   TEAM_ABWEICHUNG: 409,
   AENDERUNG_NUR_MENSCH: 409,
   RECHNER_FEHLER: 409,
@@ -303,6 +307,11 @@ export interface VersionsOptionen {
   istVerschickt?: (ws: string, deal: string) => Promise<boolean>;
   /** Plan 16: Ereignis nach dem Aufheben einer Annahme beim Sperren. */
   meldeAufhebung?: (e: { ws: string; deal: string; id: string; totalCents: number | null; grund: string; userId: string | null }) => Promise<void>;
+  /**
+   * Strecke von Ortsmitte zu Ortsmitte. Voreingestellt Google; Tests setzen eine Entfernung.
+   * null: keine Entfernung, die Anfrage bleibt ohne Kilometer.
+   */
+  ortsstrecke?: (von: string, nach: string) => Promise<{ km: number; minuten: number } | null>;
 }
 
 type Abh = Required<VersionsOptionen>;
@@ -336,6 +345,8 @@ async function abhaengigkeiten(o: VersionsOptionen = {}): Promise<Abh> {
         ? async () => null
         : async (ws, deal) => (await import("./einsatz-preis")).einsatzPreisKontext(ws, deal, (await import("./plan5-schalter")).einsatzSchalter ?? null)),
     // Tests mit eigenem Speicher berühren die Datenbank nie: ohne Vorgabe gilt „nicht verschickt“.
+    ortsstrecke:
+      o.ortsstrecke ?? (async (von, nach) => (await import("./drive-time")).streckeZwischenAdressen(von, nach)),
     istVerschickt:
       o.istVerschickt ??
       (o.speicher ? async () => false : async (ws, deal) => (await import("./kalkulation-versionen-speicher")).istVerschickt(ws, deal)),
@@ -502,6 +513,28 @@ export function anteilFuerAnfrage(anfrage: RechnerAnfrage | null | undefined, ei
  * Mit `wiederverwenden`: gleiche Anfrage und gleiches Bezugsdatum wie dort, dann ohne
  * Rechner (Anpassungen, die nicht an den Rechner gehen: Paket- und Tagespreis, Darstellung).
  */
+/** Kilometer oder Minuten der Strecke Beladen → Entladen sind von Hand gesetzt. */
+function streckeVorgegeben(liste: Uebersteuerung[]): boolean {
+  return wirksameUebersteuerungen(liste).some(
+    (u) => u.art === "eingabe" && (u.key === "fahrt.strecke_km" || u.key === "fahrt.strecke_min") && u.wert !== null
+  );
+}
+
+/**
+ * Hash ohne die automatisch ergänzten Ortskilometer. Sonst wirkte jeder Entwurf
+ * mit Ortsstrecke bei der nächsten Prüfung veraltet und rechnete in einer Schleife.
+ */
+function hashAnfrage(anfrage: RechnerAnfrage, liste: Uebersteuerung[]): string {
+  if (streckeVorgegeben(liste) || !ortsPaar(anfrage)) return eingabeHash(anfrage);
+  const { strecke_km: _km, strecke_min: _min, ...rest } = anfrage;
+  return eingabeHash(rest);
+}
+
+function streckeKm(e: RechnerErgebnis | null | undefined): number {
+  const km = e?.fahrtAufschluesselung?.strecke?.km;
+  return typeof km === "number" && Number.isFinite(km) ? km : 0;
+}
+
 async function neuBerechnen(
   ws: string,
   deal: string,
@@ -522,6 +555,11 @@ async function neuBerechnen(
   const k = opts.kontext;
   const tage = opts.tage ?? [];
   let anfrage = opts.gerechnet?.anfrage ?? anfrageFuer(rechnerAnfrageAus(lead), liste, referenceDate, k, tage.map((t) => t.datum));
+  const vorgegeben = streckeVorgegeben(liste);
+  if (!opts.gerechnet) anfrage = await mitOrtsstrecke(anfrage, d.ortsstrecke, vorgegeben);
+  // Ein altes Ergebnis mit 0 km bei bekannten Orten nicht wiederverwenden: die Ortsstrecke fehlt noch.
+  const orteOffen = !vorgegeben && ortsPaar(anfrage) !== null;
+  const streckeDa = (e: RechnerErgebnis | null | undefined) => !orteOffen || streckeKm(e) > 0;
 
   let ergebnis: RechnerErgebnis | null = opts.gerechnet?.ergebnis ?? null;
   const w = opts.wiederverwenden;
@@ -532,7 +570,8 @@ async function neuBerechnen(
     w.rechnerResult &&
     w.rechnerRequest &&
     w.referenceDate === referenceDate &&
-    eingabeHash(w.rechnerRequest) === eingabeHash(anfrage)
+    hashAnfrage(w.rechnerRequest, liste) === hashAnfrage(anfrage, liste) &&
+    streckeDa(w.rechnerResult)
   ) {
     ergebnis = w.rechnerResult;
   }
@@ -544,7 +583,8 @@ async function neuBerechnen(
       c.error === null &&
       c.result &&
       c.request?.heute === referenceDate &&
-      eingabeHash(c.request) === eingabeHash(anfrage)
+      hashAnfrage(c.request, liste) === hashAnfrage(anfrage, liste) &&
+      streckeDa(c.result)
     ) {
       ergebnis = c.result;
     }
@@ -640,9 +680,10 @@ function anfrageVeraltet(
 ): boolean {
   return (
     !v.rechnerRequest ||
-    eingabeHash(
-      anfrageFuer(basis, v.overrides, heute, { schalter, paketHebel: paketHebel ?? undefined, einsatz }, (v.dayPrices ?? []).map((t) => t.datum))
-    ) !== eingabeHash(v.rechnerRequest) ||
+    hashAnfrage(
+      anfrageFuer(basis, v.overrides, heute, { schalter, paketHebel: paketHebel ?? undefined, einsatz }, (v.dayPrices ?? []).map((t) => t.datum)),
+      v.overrides
+    ) !== hashAnfrage(v.rechnerRequest, v.overrides) ||
     v.referenceDate !== heute
   );
 }
@@ -1164,6 +1205,8 @@ export interface SperrBody {
   annahmeAufhebenBestaetigt?: boolean;
   /** Team-Vorgabe und gerechnete Größe weichen ab. Mensch und Agent bestätigen mit diesem Flag. */
   teamAbweichungBestaetigt?: boolean;
+  /** Ort oder PLZ bekannt, Straße nicht: ein Klick, die Strecke gilt von Ortsmitte zu Ortsmitte. */
+  ortStreckeBestaetigt?: boolean;
 }
 
 /** Wahlen, die der Kunde treffen kann (für Kern-Regel und fehlende Tagespreise). */
@@ -1250,9 +1293,15 @@ export async function sperren(
   const heute = heuteBerlin(d.jetzt());
   const basis = rechnerAnfrageAus(lead);
   const hebel = k.paketHebel ?? null;
+  const anfrageJetzt = anfrageFuer(basis, v.overrides, heute, { schalter: k.schalter, paketHebel: hebel ?? undefined, einsatz: k.einsatz ?? null }, (v.dayPrices ?? []).map((t) => t.datum));
+  // Einmal nachholen, wenn die Orte schon da sind und die gespeicherte Strecke noch 0 km ist.
+  // Bleibt sie 0 (keine Entfernung), sperrt der nächste Durchgang trotzdem.
+  let orteNachholen =
+    v.error === null && !streckeVorgegeben(v.overrides) && ortsPaar(anfrageJetzt) !== null && streckeKm(v.rechnerResult) === 0;
   // Verglichen wird immer mit der aktuellen Liste der Version (auch nach einer Neuberechnung,
   // denn parallel kann eine Übersteuerung dazugekommen sein).
-  for (let versuch = 0; entwurfVeraltet(v, basis, heute, hebel, k.schalter, k.einsatz ?? null) || v.error !== null; versuch++) {
+  for (let versuch = 0; orteNachholen || entwurfVeraltet(v, basis, heute, hebel, k.schalter, k.einsatz ?? null) || v.error !== null; versuch++) {
+    if (orteNachholen) orteNachholen = false;
     if (versuch > 0 && v.error !== null) break; // Rechnerfehler: unten abgelehnt
     // Frisch gerechnet, nur das Echo fehlt: der Rechner kennt Montage je Position noch nicht.
     // Sein Ergebnis gilt (sonst sperrte bis zu seinem Deploy niemand mehr).
@@ -1303,6 +1352,28 @@ export async function sperren(
     if (u) adresseAck = { userId: u.autor.userId, quelle: u.autor.quelle, zeit: u.zeit, grund: u.grund };
   } else if ((fehlt.beladen || fehlt.entladen) && (autor.quelle === "agent" || (body.ohneAdresseBestaetigt !== true && body.nurMarge !== true))) {
     throw new VersionsFehler("ADRESSE_FEHLT", ADRESSE_CHAT_TEXT);
+  } else if (
+    ortsPaar(v.rechnerRequest) &&
+    !fehlt.ausChat &&
+    autor.quelle === "mensch" &&
+    body.ortStreckeBestaetigt !== true &&
+    body.nurMarge !== true
+  ) {
+    throw new VersionsFehler("ORT_STRECKE", ORT_STRECKE_TEXT);
+  } else if (ortsPaar(v.rechnerRequest) && body.ortStreckeBestaetigt === true && !fehlt.ausChat) {
+    if (!v.overrides.some((u) => u.art === "adresse_risiko" && u.key === "kv" && u.wert !== null)) {
+      const angehaengt = await uebersteuern(
+        ws,
+        deal,
+        v.version,
+        { art: "adresse_risiko", key: "kv", wert: true, grund: ORT_STRECKE_TEXT },
+        autor,
+        opts
+      );
+      v = angehaengt.version;
+    }
+    const u = v.overrides.find((x) => x.art === "adresse_risiko" && x.key === "kv" && x.wert !== null);
+    if (u) adresseAck = { userId: u.autor.userId, quelle: u.autor.quelle, zeit: u.zeit, grund: u.grund };
   }
   if (v.error !== null || !v.rechnerResult || !v.rechnerRequest) {
     throw new VersionsFehler("RECHNER_FEHLER", `Kalkulation nicht aktuell: ${v.error ?? "Noch keine Kalkulation vorhanden."}`);

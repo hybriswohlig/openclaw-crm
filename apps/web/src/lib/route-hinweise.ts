@@ -15,4 +15,4 @@ export const ROUTE_HINWEISE: Record<RoutenStatus, string | null> = {
 };
 
 /** Plan 15 (Bauteil 10): Route mit „PLZ Ort“ statt Straße. */
-export const ROUTE_UNGEFAEHR = "ungefähr (nur PLZ), von Ortsmitte zu Ortsmitte";
+export const ROUTE_UNGEFAEHR = "Ort, keine genaue Adresse, von Ortsmitte zu Ortsmitte";

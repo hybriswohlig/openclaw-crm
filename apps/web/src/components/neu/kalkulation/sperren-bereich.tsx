@@ -4,6 +4,7 @@ import Link from "next/link";
 import { KvDanachKnoepfe } from "@/components/neu/kv-danach/kv-danach-knoepfe";
 import { angabenLink } from "@/lib/dokument-angaben";
 import type { KalkulationsAnsicht } from "@/lib/kalkulations-ansicht";
+import { mitAlt } from "@/lib/handy-links";
 import { kvEditorUrl } from "@/lib/kv-editor";
 import { kvEditorKonfliktText } from "@/lib/kv-danach";
 import type { Lauf } from "./kalk-seite";
@@ -148,7 +149,7 @@ export function SperrenBereich({
       {tagespreise.hinweis ? (
         <p className="kalk-aktionen-hinweis">
           {tagespreise.hinweis}{" "}
-          {tagespreise.firmaFehlt ? <a href={`/objects/deals/${dealId}`}>Betriebsfirma setzen</a> : null}
+          {tagespreise.firmaFehlt ? <a href={mitAlt(`/objects/deals/${dealId}`)}>Betriebsfirma setzen</a> : null}
         </p>
       ) : null}
     </div>

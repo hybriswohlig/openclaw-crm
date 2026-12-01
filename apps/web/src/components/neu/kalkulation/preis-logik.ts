@@ -176,6 +176,8 @@ export interface SperrKoerper {
   annahmeAufhebenBestaetigt?: true;
   /** Team-Vorgabe und gerechnete Größe weichen ab. */
   teamAbweichungBestaetigt?: true;
+  /** Ort oder PLZ bekannt, Straße nicht. Ein Klick. */
+  ortStreckeBestaetigt?: true;
 }
 
 /**
@@ -186,7 +188,7 @@ export interface SperrKoerper {
  */
 export function sperrKoerper(
   ansicht: Pick<KalkulationsAnsicht, "kv" | "preis" | "preisHash">,
-  opts: { modusWechselBestaetigt?: boolean; ohneAdresseBestaetigt?: boolean; annahmeAufhebenBestaetigt?: boolean; teamAbweichungBestaetigt?: boolean } = {}
+  opts: { modusWechselBestaetigt?: boolean; ohneAdresseBestaetigt?: boolean; annahmeAufhebenBestaetigt?: boolean; teamAbweichungBestaetigt?: boolean; ortStreckeBestaetigt?: boolean } = {}
 ): SperrKoerper {
   const koerper: SperrKoerper = { bestaetigtSpanne: ansicht.kv?.obergrenze ?? false };
   if (ansicht.preisHash) koerper.erwartetPreisHash = ansicht.preisHash;
@@ -196,6 +198,7 @@ export function sperrKoerper(
     koerper.ohneAdresseBestaetigt = true;
     koerper.adresseRisikoGrund = ADRESSE_RISIKO_TEXT;
   }
+  if (opts.ortStreckeBestaetigt) koerper.ortStreckeBestaetigt = true;
   if (opts.annahmeAufhebenBestaetigt) koerper.annahmeAufhebenBestaetigt = true;
   if (opts.teamAbweichungBestaetigt) koerper.teamAbweichungBestaetigt = true;
   return koerper;
@@ -220,7 +223,7 @@ export function sperrAusgang(antwort: ApiAntwort<unknown>): SperrAusgang {
   if (antwort.ok) return { art: "ok" };
   if (antwort.status === 409 && antwort.code === "PREIS_GEAENDERT") return { art: "preis_geaendert", meldung: antwort.message };
   if (antwort.status === 409 && antwort.code === "MODUSWECHSEL") return { art: "moduswechsel", meldung: antwort.message };
-  if (antwort.status === 409 && antwort.code === "ADRESSE_FEHLT") return { art: "adresse_fehlt", meldung: antwort.message };
+  if (antwort.status === 409 && (antwort.code === "ADRESSE_FEHLT" || antwort.code === "ORT_STRECKE")) return { art: "adresse_fehlt", meldung: antwort.message };
   if (antwort.status === 409 && antwort.code === "TEAM_ABWEICHUNG") return { art: "team_abweichung", meldung: antwort.message };
   if (antwort.status === 409 && antwort.code === "KVA_ACCEPTED") return { art: "angenommen", meldung: antwort.message };
   return { art: "fehler", meldung: antwort.message };

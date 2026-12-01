@@ -31,7 +31,7 @@ import { HebelAusDialog } from "./hebel-aus-dialog";
 import { PaketeSchalter } from "./pakete-schalter";
 import { PaketeZeileKasten } from "@/components/neu/kv-danach/pakete-zeile";
 import type { HebelArt } from "@/services/rechner/kv-posten";
-import { ADRESSE_CHAT_TEXT, ADRESSE_FEHLT_TEXT } from "@/lib/kalkulation-p15";
+import { ADRESSE_CHAT_TEXT, ADRESSE_FEHLT_TEXT, ORT_STRECKE_TEXT } from "@/lib/kalkulation-p15";
 import {
   sperrAusgang,
   sperrKoerper,
@@ -105,6 +105,7 @@ export function MargeSpalte({ ansicht, kontext }: { ansicht: KalkulationsAnsicht
   const [dialog, setDialog] = useState<Dialog | null>(null);
   /** Plan 15: die Rückfrage „ohne Adresse“ gilt auch für eine folgende Moduswechsel-Rückfrage. */
   const ohneAdresseBisher = useRef(false);
+  const ortBisher = useRef(false);
   const teamBisher = useRef(false);
   /** Plan 16: im Dialog „Geändertes Angebot sperren“ bestätigt, dass die Annahme aufgehoben wird. */
   const annahmeAufheben = useRef(false);
@@ -215,13 +216,19 @@ export function MargeSpalte({ ansicht, kontext }: { ansicht: KalkulationsAnsicht
     nurKv: boolean,
     modusWechselBestaetigt = false,
     ohneAdresseBestaetigt = false,
-    teamAbweichungBestaetigt = false
+    teamAbweichungBestaetigt = false,
+    ortStreckeBestaetigt = false
   ) {
     if (teamAbweichungBestaetigt) teamBisher.current = true;
+    if (ortStreckeBestaetigt) ortBisher.current = true;
     // Plan 15 (Bauteil 5): fehlt eine Adresse, erst nachfragen („Preis ohne echte Fahrzeiten“).
     const fehlt = ansicht.version.adresseFehlt;
     if (!nurKv && !ohneAdresseBestaetigt && (fehlt.beladen || fehlt.entladen)) {
       setDialog({ art: "ohne_adresse", texte, meldung: fehlt.ausChat ? ADRESSE_CHAT_TEXT : ADRESSE_FEHLT_TEXT, modusWechselBestaetigt });
+      return;
+    }
+    if (!nurKv && !ortBisher.current && ansicht.version.nurOrt && !fehlt.beladen && !fehlt.entladen && !fehlt.ausChat) {
+      setDialog({ art: "ohne_adresse", texte, meldung: ORT_STRECKE_TEXT, modusWechselBestaetigt });
       return;
     }
     if (!nurKv && !teamBisher.current && ansicht.teamHinweis) {
@@ -241,10 +248,15 @@ export function MargeSpalte({ ansicht, kontext }: { ansicht: KalkulationsAnsicht
               ohneAdresseBestaetigt,
               annahmeAufhebenBestaetigt: annahmeAufheben.current,
               teamAbweichungBestaetigt: teamBisher.current,
+              ortStreckeBestaetigt: ortBisher.current,
             })
           )
         );
         const ausgang = sperrAusgang(sperre);
+        if (ausgang.art === "adresse_fehlt" && ausgang.meldung === ORT_STRECKE_TEXT && !ortBisher.current) {
+          setDialog({ art: "ohne_adresse", texte, meldung: ORT_STRECKE_TEXT, modusWechselBestaetigt });
+          return;
+        }
         if (ausgang.art === "adresse_fehlt" && !ohneAdresseBestaetigt) {
           setDialog({ art: "ohne_adresse", texte, meldung: ausgang.meldung, modusWechselBestaetigt });
           return;
@@ -529,7 +541,7 @@ export function MargeSpalte({ ansicht, kontext }: { ansicht: KalkulationsAnsicht
           laeuft={lauf !== null}
           portalZiel={portalZiel}
           onAbbrechen={() => setDialog(null)}
-          onBestaetigen={() => void sperrenUndKv(dialog.texte, false, true, ohneAdresseBisher.current, teamBisher.current)}
+          onBestaetigen={() => void sperrenUndKv(dialog.texte, false, true, ohneAdresseBisher.current, teamBisher.current, ortBisher.current)}
         />
       ) : null}
       {dialog?.art === "aenderung" && kontext.aenderung ? (
@@ -570,7 +582,7 @@ export function MargeSpalte({ ansicht, kontext }: { ansicht: KalkulationsAnsicht
                 disabled={lauf !== null}
                 onClick={() => {
                   teamBisher.current = true;
-                  void sperrenUndKv(dialog.texte, false, false, ohneAdresseBisher.current, true);
+                  void sperrenUndKv(dialog.texte, false, false, ohneAdresseBisher.current, true, ortBisher.current);
                 }}
               >
                 Trotzdem sperren
@@ -587,8 +599,10 @@ export function MargeSpalte({ ansicht, kontext }: { ansicht: KalkulationsAnsicht
           portalZiel={portalZiel}
           onAbbrechen={() => setDialog(null)}
           onBestaetigen={() => {
-            ohneAdresseBisher.current = true;
-            void sperrenUndKv(dialog.texte, false, dialog.modusWechselBestaetigt, true, teamBisher.current);
+            const nurOrt = dialog.meldung === ORT_STRECKE_TEXT;
+            if (nurOrt) ortBisher.current = true;
+            else ohneAdresseBisher.current = true;
+            void sperrenUndKv(dialog.texte, false, dialog.modusWechselBestaetigt, ohneAdresseBisher.current, teamBisher.current, ortBisher.current);
           }}
         />
       ) : null}

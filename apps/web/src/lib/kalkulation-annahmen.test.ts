@@ -41,12 +41,13 @@ describe("fahrtAnsicht (Bauteile 9 und 12)", () => {
     expect(fahrtUnterzeilen(f).at(-1)).toEqual({ key: "fahrt.rechnung", label: "= 2,25 h je Person × 5 Personen + 10 % Puffer = 12,38 h", wert: "" });
   });
 
-  it("Google mit nur PLZ: „ungefähr (nur PLZ)“, mit Straße „Google“", () => {
+  it("Google mit nur Ort: „Ort, keine genaue Adresse“, mit Straße „Google“", () => {
     const e: RechnerErgebnis = {
       ...zweiTouren,
       fahrtAufschluesselung: { ...zweiTouren.fahrtAufschluesselung!, anfahrt: { km: 9, min: 15, quelle: "google" }, fahrten: 1, wege: 1, fahrtMin: 70 },
     };
-    expect(fahrtAnsicht(e, { von_adresse: "70372 Stuttgart" })!.strecken[0].quelleText).toBe("ungefähr (nur PLZ)");
+    expect(fahrtAnsicht(e, { von_adresse: "70372 Stuttgart" })!.strecken[0].quelleText).toBe("Ort, keine genaue Adresse");
+    expect(fahrtAnsicht(e, { von_adresse: "Unterreichenbach" })!.strecken[0].quelleText).toBe("Ort, keine genaue Adresse");
     expect(fahrtAnsicht(e, { von_adresse: "Hauptstr. 5, 70372 Stuttgart" })!.strecken[0].quelleText).toBe("Google");
   });
 

@@ -167,6 +167,24 @@ describe("quotation mapping", () => {
     expect(text).not.toContain("Einzug: Königstr");
   });
 
+  it("nur Orte: der KV druckt den Ortsnamen, keine Straße", async () => {
+    const { html, text } = await rendered({
+      kind: "KV",
+      deal: {
+        ...deal,
+        fromAddress: "Unterreichenbach",
+        toAddress: "Unterhaugstett",
+      },
+      quotation: priceSourceFromStored(quotation()),
+    });
+    expect(html).toContain("Unterreichenbach");
+    expect(html).toContain("Unterhaugstett");
+    expect(text).toContain("Auszug: Unterreichenbach");
+    expect(text).toContain("Einzug: Unterhaugstett");
+    expect(text).not.toMatch(/Unterreichenbach.{0,40}\d/);
+    expect(html).not.toContain("Straße");
+  });
+
   it("ohne beide Adressen entfallen die Zeilen, statt eine Straße zu erfinden", async () => {
     const { html, text } = await rendered({
       kind: "KV",

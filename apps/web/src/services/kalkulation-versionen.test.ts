@@ -15,12 +15,12 @@ vi.mock("@/db", () => ({
 
 import { quotationLineItems, quotations } from "@/db/schema/quotations";
 import { PLAN5_FEHLER_TEXT, type Plan5Schalter } from "@/lib/angebot-wahl";
-import { ADRESSE_RISIKO_TEXT } from "@/lib/kalkulation-p15";
+import { ADRESSE_RISIKO_TEXT, ORT_STRECKE_TEXT } from "@/lib/kalkulation-p15";
 import { UebersteuerungFehler } from "@/lib/kalkulation-versionen";
 import { AngebotAngenommenError } from "./kva-annahme";
 import { angebotAusVersionSchreiben, type AngebotsEingabe, type Quotation } from "./quotations";
 import type { RechnerAntwort, RechnerErgebnis } from "./rechner/client";
-import { rechnerAnfrageAus, type LeadDaten } from "./rechner/eingabe";
+import { rechnerAnfrageAus, type LeadDaten, type RechnerAnfrage } from "./rechner/eingabe";
 import type { KalkulationsZeile } from "./rechner/kalkulation";
 import {
   centSumme,
@@ -636,6 +636,60 @@ describe("sperren", () => {
     await entwurfHolenOderAnlegen("ws", "deal1", MENSCH, t.deps);
     await sperren("ws", "deal1", 1, AGENT, {}, t.deps);
     expect(t.speicher.sperrenUndAngebot).toHaveBeenCalledTimes(1);
+  });
+
+  it("nur Orte: Strecke von Ortsmitte zu Ortsmitte statt 0 km, ein Klick, der KV nennt den Ort", async () => {
+    const t = aufbau();
+    const orte = vi.fn(async () => ({ km: 18.4, minuten: 22 }));
+    t.setzeLead({ ...lead(3), von: "Unterreichenbach", nach: "Unterhaugstett", auftragsart: "umzug" });
+    const echo = async (a: RechnerAnfrage): Promise<RechnerAntwort> => ({
+      ok: true,
+      ergebnis: {
+        ...ergebnis(),
+        fahrtAufschluesselung: {
+          anfahrt: { km: 10, min: 12, quelle: "angenommen" },
+          strecke: { km: Number(a.strecke_km), min: Number(a.strecke_min), quelle: "manuell" },
+          rueckfahrt: { km: 10, min: 12, quelle: "angenommen" },
+          fahrten: 1,
+          wege: 1,
+          fahrtMin: Number(a.strecke_min),
+        },
+      },
+    });
+    t.rechner.mockImplementation(echo as () => Promise<RechnerAntwort>);
+    const opts = { ...t.deps, ortsstrecke: orte };
+    const entwurf = await entwurfHolenOderAnlegen("ws", "deal1", MENSCH, opts);
+    expect(orte).toHaveBeenCalledWith("Unterreichenbach, Deutschland", "Unterhaugstett, Deutschland");
+    expect(entwurf.version.rechnerRequest).toMatchObject({ strecke_km: "18.4", strecke_min: "22" });
+    expect(entwurf.version.rechnerResult?.fahrtAufschluesselung?.strecke).toMatchObject({ km: 18.4, min: 22 });
+
+    await expect(sperren("ws", "deal1", 1, MENSCH, {}, opts)).rejects.toMatchObject({
+      code: "ORT_STRECKE",
+      message: ORT_STRECKE_TEXT,
+    });
+    const gesperrt = await sperren("ws", "deal1", 1, MENSCH, { ortStreckeBestaetigt: true }, opts);
+    expect(gesperrt.version.overrides).toEqual(
+      expect.arrayContaining([expect.objectContaining({ art: "adresse_risiko", key: "kv", wert: true, grund: ORT_STRECKE_TEXT })])
+    );
+    expect(vi.mocked(t.speicher.sperrenUndAngebot).mock.calls[0][3].documentDetails?.adresseRisiko).toMatchObject({
+      grund: ORT_STRECKE_TEXT,
+      quelle: "mensch",
+    });
+
+    const agent = aufbau();
+    agent.setzeLead({ ...lead(3), von: "Unterreichenbach", nach: "Unterhaugstett", auftragsart: "umzug" });
+    agent.rechner.mockImplementation(echo as () => Promise<RechnerAntwort>);
+    await entwurfHolenOderAnlegen("ws", "deal1", AGENT, { ...agent.deps, ortsstrecke: async () => ({ km: 18.4, minuten: 22 }) });
+    await sperren("ws", "deal1", 1, AGENT, {}, { ...agent.deps, ortsstrecke: async () => ({ km: 18.4, minuten: 22 }) });
+    expect(agent.speicher.sperrenUndAngebot).toHaveBeenCalledTimes(1);
+
+    const ohneOrt = aufbau();
+    ohneOrt.setzeLead({ ...lead(3), von: null, nach: "Unterhaugstett", auftragsart: "umzug" });
+    await entwurfHolenOderAnlegen("ws", "deal1", MENSCH, ohneOrt.deps);
+    await expect(sperren("ws", "deal1", 1, MENSCH, { ortStreckeBestaetigt: true }, ohneOrt.deps)).rejects.toMatchObject({
+      code: "ADRESSE_FEHLT",
+      message: ADRESSE_RISIKO_TEXT,
+    });
   });
 
   it("Agent: Übernahme als agent vermerkt", async () => {

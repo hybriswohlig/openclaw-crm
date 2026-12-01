@@ -8,6 +8,7 @@ import { GlassButton } from "@/components/glassyui/glass-button";
 import { GlassDialog, GlassDialogContent, GlassDialogDescription, GlassDialogTitle } from "@/components/glassyui/glass-dialog";
 import { apiAufruf, jsonAufruf } from "@/components/neu/akte/api";
 import type { PaketSchalterAnsicht } from "@/lib/kalkulations-ansicht";
+import { mitAlt } from "@/lib/handy-links";
 import type { KalkKontext } from "./kalk-seite";
 
 type Wert = "standard" | "an" | "aus";
@@ -90,7 +91,7 @@ export function PaketeSchalter({
         firmaFehlt ? (
           <p className="kalk-hinweis-klein">
             Dieser Deal hat keine Betriebsfirma. Tagespreise und Pakete bleiben aus, bis eine Firma gesetzt ist.{" "}
-            <a href={`/objects/deals/${kontext.dealId}`}>Betriebsfirma setzen</a>
+            <a href={mitAlt(`/objects/deals/${kontext.dealId}`)}>Betriebsfirma setzen</a>
           </p>
         ) : (
           <p className="kalk-hinweis-klein">

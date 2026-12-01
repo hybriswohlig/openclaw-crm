@@ -33,6 +33,7 @@ import { dealCalculationVersions } from "@/db/schema/deal-calculation-versions";
 import { quotations } from "@/db/schema/quotations";
 import { parseDokumentEmpfaenger, vertretenDurchZeile } from "@/lib/dokument-empfaenger";
 import { ADRESSE_FOLGT, ADRESSE_RISIKO_TEXT } from "@/lib/kalkulation-p15";
+import { kvDruckAdresse } from "@/lib/ortsstrecke";
 import {
   standardWahl,
   wahlPreis,
@@ -129,7 +130,8 @@ function addressLine(value: unknown): string | undefined {
 
 /** KV: fehlende Belade- oder Entladeadresse als „Adresse folgt“, nie als erfundene Straße. */
 function kvAdresse(kind: DocKind, adresse: string | undefined, noetig: boolean): string | undefined {
-  if (adresse && adresse !== ADRESSE_FOLGT) return adresse;
+  const druck = kvDruckAdresse(adresse);
+  if (druck && druck !== ADRESSE_FOLGT) return druck;
   if (kind === "KV" && noetig) return ADRESSE_FOLGT;
   return undefined;
 }

@@ -43,6 +43,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ rec
     reason?: unknown;
     annahmeAufhebenBestaetigt?: unknown;
     teamAbweichungBestaetigt?: unknown;
+    ortStreckeBestaetigt?: unknown;
   } | null;
   // Plan 16 (Bauteil 4): eine Kundenannahme hebt beim Sperren nur ein Admin auf (wie „Annahme aufheben“).
   const aufheben = body?.annahmeAufhebenBestaetigt === true;
@@ -71,6 +72,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ rec
           ? { adresseRisikoGrund: body.reason }
           : {}),
       ...(body?.teamAbweichungBestaetigt === true ? { teamAbweichungBestaetigt: true } : {}),
+      ...(body?.ortStreckeBestaetigt === true ? { ortStreckeBestaetigt: true } : {}),
       ...(aufheben ? { annahmeAufhebenBestaetigt: true } : {}),
     });
     return success({ version: r.version, quotation: r.quotation, gueltigkeitHinweis: r.gueltigkeitHinweis, annahmeAufgehoben: r.annahmeAufgehoben });
