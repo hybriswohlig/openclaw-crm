@@ -127,7 +127,26 @@ async function abhaengigkeiten(o: AnsichtOptionen): Promise<Required<AnsichtOpti
     ladeInventar: o.ladeInventar ?? (await import("./deal-inventory")).getDealInventory,
     ladeFotos:
       o.ladeFotos ??
-      (async (ws, deal) => (await import("./inbox")).getAttachmentsForDeal(deal, ws)),
+      (async (ws, deal) => {
+        const rows = await (await import("./inbox")).getAttachmentsForDeal(deal, ws);
+        try {
+          const kacheln = await (await import("./pdf-seiten-cache")).pdfKachelnFuerDeal(ws, deal);
+          return [
+            ...rows,
+            ...kacheln.map((k) => ({
+              id: k.id,
+              mimeType: k.mimeType,
+              fileName: k.fileName,
+              createdAt: k.createdAt,
+              seite: k.page,
+              quellId: k.parentId,
+            })),
+          ];
+        } catch (err) {
+          console.warn("[kalkulation] PDF-Seiten", err instanceof Error ? err.message : "fehler");
+          return rows;
+        }
+      }),
     ladeKopf: o.ladeKopf ?? (await db()).ladeDealKopf,
     ladeVorlagen:
       o.ladeVorlagen ??

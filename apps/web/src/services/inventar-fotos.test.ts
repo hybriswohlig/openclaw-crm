@@ -125,9 +125,14 @@ describe("einsammelPlan", () => {
     expect(sammeln([foto("a", { createdAt: vor(24 * 60) })])).toEqual([]);
     expect(sammeln([foto("a", { createdAt: vor(24 * 60 - 1) })]).map((g) => g.attachmentIds)).toEqual([["a"]]);
   });
-  it("Bild unter 20 KB (Signatur-Logo) und Nicht-Bild: übersprungen", () => {
-    expect(sammeln([foto("logo", { fileSize: 19_999 }), foto("pdf", { mimeType: "application/pdf" })])).toEqual([]);
+  it("Bild unter 20 KB (Signatur-Logo) und kein Foto: übersprungen", () => {
+    expect(sammeln([foto("logo", { fileSize: 19_999 }), foto("video", { mimeType: "video/mp4" })])).toEqual([]);
     expect(sammeln([foto("a", { fileSize: 20_000 })]).map((g) => g.attachmentIds)).toEqual([["a"]]);
+  });
+  it("Kunden-PDF ab 20 KB ist eine Fotoquelle, ein kleines Signatur-PDF nicht", () => {
+    expect(sammeln([foto("pdf", { mimeType: "application/pdf", fileSize: 2_400_000 })]).map((g) => g.attachmentIds)).toEqual([["pdf"]]);
+    expect(sammeln([foto("x", { mimeType: "application/x-pdf", fileSize: 80_000 })]).map((g) => g.attachmentIds)).toEqual([["x"]]);
+    expect(sammeln([foto("klein", { mimeType: "application/pdf", fileSize: 19_999 })])).toEqual([]);
   });
   it("Lead in fortgeschrittener Stufe (Angebot raus oder später): übersprungen wie beim Agenten", () => {
     expect(sammeln([foto("a", { stufe: "angebot-raus" }), foto("b", { dealRecordId: "deal-2", stufe: null })])).toEqual([
@@ -156,7 +161,9 @@ describe("einsammelAbfrage", () => {
   it("eingehende Bilder an Leads, egal ob pausiert oder schon beantwortet (Kern: 10 von 12 Leads seit 30.09. pausiert)", () => {
     expect(wertHinter(`"inbox_messages"."direction" = `)).toBe("inbound");
     expect(wertHinter(`"inbox_conversations"."lane" = `)).toBe("lead");
-    expect(wertHinter(`"inbox_message_attachments"."mime_type" like `)).toBe("image/%");
+    expect(abfrage().sql).toContain("image/%");
+    expect(abfrage().sql).toContain("application/pdf");
+    expect(abfrage().sql).toContain("application/x-pdf");
     expect(abfrage().sql).toContain(`"inbox_message_attachments"."deal_record_id" is not null`);
     expect(abfrage().sql).not.toMatch(/ai_paused|ai_needs_reply|ai_processed_at/);
   });

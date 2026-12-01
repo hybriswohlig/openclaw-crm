@@ -652,7 +652,7 @@ export const TOOLS: ToolDef[] = [
   {
     name: "crm_get_attachment",
     description:
-      "Fetch ONE inbox attachment WITH its bytes, as JSON: { id, fileName, mimeType, fileSize, contentBase64, isImage, … }. This is how you look at a customer photo — decode contentBase64. Pass recordId to assert the attachment belongs to that deal. Auth required; another workspace's id is a 404. Files over 3 MB return 413 ATTACHMENT_TOO_LARGE — stream those from /api/v1/inbox/attachments/{id}/content instead.",
+      "Fetch ONE inbox attachment WITH its bytes, as JSON: { id, fileName, mimeType, fileSize, contentBase64, isImage, pages?, … }. This is how you look at a customer photo — decode contentBase64. A customer PDF is rasterized to JPEG pages in pages[] (page, fileName, contentBase64); the raw PDF is never an image. Pages that fit the 3 MB JSON budget are included even when the original PDF is larger (rawOmitted: too_large, contentBase64 empty). One page as a file: GET /api/v1/inbox/attachments/{id}/content?page=N. Pass recordId to assert the attachment belongs to that deal. Auth required; another workspace's id is a 404. Non-PDF files over 3 MB return 413 ATTACHMENT_TOO_LARGE — stream those from /api/v1/inbox/attachments/{id}/content instead.",
     inputSchema: {
       type: "object",
       properties: {

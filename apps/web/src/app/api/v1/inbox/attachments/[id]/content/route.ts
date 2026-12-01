@@ -7,6 +7,10 @@ import { findDealInternalPhoto } from "@/services/deal-photos";
 import { getAttachmentWithContent } from "@/services/inbox";
 import { toAttachmentPayload } from "@/lib/attachment-content";
 import { fileResponseHeaders } from "@/lib/file-response";
+import { istPdfMime } from "@/services/pdf-seiten";
+import { pdfSeitenSicherstellen } from "@/services/pdf-seiten-cache";
+
+export const maxDuration = 60;
 
 // Streams the base64-decoded bytes of an attachment. The inbox renders
 // <img src="/api/v1/inbox/attachments/{id}/content" /> against this route.
@@ -25,6 +29,31 @@ export async function GET(
   if (!ctx) return unauthorized(req);
 
   const { id } = await params;
+
+  const pageRaw = req.nextUrl.searchParams.get("page");
+  if (pageRaw && req.nextUrl.searchParams.get("format") !== "json") {
+    const seite = Number(pageRaw);
+    if (!Number.isInteger(seite) || seite < 1) return notFound();
+    const pdf = await getAttachmentWithContent(id, ctx.workspaceId);
+    if (!pdf || !istPdfMime(pdf.mimeType)) return notFound();
+    const seiten = await pdfSeitenSicherstellen({
+      id: pdf.id,
+      fileName: pdf.fileName,
+      mimeType: pdf.mimeType,
+      fileContent: pdf.fileContent,
+    });
+    const hit = seiten.find((s) => s.page === seite);
+    if (!hit) return notFound();
+    const bytes = Buffer.from(hit.fileContent, "base64");
+    return new NextResponse(new Uint8Array(bytes), {
+      status: 200,
+      headers: {
+        ...fileResponseHeaders({ mimeType: "image/jpeg", fileName: hit.fileName }),
+        "Content-Length": String(bytes.length),
+        "Cache-Control": "private, max-age=3600",
+      },
+    });
+  }
 
   if (req.nextUrl.searchParams.get("format") === "json") {
     const full = await getAttachmentWithContent(id, ctx.workspaceId);

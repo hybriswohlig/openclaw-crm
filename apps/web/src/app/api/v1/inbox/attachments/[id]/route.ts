@@ -5,8 +5,11 @@ import {
   base64ByteLength,
   MAX_JSON_INLINE_BYTES,
   normaliseBase64,
+  pdfSeitenAnreichern,
   toAttachmentPayload,
 } from "@/lib/attachment-content";
+import { istPdfMime } from "@/services/pdf-seiten";
+import { pdfSeitenSicherstellen } from "@/services/pdf-seiten-cache";
 
 export const dynamic = "force-dynamic";
 
@@ -56,7 +59,20 @@ export async function GET(
   // rather than letting the runtime answer with an HTML error page, which a
   // JSON client can only read as "this route does not exist".
   const byteLength = base64ByteLength(normaliseBase64(row.fileContent));
-  if (byteLength > MAX_JSON_INLINE_BYTES) {
+  let seiten: Awaited<ReturnType<typeof pdfSeitenSicherstellen>> = [];
+  if (istPdfMime(row.mimeType)) {
+    try {
+      seiten = await pdfSeitenSicherstellen({
+        id: row.id,
+        fileName: row.fileName,
+        mimeType: row.mimeType,
+        fileContent: row.fileContent,
+      });
+    } catch (err) {
+      console.warn("[pdf-seiten] Anhang", row.id, err instanceof Error ? err.message : "fehler");
+    }
+  }
+  if (byteLength > MAX_JSON_INLINE_BYTES && seiten.length === 0) {
     return NextResponse.json(
       {
         error: {
@@ -71,5 +87,5 @@ export async function GET(
     );
   }
 
-  return success(toAttachmentPayload(row));
+  return success(pdfSeitenAnreichern(toAttachmentPayload(row), seiten));
 }
