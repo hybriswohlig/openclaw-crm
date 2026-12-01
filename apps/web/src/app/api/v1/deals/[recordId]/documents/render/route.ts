@@ -58,6 +58,13 @@ export async function POST(
       ...(parsed.value.dueDate ? { dueDate: parsed.value.dueDate } : {}),
       rechnung: parsed.value.rechnung ?? null,
       durchAgent: ctx.authMethod === "api_key",
+      ...(body && typeof body === "object" && (body as { allowMissingAddress?: unknown }).allowMissingAddress === true
+        ? {
+            allowMissingAddress: true as const,
+            adresseRisikoGrund:
+              typeof (body as { reason?: unknown }).reason === "string" ? (body as { reason: string }).reason : null,
+          }
+        : {}),
     });
     return success({
       renderer: "crm",

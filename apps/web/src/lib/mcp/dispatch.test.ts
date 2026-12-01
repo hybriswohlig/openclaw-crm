@@ -1650,6 +1650,38 @@ describe("calculation MCP tools", () => {
     expect(plain.calls[0].options.body).toEqual({});
   });
 
+  it("forwards allowMissingAddress and reason when locking or rendering a KV", async () => {
+    const lock = fakeClient();
+    await handleTool(lock.client, "crm_lock_calculation_version", {
+      recordId: "d1",
+      version: 2,
+      allowMissingAddress: true,
+      reason: "Adressen fehlen, Preis basiert auf Annahmen. Trotzdem erstellen (eigenes Risiko)",
+    });
+    expect(lock.calls[0].options.body).toEqual({
+      allowMissingAddress: true,
+      reason: "Adressen fehlen, Preis basiert auf Annahmen. Trotzdem erstellen (eigenes Risiko)",
+    });
+
+    const kv = fakeClient();
+    await handleTool(kv.client, "crm_render_kv_from_version", {
+      recordId: "d1",
+      version: 4,
+      allowMissingAddress: true,
+      reason: "Adresse kommt nach",
+    });
+    expect(kv.calls[0].options.body).toEqual({ allowMissingAddress: true, reason: "Adresse kommt nach" });
+
+    const crm = fakeClient();
+    await handleTool(crm.client, "crm_render_document", {
+      recordId: "d1",
+      documentType: "KV",
+      allowMissingAddress: true,
+      reason: "Adresse kommt nach",
+    });
+    expect(crm.calls[0].options.body).toMatchObject({ allowMissingAddress: true, reason: "Adresse kommt nach", documentType: "KV" });
+  });
+
   it("renders a KV from a calculation version", async () => {
     const { client, calls } = fakeClient();
     await handleTool(client, "crm_render_kv_from_version", {

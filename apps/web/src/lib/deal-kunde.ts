@@ -167,7 +167,7 @@ export function pruefeKundeEingabe(body: unknown): KundeEingabe {
     if (!EMAIL.test(m)) throw new KundeFehler("E-Mail: Adresse prüfen.");
     e.email = m;
   }
-  if (b.auszug !== undefined) e.auszug = pruefeAdresse(b.auszug, "Auszug");
+  if (b.auszug !== undefined) e.auszug = pruefeAdresse(b.auszug, "Auszug", { nurPlzOderOrt: true });
   if (b.einzug !== undefined) e.einzug = pruefeAdresse(b.einzug, "Einzug", { nurPlzOderOrt: true });
   if (b.einzugOffen === true || b.einzugOffen === false) e.einzugOffen = b.einzugOffen;
   if (e.einzugOffen === true && e.einzug) throw new KundeFehler("Einzug: entweder eine Adresse oder „Einzug noch offen“.");
@@ -214,6 +214,10 @@ export function teileAusText(roh: string): AdressTeile | null {
   const m = /^(.*?)[,\s]*\b(\d{5})\b\s*,?\s*(.*)$/.exec(t);
   if (m) {
     return { strasse: m[1].replace(/[,\s]+$/, "").trim(), plz: m[2], ort: m[3].replace(/^[,\s]+/, "").trim() };
+  }
+  // Nur der Ortsname („Unterreichenbach“), ohne Straße und ohne PLZ.
+  if (/^\p{Lu}[\p{L}\-]+(?:\s+(?:am|an|im|bei|ob|unter|auf|vor|in|\p{Lu}[\p{L}\-]+)){0,3}$/u.test(t)) {
+    return { strasse: "", plz: "", ort: t };
   }
   return { strasse: t, plz: "", ort: "" };
 }

@@ -79,8 +79,29 @@ export interface AnnahmenKasten {
 
 export const ADRESSE_CHAT_TEXT =
   "Die Adresse stammt aus dem Chat und ist unbestätigt. Bitte ins Lead übernehmen oder bestätigen, dass der Preis damit gilt.";
-export const ADRESSE_FEHLT_TEXT =
-  "Ohne Belade- oder Entladeadresse rechnet der Rechner ohne echte Fahrzeiten. Bitte Adresse eintragen oder bestätigen, dass der Preis ohne echte Fahrzeiten gilt.";
+/** Platzhalter im KV, wenn Belade- oder Entladeadresse fehlt. Keine erfundene Straße. */
+export const ADRESSE_FOLGT = "Adresse folgt";
+
+/**
+ * Bestätigung, mit der ein KV trotz fehlender Belade- oder Entladeadresse entsteht.
+ * Der Wortlaut ist der Vertrag für Dialog, 409 und gespeicherten Grund.
+ */
+export const ADRESSE_RISIKO_TEXT =
+  "Adressen fehlen, Preis basiert auf Annahmen. Trotzdem erstellen (eigenes Risiko)";
+
+export const ADRESSE_FEHLT_TEXT = ADRESSE_RISIKO_TEXT;
+
+/** Ein Klick, wenn Ort oder PLZ bekannt sind und die Straße nicht. */
+export const ORT_STRECKE_TEXT = "Nur Orte bekannt, Strecke von Ortsmitte zu Ortsmitte";
+
+/** Markierung der Fahrstrecke von Ortsmitte zu Ortsmitte. */
+export const ORT_OHNE_STRASSE = "Ort, keine genaue Adresse";
+
+/**
+ * Ein Klick, wenn „Preis direkt“ unter den Selbstkosten liegt.
+ * Der Wortlaut ist der Vertrag für den Knopf, die 409 und den gespeicherten Grund.
+ */
+export const UNTER_SELBSTKOSTEN_TEXT = "Unter Selbstkosten, eigenes Risiko";
 
 // ─── Bauteil 6: KV-Posten-Werkzeug ───────────────────────────────────────────
 

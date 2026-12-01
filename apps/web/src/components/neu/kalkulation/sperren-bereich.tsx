@@ -4,6 +4,7 @@ import Link from "next/link";
 import { KvDanachKnoepfe } from "@/components/neu/kv-danach/kv-danach-knoepfe";
 import { angabenLink } from "@/lib/dokument-angaben";
 import type { KalkulationsAnsicht } from "@/lib/kalkulations-ansicht";
+import { mitAlt } from "@/lib/handy-links";
 import { kvEditorUrl } from "@/lib/kv-editor";
 import { kvEditorKonfliktText } from "@/lib/kv-danach";
 import type { Lauf } from "./kalk-seite";
@@ -48,7 +49,7 @@ export function SperrenBereich({
   onNeueVersion: () => void;
   onNeuRechnen: () => void;
   /** Plan 5b: Zustand des Knopfs aus `tagespreiseKnopf`. */
-  tagespreise?: { aktiv: boolean; hinweis: string | null };
+  tagespreise?: { aktiv: boolean; hinweis: string | null; firmaFehlt?: boolean };
   onTagespreise?: () => void;
   /** Plan 16: an der maßgeblichen gesperrten Version „Angebot ändern“ (Entwurf + Vorschlagsliste). */
   onAngebotAendern?: () => void;
@@ -145,7 +146,12 @@ export function SperrenBereich({
       >
         Tagespreise im Termin-Dialog
       </button>
-      {tagespreise.hinweis ? <p className="kalk-aktionen-hinweis">{tagespreise.hinweis}</p> : null}
+      {tagespreise.hinweis ? (
+        <p className="kalk-aktionen-hinweis">
+          {tagespreise.hinweis}{" "}
+          {tagespreise.firmaFehlt ? <a href={mitAlt(`/objects/deals/${dealId}`)}>Betriebsfirma setzen</a> : null}
+        </p>
+      ) : null}
     </div>
   );
 }

@@ -66,6 +66,7 @@ vi.mock("@/services/kv-editor-haken", () => ({
   kvEditorStandZumNeuenKv: m.standZumNeuenKv,
 }));
 
+import { ADRESSE_RISIKO_TEXT } from "@/lib/kalkulation-p15";
 import { POST } from "./route";
 
 const WS = "ws_kottke";
@@ -549,8 +550,15 @@ describe("POST /api/tools/run: Rechnung anpassen (Nachlass, Aufschlag)", () => {
 });
 
 describe("POST /api/tools/run: keine Jobs, die absehbar scheitern (KV-Anschrift)", () => {
-  it("ohne Kundenanschrift: 400 ANGABEN_FEHLEN, kein VPS-Aufruf, kein Register, keine Rechnungsnummer", async () => {
-    for (const art of ["KV", "AB", "RE"]) {
+  it("ohne Kundenanschrift: KV 409 mit dem Bestätigungssatz, AB und RE bleiben 400", async () => {
+    const kv = await run("rechnungen-und-auftragsbestaetigungen", {
+      document_type: "KV",
+      kunde: { vorname: "Viktoria", nachname: "Muster" },
+      _deal_record_id: "deal_v",
+    });
+    expect(kv.status).toBe(409);
+    expect(await kv.json()).toEqual({ error: ADRESSE_RISIKO_TEXT, code: "ADRESSE_FEHLT" });
+    for (const art of ["AB", "RE"]) {
       const res = await run("rechnungen-und-auftragsbestaetigungen", {
         document_type: art,
         kunde: { vorname: "Viktoria", nachname: "Muster" },
@@ -567,13 +575,14 @@ describe("POST /api/tools/run: keine Jobs, die absehbar scheitern (KV-Anschrift)
     expect(m.reservieren).not.toHaveBeenCalled();
   });
 
-  it("leere Anschrift oder „—“ zählt als fehlend", async () => {
-    for (const adresse of ["", "  ", "—"]) {
+  it("leere Anschrift oder „—“ zählt beim KV als fehlend und verlangt die Bestätigung", async () => {
+    for (const adresse of ["", "  ", "—", "Adresse folgt"]) {
       const res = await run("rechnungen-und-auftragsbestaetigungen", {
         document_type: "KV",
         kunde: { nachname: "Muster", adresse },
       });
-      expect(res.status).toBe(400);
+      expect(res.status).toBe(409);
+      expect((await res.json()).error).toBe(ADRESSE_RISIKO_TEXT);
     }
     expect(fetchMock).not.toHaveBeenCalled();
   });
@@ -593,14 +602,51 @@ describe("POST /api/tools/run: Kundenanschrift serverseitig ergänzen (Review M2
     expect(gesendet.params.kunde.adresse).toBe("Hauptstr. 1, 72218, Wildberg");
   });
 
-  it("MCP mit nur auftrag.strecke_von: läuft weiter", async () => {
-    const res = await run("rechnungen-und-auftragsbestaetigungen", {
+  it("MCP mit nur auftrag.strecke_von: ohne Flag 409, mit Flag Platzhalter und die Beladeadresse bleibt", async () => {
+    const ohne = await run("rechnungen-und-auftragsbestaetigungen", {
       document_type: "KV",
       kunde: { nachname: "Muster" },
       auftrag: { strecke_von: "Königstr. 1, 70173 Stuttgart" },
     });
-    expect(res.status).toBe(200);
-    expect(JSON.parse(String(fetchMock.mock.calls[0][1].body)).params.kunde.adresse).toBe("Königstr. 1, 70173 Stuttgart");
+    expect(ohne.status).toBe(409);
+    expect((await ohne.json()).code).toBe("ADRESSE_FEHLT");
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    const mit = await run("rechnungen-und-auftragsbestaetigungen", {
+      document_type: "KV",
+      kunde: { nachname: "Muster" },
+      auftrag: { strecke_von: "Königstr. 1, 70173 Stuttgart" },
+      allowMissingAddress: true,
+      reason: ADRESSE_RISIKO_TEXT,
+    });
+    expect(mit.status).toBe(200);
+    const gesendet = JSON.parse(String(fetchMock.mock.calls[0][1].body)).params;
+    expect(gesendet.kunde.adresse).toBe("Königstr. 1, 70173 Stuttgart");
+    expect(gesendet.auftrag.strecke_von).toBe("Königstr. 1, 70173 Stuttgart");
+    expect(gesendet.auftrag.strecke_nach).toBe("Adresse folgt");
+    expect(gesendet.allowMissingAddress).toBeUndefined();
+    const kontext = m.attachDocumentJobContext.mock.calls.at(-1)?.[1] as {
+      document_details?: { adresseRisiko?: { userId: string; quelle: string; grund: string; zeit: string } };
+    };
+    expect(kontext.document_details?.adresseRisiko).toMatchObject({
+      userId: "usr_1",
+      quelle: "mensch",
+      grund: ADRESSE_RISIKO_TEXT,
+    });
+    expect(kontext.document_details?.adresseRisiko?.zeit).toEqual(expect.any(String));
+  });
+
+  it("zwei gleiche echte Adressen bleiben gesperrt, auch mit dem Flag", async () => {
+    const res = await run("rechnungen-und-auftragsbestaetigungen", {
+      document_type: "KV",
+      kunde: { nachname: "Muster", adresse: "Lindenweg 3, 70563 Stuttgart" },
+      auftrag: { strecke_von: "Lindenweg 3, 70563 Stuttgart", strecke_nach: "Lindenweg 3, 70563 Stuttgart" },
+      allowMissingAddress: true,
+      reason: ADRESSE_RISIKO_TEXT,
+    });
+    expect(res.status).toBe(400);
+    expect((await res.json()).code).toBe("ANGABEN_FEHLEN");
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it("eine mitgeschickte Anschrift bleibt", async () => {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { RechnerErgebnis } from "@/services/rechner/client";
-import { annahmenKasten, fahrtAnsicht, fahrtUnterzeilen, fehlendeAdressen, positionenOhneKatalog, teamGrund, type AdressInfo } from "./kalkulation-annahmen";
+import { annahmenKasten, fahrtAnsicht, fahrtUnterzeilen, fehlendeAdressen, positionenOhneKatalog, schaetzungWarnung, teamAbweichungText, teamGrund, type AdressInfo } from "./kalkulation-annahmen";
 import type { Uebersteuerung } from "./kalkulation-versionen";
 
 const geschaetzt = { km: 20, min: 30, quelle: "angenommen" as const };
@@ -41,12 +41,13 @@ describe("fahrtAnsicht (Bauteile 9 und 12)", () => {
     expect(fahrtUnterzeilen(f).at(-1)).toEqual({ key: "fahrt.rechnung", label: "= 2,25 h je Person × 5 Personen + 10 % Puffer = 12,38 h", wert: "" });
   });
 
-  it("Google mit nur PLZ: „ungefähr (nur PLZ)“, mit Straße „Google“", () => {
+  it("Google mit nur Ort: „Ort, keine genaue Adresse“, mit Straße „Google“", () => {
     const e: RechnerErgebnis = {
       ...zweiTouren,
       fahrtAufschluesselung: { ...zweiTouren.fahrtAufschluesselung!, anfahrt: { km: 9, min: 15, quelle: "google" }, fahrten: 1, wege: 1, fahrtMin: 70 },
     };
-    expect(fahrtAnsicht(e, { von_adresse: "70372 Stuttgart" })!.strecken[0].quelleText).toBe("ungefähr (nur PLZ)");
+    expect(fahrtAnsicht(e, { von_adresse: "70372 Stuttgart" })!.strecken[0].quelleText).toBe("Ort, keine genaue Adresse");
+    expect(fahrtAnsicht(e, { von_adresse: "Unterreichenbach" })!.strecken[0].quelleText).toBe("Ort, keine genaue Adresse");
     expect(fahrtAnsicht(e, { von_adresse: "Hauptstr. 5, 70372 Stuttgart" })!.strecken[0].quelleText).toBe("Google");
   });
 
@@ -62,6 +63,22 @@ describe("teamGrund (Bauteil 11)", () => {
   it("Staffel und Arbeitstag", () => {
     expect(teamGrund({ team: { groesse: 3, quelle: "staffel" }, volumen: { nettoCbm: 25, ladeCbm: 30 } })).toBe("3 Personen nach Volumen (30 m³ Ladevolumen)");
     expect(teamGrund({ team: { groesse: 4, quelle: "arbeitstag" } })).toMatch(/einem Arbeitstag/);
+    expect(teamAbweichungText(3, 5, "arbeitstag")).toBe("Vorgabe 3, Rechner rechnet 5 (Arbeitstag)");
+    expect(teamAbweichungText(3, 3, "arbeitstag")).toBeNull();
+    expect(
+      schaetzungWarnung({
+        schaetzung: { festpreisVon: 1800, festpreisBis: 2480, annahmen: ["Etage unklar"], selbstkostenBis: 1500, margeProzent: 40 },
+        positionen: [{ name: "Sofa", menge: 1, volumenCbm: 2, zerlegt: false, ungeprueft: true }],
+        fahrtAufschluesselung: {
+          anfahrt: { km: 10, min: 15, quelle: "angenommen" },
+          strecke: { km: 0, min: 0, quelle: "angenommen" },
+          rueckfahrt: { km: 10, min: 15, quelle: "google" },
+          fahrten: 1,
+          wege: 2,
+          fahrtMin: 30,
+        },
+      })
+    ).toBe("Obergrenze einer Schätzung, Möbel geschätzt, Strecke 0 km, Fahrten angenommen");
   });
 });
 

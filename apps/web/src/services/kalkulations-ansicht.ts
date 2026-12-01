@@ -301,6 +301,7 @@ export async function ladeKalkulationsAnsicht(
     paketOptionen: paketOptionen.map((o) => ({ catalogueSlug: o.catalogueSlug, isRecommended: o.isRecommended })),
     paketHebel: paketHebel ?? {},
     adressen: adressInfos(v, lead, gesetzt, namen),
+    firmaFehlt: kopf.firmaId === null,
     ...(paketSchalter ? { paketSchalter } : {}),
     inventarKorrekturen: Object.fromEntries(
       Object.entries(inventarKorrekturen).map(([id, k]) => [

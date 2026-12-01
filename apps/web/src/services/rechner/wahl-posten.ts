@@ -50,6 +50,7 @@ function postenFuer(input: {
   anfrage: RechnerAnfrage;
   hebelNur: HebelArt[] | undefined;
   einPosten: boolean;
+  einrechnen?: readonly HebelArt[];
 }): { posten: KvPosten[]; summeCent: number } {
   const nettoCent = zielNachGutschrift(input.zielCent, input.anfrage);
   if (input.einPosten) {
@@ -74,6 +75,7 @@ function postenFuer(input: {
     festpreisIstEndpreis: true,
     ...(input.hebelNur === undefined ? {} : { hebelNur: input.hebelNur }),
     zusammenklappen: "nie",
+    einrechnen: input.einrechnen,
   });
   // Kern ≤ 0 bleibt draussen. Ihn auf einen Hebel zu schieben würde den Hebel verfälschen.
   // Ohne Gutschrift bleibt der Preis der Wahl, auch wenn der Kern nicht positiv ist.
@@ -97,10 +99,12 @@ export function postenJeWahl(input: {
   version: VersionsPreise;
   paketHebel: Record<string, HebelArt[]>;
   einPosten: boolean;
+  /** Hebel ohne eigene Zeile. Bei einem einzigen Posten steckt ohnehin alles im Sammeltext. */
+  einrechnen?: readonly HebelArt[];
 }): VersionsPreise {
-  const { ergebnis, anfrage, version, paketHebel, einPosten } = input;
+  const { ergebnis, anfrage, version, paketHebel, einPosten, einrechnen } = input;
   const fuer = (cent: number | null, hebelNur: HebelArt[] | undefined) =>
-    cent === null ? null : postenFuer({ zielCent: cent, ergebnis, anfrage, hebelNur, einPosten });
+    cent === null ? null : postenFuer({ zielCent: cent, ergebnis, anfrage, hebelNur, einPosten, einrechnen });
   const preisGleich = (original: number | null, summeCent: number) =>
     original === null ? null : inCent(original) === summeCent ? original : summeCent / 100;
   const paket = <T extends { slug: string; festpreis: number | null }>(p: T): T & { kvItems: KvPosten[] } => {

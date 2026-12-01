@@ -8,6 +8,7 @@
  * keinen Job ohne diese Angaben, und die Oberfläche fragt sie vorher ab.
  */
 import { gleicheAdresse } from "./adresse";
+import { ADRESSE_FOLGT } from "./kalkulation-p15";
 
 export type DokArt = "KV" | "AB" | "RE";
 export type VpsPflicht = "kundenname" | "auszug" | "einzug_gleich";
@@ -22,6 +23,11 @@ const PFLICHT_TEXT: Record<VpsPflicht, string> = {
 
 function gefuellt(x: unknown): boolean {
   return typeof x === "string" && x.trim() !== "" && x.trim() !== "—";
+}
+
+/** „Adresse folgt“ ist der erlaubte Platzhalter, keine echte Straße. */
+export function adresseEcht(x: unknown): boolean {
+  return gefuellt(x) && (typeof x !== "string" || x.trim() !== ADRESSE_FOLGT);
 }
 
 /**
@@ -39,13 +45,45 @@ export function fehlendeVpsAngaben(params: Record<string, unknown>): VpsPflicht[
   const kunde = (params.kunde && typeof params.kunde === "object" ? params.kunde : {}) as Record<string, unknown>;
   const fehlt: VpsPflicht[] = [];
   if (!gefuellt(kunde.nachname)) fehlt.push("kundenname");
-  if (!gefuellt(kunde.adresse)) fehlt.push("auszug");
+  if (!adresseEcht(kunde.adresse)) fehlt.push("auszug");
   // KV-Meldung 10.11.: VON und NACH dürfen nie still dieselbe Adresse zeigen.
   // Eine Entrümpelung hat kein Ziel: die Vorlage liest dort nur den Einsatzort (strecke_von).
+  // Der Platzhalter „Adresse folgt“ ist keine zweite Kopie der anderen Seite.
   if (leistungDesJobs(params) === "clearance") return fehlt;
   const auftrag = (params.auftrag && typeof params.auftrag === "object" ? params.auftrag : {}) as Record<string, unknown>;
-  if (gleicheAdresse(auftrag.strecke_von, auftrag.strecke_nach)) fehlt.push("einzug_gleich");
+  if (adresseEcht(auftrag.strecke_von) && adresseEcht(auftrag.strecke_nach) && gleicheAdresse(auftrag.strecke_von, auftrag.strecke_nach)) {
+    fehlt.push("einzug_gleich");
+  }
   return fehlt;
+}
+
+/**
+ * Fehlende Belade- oder Entladeadresse eines KV-Jobs. Ohne `auftrag` gilt die
+ * Entladeadresse nicht als fehlend (ältere Aufrufe schicken nur die Kundenanschrift).
+ * Küche und Entrümpelung haben kein Ziel.
+ */
+export function kvRouteOffen(params: Record<string, unknown>): { beladen: boolean; entladen: boolean } {
+  const kunde = (params.kunde && typeof params.kunde === "object" ? params.kunde : {}) as Record<string, unknown>;
+  const hatAuftrag = !!params.auftrag && typeof params.auftrag === "object";
+  const auftrag = (hatAuftrag ? params.auftrag : {}) as Record<string, unknown>;
+  const art = leistungDesJobs(params);
+  const ohneZiel = art === "clearance" || art === "kitchen_installation";
+  return {
+    beladen: !adresseEcht(kunde.adresse) && !adresseEcht(auftrag.strecke_von),
+    entladen: hatAuftrag && !ohneZiel && !adresseEcht(auftrag.strecke_nach),
+  };
+}
+
+/** Leere Route-Felder werden „Adresse folgt“. Eine vorhandene Seite wird nie in die andere kopiert. */
+export function adresseFolgtEinsetzen(params: Record<string, unknown>): Record<string, unknown> {
+  const kunde = { ...((params.kunde && typeof params.kunde === "object" ? params.kunde : {}) as Record<string, unknown>) };
+  const auftrag = { ...((params.auftrag && typeof params.auftrag === "object" ? params.auftrag : {}) as Record<string, unknown>) };
+  const art = leistungDesJobs(params);
+  const ohneZiel = art === "clearance" || art === "kitchen_installation";
+  if (!adresseEcht(auftrag.strecke_von)) auftrag.strecke_von = ADRESSE_FOLGT;
+  if (!ohneZiel && !adresseEcht(auftrag.strecke_nach)) auftrag.strecke_nach = ADRESSE_FOLGT;
+  if (!adresseEcht(kunde.adresse)) kunde.adresse = ADRESSE_FOLGT;
+  return { ...params, kunde, auftrag };
 }
 
 export function dokArtAus(x: unknown): DokArt {

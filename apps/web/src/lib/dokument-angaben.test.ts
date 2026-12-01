@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { angabenFehlenText, angabenLink, fehlendeVpsAngaben, jobFehlerText } from "./dokument-angaben";
+import { ADRESSE_FOLGT } from "./kalkulation-p15";
+import { adresseEcht, adresseFolgtEinsetzen, angabenFehlenText, angabenLink, fehlendeVpsAngaben, jobFehlerText, kvRouteOffen } from "./dokument-angaben";
 
 describe("fehlendeVpsAngaben", () => {
   it("Kundenanschrift und Nachname sind Pflicht", () => {
@@ -71,6 +72,14 @@ describe("jobFehlerText", () => {
     expect(fehlendeVpsAngaben({ ...gleich, document_details: { serviceType: "clearance" } })).toEqual([]);
     expect(fehlendeVpsAngaben({ ...gleich, service_type: "clearance" })).toEqual([]);
     expect(fehlendeVpsAngaben({ ...gleich, document_details: { serviceType: "move" } })).toEqual(["einzug_gleich"]);
+    expect(adresseEcht(ADRESSE_FOLGT)).toBe(false);
+    expect(adresseEcht("—")).toBe(false);
+    expect(
+      fehlendeVpsAngaben({
+        kunde: { nachname: "Muster", adresse: ADRESSE_FOLGT },
+        auftrag: { strecke_von: ADRESSE_FOLGT, strecke_nach: ADRESSE_FOLGT },
+      })
+    ).toEqual(["auszug"]);
     expect(jobFehlerText("skill exited with code 2. stderr tail: Einsatzort fehlt.", "KV")).toEqual({
       text: "KV nicht erstellt: Einsatzort fehlt.",
       angabenFehlen: true,
@@ -86,5 +95,37 @@ describe("jobFehlerText", () => {
 
   it("Link in die Akte", () => {
     expect(angabenLink("deal 1")).toBe("/app/leads/deal%201?angaben=1");
+  });
+});
+
+describe("Adresse folgt", () => {
+  it("setzt nur die leere Seite und kopiert die andere Straße nicht", () => {
+    const r = adresseFolgtEinsetzen({
+      kunde: { nachname: "Muster" },
+      auftrag: { strecke_von: "Königstr. 1, 70173 Stuttgart" },
+    });
+    const auftrag = r.auftrag as { strecke_von: string; strecke_nach: string };
+    const kunde = r.kunde as { adresse: string };
+    expect(auftrag.strecke_von).toBe("Königstr. 1, 70173 Stuttgart");
+    expect(auftrag.strecke_nach).toBe(ADRESSE_FOLGT);
+    expect(kunde.adresse).toBe(ADRESSE_FOLGT);
+  });
+
+  it("Entrümpelung bekommt kein Ziel", () => {
+    const r = adresseFolgtEinsetzen({
+      kunde: { adresse: "Hauptstr. 1" },
+      auftrag: {},
+      document_details: { serviceType: "clearance" },
+    });
+    expect((r.auftrag as { strecke_nach?: string }).strecke_nach).toBeUndefined();
+    expect(kvRouteOffen({ auftrag: { strecke_von: "Hauptstr. 1" }, document_details: { serviceType: "clearance" } })).toEqual({
+      beladen: false,
+      entladen: false,
+    });
+  });
+
+  it("ohne auftrag gilt die Entladeadresse nicht als fehlend", () => {
+    expect(kvRouteOffen({ kunde: { adresse: "Hauptstr. 1" } })).toEqual({ beladen: false, entladen: false });
+    expect(kvRouteOffen({ kunde: {}, auftrag: { strecke_von: "Hauptstr. 1" } })).toEqual({ beladen: false, entladen: true });
   });
 });

@@ -10,7 +10,7 @@
 import type { CalculationAssumptions, QuotationDocumentDetails } from "@/db/schema/quotations";
 import type { RechnerErgebnis } from "./client";
 import type { RechnerAnfrage } from "./eingabe";
-import { kvBausteine, kvGueltigBis, type KvOptionen } from "./kv-posten";
+import { kvBausteine, kvGueltigBis, type HebelArt, type KvOptionen } from "./kv-posten";
 import { MARGE_HART_MIN_PROZENT, MARGE_HART_TEXT, margeErlaubt, preisBeiMarge } from "./marge";
 import { heuteBerlin } from "./quelle";
 import { kundenAnfahrt, type KundenAnfahrt } from "@/lib/kunden-anfahrt";
@@ -110,10 +110,14 @@ export function angebotsUebernahme(
     margeProzent?: number | null;
     uebernommenVon?: "mensch" | "agent";
     jetzt?: Date;
-    /** Vom Inhaber vorgegebener Endpreis (KV-Freigabe per WhatsApp), ersetzt Rechner- und Margenpreis */
+    /** Vom Inhaber vorgegebener Endpreis (KV-Freigabe per WhatsApp oder Festpreis), ersetzt Rechner- und Margenpreis */
     endpreis?: number | null;
     /** Hebel weglassen (KV-Freigabe "ohne montage" / "ohne halteverbot") */
     optionen?: KvOptionen;
+    /** Ausdrücklich ein Posten. Sonst bleiben die Zeilen einzeln, auch bei kleinem Kern. */
+    einPosten?: boolean;
+    /** Hebel, deren Betrag im Hauptposten steckt. Die Leistung bleibt bei der Firma. */
+    einrechnen?: readonly HebelArt[];
     /**
      * Strecke Firmensitz → Einsatzort. Fehlt sie, bleibt die Kunden-Anfahrt leer.
      * `zeiten.fahrtMin` und die Mietstation sind intern und werden nicht übernommen.
@@ -142,6 +146,8 @@ export function angebotsUebernahme(
   let preis: number = basisPreis;
   let selbstkosten: number | null = spanne?.selbstkostenBis ?? p?.selbstkosten ?? ergebnis.kosten?.selbstkosten ?? null;
   let spanneVon: number | null = spanne?.festpreisVon ?? null;
+  const endpreis = opts.endpreis ?? null;
+  if (endpreis !== null && (!Number.isFinite(endpreis) || endpreis <= 0)) return { ok: false, fehler: "Ungültiger Preis." };
   if (m !== null) {
     if (p?.rundungEur == null || (spanne ? spanne.selbstkostenBis == null : p.selbstkosten == null)) {
       return { ok: false, fehler: "Kalkulation veraltet, bitte neu rechnen." };
@@ -149,24 +155,30 @@ export function angebotsUebernahme(
     selbstkosten = spanne ? spanne.selbstkostenBis! : p.selbstkosten!;
     preis = preisBeiMarge(selbstkosten, m, p.rundungEur);
     if (spanne && spanne.selbstkostenVon != null) spanneVon = preisBeiMarge(spanne.selbstkostenVon, m, p.rundungEur);
-  } else if (selbstkosten != null && selbstkosten > 0 && p?.rundungEur != null && preis < preisBeiMarge(selbstkosten, MARGE_HART_MIN_PROZENT, p.rundungEur)) {
+  } else if (
+    endpreis === null &&
+    selbstkosten != null &&
+    selbstkosten > 0 &&
+    p?.rundungEur != null &&
+    preis < preisBeiMarge(selbstkosten, MARGE_HART_MIN_PROZENT, p.rundungEur)
+  ) {
     return { ok: false, fehler: "Preis liegt unter den Selbstkosten, bitte neu rechnen." };
   }
   const margeGewaehlt = m ?? (spanne ? spanne.margeProzent ?? null : null) ?? p?.margeWirksamProzent ?? null;
-
-  const endpreis = opts.endpreis ?? null;
-  if (endpreis !== null && (!Number.isFinite(endpreis) || endpreis <= 0)) return { ok: false, fehler: "Ungültiger Preis." };
   const kv = kvBausteine({
     festpreis: endpreis ?? preis,
     ergebnis,
     anfrage: kalkulation.request,
     optionen: opts.optionen,
     festpreisIstEndpreis: endpreis !== null,
+    // Nur die ausdrückliche Wahl „ein Posten“ fasst Zeilen zusammen. Ein kleiner Kern bleibt einzeln.
+    zusammenklappen: opts.einPosten ? "immer" : "nie",
+    einrechnen: opts.einrechnen,
   });
-  // Nie unter Selbstkosten, auch nicht mit Vorgabe oder "ohne …": gemessen an den
-  // Selbstkosten ohne die weggelassenen Leistungen (nicht am gesenkten Verkaufspreis).
-  // Unter 30 % Marge ist erlaubt (18.11.), die Ansicht warnt.
+  // Unter 30 % Marge ist erlaubt (18.11.), die Ansicht warnt. Ein fest vorgegebener
+  // Preis (Preis direkt, mit Bestätigung unter den Selbstkosten) bleibt stehen.
   if (
+    endpreis === null &&
     selbstkosten != null &&
     selbstkosten > 0 &&
     p?.rundungEur != null &&

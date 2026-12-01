@@ -11,6 +11,7 @@
 import type { FahrtAufschluesselung, FahrtQuelle, RechnerErgebnis } from "@/services/rechner/client";
 import type { RechnerAnfrage } from "@/services/rechner/eingabe";
 import { adresseFuerRoute, istAdresseGenau } from "./adresse-regel";
+import { ORT_OHNE_STRASSE } from "./kalkulation-p15";
 import type { AnnahmeGruppeKey, AnnahmeZeile, AnnahmenKasten, Groessenklasse, PositionOhneKatalog } from "./kalkulation-p15";
 import { GROESSENKLASSE_TEXT } from "./kalkulation-p15";
 import { positionSchluessel, wirksameUebersteuerungen, type PositionWert, type Uebersteuerung } from "./kalkulation-versionen";
@@ -103,10 +104,11 @@ export interface FahrtAnsicht {
   punkte: { station: string | null; beladen: string | null; entladen: string | null };
 }
 
-function quelleText(q: FahrtQuelle, genau: boolean): string {
+function quelleText(q: FahrtQuelle, ort: boolean): string {
+  if (ort && (q === "google" || q === "manuell")) return ORT_OHNE_STRASSE;
   switch (q) {
     case "google":
-      return genau ? "Google" : "ungefähr (nur PLZ)";
+      return "Google";
     case "manuell":
       return "von Hand";
     case "ortsintern":
@@ -127,9 +129,10 @@ export function fahrtAnsicht(e: RechnerErgebnis | null, anfrage: RechnerAnfrage 
   const a = anfrage ?? {};
   const beladen = adresseFuerRoute(a.von_adresse);
   const entladen = adresseFuerRoute(a.nach_adresse);
-  const genau = (t: unknown) => typeof t === "string" && istAdresseGenau(t);
-  const beladenGenau = genau(a.von_adresse);
-  const entladenGenau = entladen ? genau(a.nach_adresse) : beladenGenau;
+  const nurOrt = (t: unknown) =>
+    typeof t === "string" && !istAdresseGenau(t) && adresseFuerRoute(t) !== null && !/adresse\s+folgt/i.test(t);
+  const beladenOrt = nurOrt(a.von_adresse);
+  const entladenOrt = entladen ? nurOrt(a.nach_adresse) : beladenOrt;
   const ziel = entladen ? "Entladen" : "Beladen";
   const strecken: FahrtStreckeAnsicht[] = [];
   const zeile = (
@@ -139,7 +142,7 @@ export function fahrtAnsicht(e: RechnerErgebnis | null, anfrage: RechnerAnfrage 
     von: string,
     nach: string,
     s: FahrtAufschluesselung["anfahrt"],
-    istGenau: boolean,
+    ort: boolean,
     feld: FahrtStreckeAnsicht["feld"]
   ) =>
     strecken.push({
@@ -151,22 +154,22 @@ export function fahrtAnsicht(e: RechnerErgebnis | null, anfrage: RechnerAnfrage 
       min: s.min,
       km: s.km,
       quelle: s.quelle,
-      quelleText: quelleText(s.quelle, istGenau),
+      quelleText: quelleText(s.quelle, ort),
       // Review M3: von Hand ist nicht geschätzt.
       geschaetzt: s.quelle === "angenommen" || s.quelle === "ortsintern" || s.quelle === "keine",
       feld,
     });
-  zeile("anfahrt", "anfahrt", null, "Station", "Beladen", f.anfahrt, beladenGenau, "fahrt.anfahrt_min");
+  zeile("anfahrt", "anfahrt", null, "Station", "Beladen", f.anfahrt, beladenOrt, "fahrt.anfahrt_min");
   const touren = Math.max(1, f.fahrten);
   // Review M14: ohne Ziel (Strecke „keine“) keine Tourzeilen.
   if (f.wege > 0 && f.strecke.quelle !== "keine") {
     for (let t = 1; t <= touren; t++) {
-      zeile(`tour.${t}`, "tour", t, "Beladen", "Entladen", f.strecke, beladenGenau && entladenGenau, "fahrt.strecke_min");
-      if (t < touren) zeile(`rueckweg.${t}`, "rueckweg", t, "Entladen", "Beladen", f.strecke, beladenGenau && entladenGenau, "fahrt.strecke_min");
+      zeile(`tour.${t}`, "tour", t, "Beladen", "Entladen", f.strecke, beladenOrt || entladenOrt, "fahrt.strecke_min");
+      if (t < touren) zeile(`rueckweg.${t}`, "rueckweg", t, "Entladen", "Beladen", f.strecke, beladenOrt || entladenOrt, "fahrt.strecke_min");
     }
   }
   const mitTour = f.wege > 0 && f.strecke.quelle !== "keine";
-  zeile("rueckfahrt", "rueckfahrt", null, mitTour ? ziel : "Beladen", "Station", f.rueckfahrt, entladenGenau, "fahrt.rueckfahrt_min");
+  zeile("rueckfahrt", "rueckfahrt", null, mitTour ? ziel : "Beladen", "Station", f.rueckfahrt, entladenOrt, "fahrt.rueckfahrt_min");
 
   const summe = f.anfahrt.min + (mitTour ? f.wege * f.strecke.min : 0) + f.rueckfahrt.min;
   const team = e.team?.groesse ?? null;
@@ -230,6 +233,41 @@ export function teamGrund(e: RechnerErgebnis | null): string | null {
     default:
       return null;
   }
+}
+
+const TEAM_QUELLE_LABEL: Record<string, string> = {
+  arbeitstag: "Arbeitstag",
+  staffel: "Volumen",
+  traeger: "Träger",
+  fahrer: "Fahrer",
+  vorgabe: "Vorgabe",
+};
+
+/**
+ * Interner Hinweis, wenn die Team-Vorgabe und die gerechnete Größe auseinanderliegen.
+ * Kein Kundentext: der KV nennt nur die Größe, mit der gerechnet wurde.
+ */
+export function teamAbweichungText(vorgabe: number | null, gerechnet: number | null, quelle: string | undefined): string | null {
+  if (vorgabe === null || gerechnet === null || !Number.isFinite(vorgabe) || !Number.isFinite(gerechnet) || vorgabe === gerechnet) {
+    return null;
+  }
+  const label = (quelle && TEAM_QUELLE_LABEL[quelle]) || "Rechner";
+  return `Vorgabe ${vorgabe}, Rechner rechnet ${gerechnet} (${label})`;
+}
+
+/**
+ * Hinweis beim Sperren einer Schätzung. Jeder Teil nur, wenn er zutrifft.
+ * Die Spanne selbst bleibt in der Preiszeile stehen.
+ */
+export function schaetzungWarnung(e: RechnerErgebnis | null): string | null {
+  if (!e?.schaetzung) return null;
+  const teile = ["Obergrenze einer Schätzung"];
+  const moebel = (e.positionen ?? []).some((p) => p.ungeprueft) || e.zeiten?.methode === "volumen";
+  if (moebel) teile.push("Möbel geschätzt");
+  const f = e.fahrtAufschluesselung;
+  if (f && f.strecke.km === 0) teile.push("Strecke 0 km");
+  if (f && [f.anfahrt, f.strecke, f.rueckfahrt].some((s) => s.quelle === "angenommen")) teile.push("Fahrten angenommen");
+  return teile.join(", ");
 }
 
 // ─── Positionen ohne Katalogtreffer (Bauteil 3) ──────────────────────────────
@@ -352,7 +390,7 @@ export function annahmenKasten(k: KastenEingabe): AnnahmenKasten | null {
     const info = k.adressen[s];
     if (info.quelle === "lead" && info.text && !info.genau) {
       add("adressen", {
-        text: `${s === "beladen" ? "Beladeadresse" : "Entladeadresse"} ohne Straße: Fahrzeiten ungefähr, von Ortsmitte zu Ortsmitte`,
+        text: `${s === "beladen" ? "Beladeadresse" : "Entladeadresse"}: ${ORT_OHNE_STRASSE}`,
         ziel: s,
       });
     }

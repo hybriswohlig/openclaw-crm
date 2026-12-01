@@ -87,7 +87,7 @@ export function KundeFelder({
                 </label>
               ) : null}
               <label className="akte-dialog-feld kunde-strasse" htmlFor={`${id}-${f}-s`}>
-                {f === "einzug" ? "Straße und Hausnummer (wenn bekannt)" : "Straße und Hausnummer"}
+                Straße und Hausnummer (wenn bekannt)
                 <input
                   id={`${id}-${f}-s`}
                   className="lg-input"

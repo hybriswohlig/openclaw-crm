@@ -9,9 +9,9 @@ import { margeAusPreis, preisGrenzen } from "./preis-eingabe-logik";
 const PROZENT = new Intl.NumberFormat("de-DE", { maximumFractionDigits: 2 });
 
 /**
- * Kundenpreis direkt eingeben (Wunsch Inhaber 15.11.): die Marge ergibt sich
- * daraus und wird wie beim Regler als Marge gespeichert. Während des Tippens
- * steht darunter, welche Marge und welcher Gewinn herauskommen.
+ * Kundenpreis direkt eingeben: gespeichert wird der Euro-Betrag als Festpreis.
+ * Die Marge ergibt sich daraus und steht nur zur Anzeige. Der Preis bleibt,
+ * wenn Team oder Kosten sich ändern.
  */
 export function PreisEingabe({
   marge,
@@ -22,7 +22,7 @@ export function PreisEingabe({
   marge: MargeAnsicht;
   aktuellCent: number | null;
   gesperrt: boolean;
-  onUebernehmen: (prozent: number, preisCent: number) => Promise<boolean>;
+  onUebernehmen: (prozent: number, preisCent: number, opts?: { unterSelbstkosten?: boolean }) => Promise<boolean>;
 }) {
   const id = useId();
   const [text, setText] = useState("");
@@ -34,7 +34,7 @@ export function PreisEingabe({
   async function absenden() {
     if (!ergebnis?.ok || gleich || gesperrt || laeuft) return;
     setLaeuft(true);
-    const ok = await onUebernehmen(ergebnis.prozent, ergebnis.preisCent);
+    const ok = await onUebernehmen(ergebnis.prozent, ergebnis.preisCent, { unterSelbstkosten: ergebnis.unterSelbstkosten });
     setLaeuft(false);
     if (ok) setText("");
   }
@@ -64,16 +64,16 @@ export function PreisEingabe({
           aria-describedby={`${id}-info`}
         />
         <GlassButton type="submit" size="sm" disabled={gesperrt || laeuft || !ergebnis?.ok || gleich}>
-          {laeuft ? "Speichert …" : ergebnis?.ok && ergebnis.warnung ? "Trotzdem übernehmen" : "Übernehmen"}
+          {laeuft ? "Speichert …" : ergebnis?.ok && ergebnis.unterSelbstkosten ? "Unter Selbstkosten, eigenes Risiko" : ergebnis?.ok && ergebnis.warnung ? "Trotzdem übernehmen" : "Übernehmen"}
         </GlassButton>
       </div>
       <p id={`${id}-info`} className="kalk-preis-eingabe-info" data-fehler={ergebnis && !ergebnis.ok ? "" : undefined} aria-live="polite">
         {ergebnis === null
           ? grenzen
-            ? `Üblich von ${euro(grenzen.minCent)} (30 %) bis ${euro(grenzen.maxCent)} (60 %), mit Warnung ab ${euro(grenzen.hartMinCent)} (Selbstkosten).`
+            ? `Üblich von ${euro(grenzen.minCent)} (30 %) bis ${euro(grenzen.maxCent)} (60 %). Unter den Selbstkosten (${euro(Math.round(marge.selbstkostenEur * 100))}) mit einem Klick, auf eigenes Risiko. Der Festpreis bleibt, auch wenn Team oder Kosten sich ändern.`
             : "Erst rechnen lassen, dann geht der Preis."
           : ergebnis.ok
-            ? `${gleich ? "Das ist schon der Preis. " : ""}${ergebnis.abweichend ? `Genau so geht es nicht, nächster Preis ${euro(ergebnis.preisCent)}. ` : ergebnis.aufgerundet ? `Aufgerundet auf ${euro(ergebnis.preisCent)}. ` : ""}Ergibt ${PROZENT.format(ergebnis.prozent)} % Marge, Gewinn ${euro(ergebnis.gewinnCent)}.`
+            ? `${gleich ? "Das ist schon der Preis. " : ""}Festpreis ${euro(ergebnis.preisCent)}, Marge ${PROZENT.format(ergebnis.prozent)} %, Gewinn ${euro(ergebnis.gewinnCent)}. Der Preis bleibt, auch wenn Team oder Kosten sich ändern.`
             : ergebnis.meldung}
       </p>
       {ergebnis?.ok && ergebnis.warnung ? (
