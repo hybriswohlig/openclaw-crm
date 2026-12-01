@@ -117,6 +117,36 @@ export function filenameOf(
   return `${kind}.${ext}`;
 }
 
+/**
+ * Size WhatsApp already declared, so a history download can skip a file
+ * before allocating the buffer. `fileLength` arrives as a number or a Long.
+ */
+export function declaredMediaBytes(m: proto.IMessage): number | null {
+  const inner = unwrap(m);
+  const kind = mediaKindOf(inner);
+  if (!kind) return null;
+  const env = (inner as Record<string, unknown>)[`${kind}Message`] as
+    | { fileLength?: unknown }
+    | undefined;
+  return asByteLength(env?.fileLength);
+}
+
+function asByteLength(value: unknown): number | null {
+  if (typeof value === "number" && Number.isFinite(value) && value >= 0) return value;
+  if (typeof value === "bigint" && value >= 0n && value <= BigInt(Number.MAX_SAFE_INTEGER)) {
+    return Number(value);
+  }
+  if (typeof value === "string" && /^\d+$/.test(value)) {
+    const n = Number(value);
+    return Number.isSafeInteger(n) ? n : null;
+  }
+  if (value && typeof value === "object" && "toNumber" in value) {
+    const n = (value as { toNumber: () => number }).toNumber();
+    if (typeof n === "number" && Number.isFinite(n) && n >= 0) return n;
+  }
+  return null;
+}
+
 export function previewLabelFor(kind: MediaKind | null): string | null {
   switch (kind) {
     case "image":

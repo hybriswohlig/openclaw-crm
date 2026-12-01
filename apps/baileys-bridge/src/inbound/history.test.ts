@@ -4,8 +4,12 @@ import {
   HISTORY_FALLBACK_MS,
   HISTORY_OVERLAP_MS,
   allowHistorySyncType,
+  classifyHistoryDelivery,
+  decideFullHistoryRequest,
+  historyCatchupComplete,
   historyCatchupConfig,
   historyCutoffMs,
+  historyResyncOutcome,
   isWithinHistoryWindow,
   shouldKeepHistoryMessage,
 } from "./history.js";
@@ -83,6 +87,92 @@ test("an opt-in cursor posts and uses the stored watermark", () => {
   assert.ok(history);
   assert.equal(history.postToCrm, true);
   assert.equal(history.cutoffMs, Date.parse(since) - HISTORY_OVERLAP_MS);
+});
+
+test("full history follows the catch-up flag, not the absence of me.id", () => {
+  // Post-scan reconnect: the phone already wrote me.id, catch-up is still pending.
+  assert.deepEqual(
+    decideFullHistoryRequest({ catchupPending: true, hasIdentity: true }),
+    { requestFullHistory: true },
+  );
+  // Ordinary restart of an account that already finished (or never had) catch-up.
+  assert.deepEqual(
+    decideFullHistoryRequest({ catchupPending: false, hasIdentity: true }),
+    { requestFullHistory: false },
+  );
+  // Blob from before the flag. An identity means do not start a full sync.
+  assert.deepEqual(
+    decideFullHistoryRequest({ catchupPending: null, hasIdentity: true }),
+    { requestFullHistory: false },
+  );
+  // Start of pairing: no identity, no flag yet.
+  assert.deepEqual(
+    decideFullHistoryRequest({ catchupPending: null, hasIdentity: false }),
+    { requestFullHistory: true },
+  );
+});
+
+test("catch-up completes at progress 100 and an on-demand pull does not clear it", () => {
+  assert.equal(historyCatchupComplete({ progress: 100, onDemand: false }), true);
+  assert.equal(historyCatchupComplete({ progress: 99, onDemand: false }), false);
+  assert.equal(historyCatchupComplete({ progress: null, onDemand: false }), false);
+  assert.equal(historyCatchupComplete({ progress: 100, onDemand: true }), false);
+});
+
+test("a resync dedupes ids already posted in this process and ids the CRM already stored", () => {
+  const seen = new Set<string>();
+  assert.equal(classifyHistoryDelivery(seen, "OLD", null), "accept");
+  assert.equal(
+    classifyHistoryDelivery(seen, "OLD", { ok: true, duplicate: false, skipped: false }),
+    "posted",
+  );
+  assert.equal(classifyHistoryDelivery(seen, "OLD", null), "in_process_duplicate");
+
+  const stored = new Set<string>();
+  assert.equal(
+    classifyHistoryDelivery(stored, "OLD", { ok: true, duplicate: true, skipped: false }),
+    "crm_duplicate",
+  );
+  assert.equal(classifyHistoryDelivery(stored, "OLD", null), "in_process_duplicate");
+  assert.equal(
+    classifyHistoryDelivery(new Set(), "OLD", { ok: false, duplicate: false, skipped: false }),
+    "failed",
+  );
+});
+
+test("an empty WhatsApp history reply is reported instead of treated as success-with-rows", () => {
+  const nothing = historyResyncOutcome({
+    timedOut: true,
+    received: 0,
+    inWindow: 0,
+    posted: 0,
+    duplicates: 0,
+    mediaDownloaded: 0,
+  });
+  assert.equal(nothing.empty, true);
+  assert.equal(nothing.reason, "whatsapp_returned_nothing");
+
+  const outside = historyResyncOutcome({
+    timedOut: false,
+    received: 40,
+    inWindow: 0,
+    posted: 0,
+    duplicates: 0,
+    mediaDownloaded: 0,
+  });
+  assert.equal(outside.empty, true);
+  assert.equal(outside.reason, "outside_window");
+
+  const dupes = historyResyncOutcome({
+    timedOut: false,
+    received: 3,
+    inWindow: 3,
+    posted: 0,
+    duplicates: 3,
+    mediaDownloaded: 0,
+  });
+  assert.equal(dupes.empty, false);
+  assert.equal(dupes.duplicates, 3);
 });
 
 test("a fresh pair accepts FULL history chunks and a restored session does not", () => {

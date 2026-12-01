@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { afterEach, describe, it, mock } from "node:test";
-import type { WASocket } from "baileys";
+import { proto, type WASocket } from "baileys";
 import { PERSIST_DEBOUNCE_MS } from "../auth-state/crm-auth-state.js";
 import type { CrmClient, PairingPayload } from "../lib/crm-client.js";
 import { createLogger } from "../lib/logger.js";
@@ -321,5 +321,195 @@ describe("SocketManager connection failure", () => {
     // Initial socket, the first failure, the timeout, then nine more failures.
     assert.equal(socks.length, 1 + 1 + 1 + (BAILEYS_CONNECTION_FAILURE_LIMIT - 1));
     assert.equal(pairings.some((row) => row.status === "error"), false);
+  });
+});
+
+describe("history catch-up and on-demand resync", () => {
+  function harness(opts: {
+    blob: unknown;
+    cursorSupported?: boolean;
+  }) {
+    const posts: Array<{ id: string; duplicate: boolean }> = [];
+    const puts: unknown[] = [];
+    const opened: Array<{
+      syncFullHistory: boolean | undefined;
+      shouldSyncHistoryMessage: (notification: { syncType?: number }) => boolean;
+      sock: ReturnType<typeof fakeSocket> & {
+        sendMessage: (...args: unknown[]) => Promise<unknown>;
+        fetchMessageHistory: (
+          count: number,
+          key: { id?: string; fromMe?: boolean },
+          timestamp: number,
+        ) => Promise<void>;
+      };
+    }> = [];
+    const crm = {
+      async getAuthState() {
+        return opts.blob;
+      },
+      async putAuthState(_id: string, state: unknown) {
+        puts.push(state);
+      },
+      async getHistoryCursor() {
+        return { supported: opts.cursorSupported === true, historySince: null };
+      },
+      async postPairing() {},
+      async postInbound(body: { externalMessageId?: string }) {
+        const id = body.externalMessageId ?? "";
+        const duplicate = posts.some((row) => row.id === id);
+        posts.push({ id, duplicate });
+        return { ok: true, duplicate, skipped: false };
+      },
+      async postOutboundResult(body: { externalMessageId?: string }) {
+        const id = body.externalMessageId ?? "";
+        const duplicate = posts.some((row) => row.id === id);
+        posts.push({ id, duplicate });
+        return { ok: true, duplicate, skipped: false };
+      },
+    } as unknown as CrmClient;
+    const manager = new SocketManager({
+      crm,
+      log: createLogger("silent"),
+      openSocket(config) {
+        const base = fakeSocket();
+        const sock = Object.assign(base, {
+          user: { id: "4917000000000:1@s.whatsapp.net" },
+          async sendMessage(...args: unknown[]) {
+            throw new Error(`history resync must not send (${args.length})`);
+          },
+          async fetchMessageHistory() {},
+        });
+        opened.push({
+          syncFullHistory: config.syncFullHistory,
+          shouldSyncHistoryMessage: config.shouldSyncHistoryMessage as (notification: {
+            syncType?: number;
+          }) => boolean,
+          sock,
+        });
+        return sock as unknown as WASocket;
+      },
+    });
+    return { manager, opened, posts, puts };
+  }
+
+  it("requests FULL history when the catch-up flag is set even though me.id is already stored", async () => {
+    const pending = harness({
+      blob: {
+        creds: { me: { id: "491511112233:1@s.whatsapp.net" } },
+        keys: {},
+        historyCatchupPending: true,
+      },
+    });
+    await pending.manager.start(A);
+    const first = pending.opened[0]!;
+    assert.equal(first.syncFullHistory, true);
+    assert.equal(
+      first.shouldSyncHistoryMessage({ syncType: proto.HistorySync.HistorySyncType.FULL }),
+      true,
+    );
+
+    const restored = harness({
+      blob: { creds: { me: { id: "491511112233:1@s.whatsapp.net" } }, keys: {} },
+    });
+    await restored.manager.start(A);
+    assert.equal(restored.opened[0]!.syncFullHistory, false);
+    assert.equal(
+      restored.opened[0]!.shouldSyncHistoryMessage({
+        syncType: proto.HistorySync.HistorySyncType.FULL,
+      }),
+      false,
+    );
+    // Loading a restored session must not write the auth blob.
+    assert.deepEqual(restored.puts, []);
+  });
+
+  it("ingests an on-demand pull once and reports nothing when WhatsApp stays silent", async () => {
+    const { manager, opened, posts } = harness({
+      blob: { creds: { me: { id: "491511112233:1@s.whatsapp.net" } }, keys: {} },
+      cursorSupported: true,
+    });
+    await manager.start(A);
+    const sock = opened[0]!.sock;
+    await sock.emit("connection.update", { connection: "open" });
+
+    const sent: unknown[] = [];
+    sock.sendMessage = async (...args: unknown[]) => {
+      sent.push(args);
+      throw new Error("history resync must not send");
+    };
+    sock.fetchMessageHistory = async (count, key, timestamp) => {
+      assert.equal(count, 50);
+      assert.equal(key.id, "OLD1");
+      assert.equal(key.fromMe, false);
+      assert.equal(timestamp, 1_700_000_000_000);
+      await sock.emit("messaging-history.set", {
+        syncType: proto.HistorySync.HistorySyncType.ON_DEMAND,
+        chats: [],
+        contacts: [],
+        messages: [
+          {
+            key: { remoteJid: "491511112233@s.whatsapp.net", id: "OLDER", fromMe: false },
+            message: { conversation: "früher" },
+            messageTimestamp: Math.floor(Date.now() / 1000) - 60,
+          },
+          {
+            key: { remoteJid: "491511112233@s.whatsapp.net", id: "OLDER", fromMe: false },
+            message: { conversation: "früher" },
+            messageTimestamp: Math.floor(Date.now() / 1000) - 60,
+          },
+        ],
+        progress: 100,
+      });
+    };
+
+    const anchor = {
+      remoteJid: "491511112233@s.whatsapp.net",
+      id: "OLD1",
+      fromMe: false,
+      timestampMs: 1_700_000_000_000,
+    };
+    const first = await manager.syncChatHistory(A, {
+      peerJid: "491511112233@s.whatsapp.net",
+      anchor,
+    });
+    assert.equal(first.ok, true);
+    if (first.ok) {
+      assert.equal(first.posted, 1);
+      assert.equal(first.duplicates, 1);
+      assert.equal(first.empty, false);
+    }
+    assert.equal(posts.filter((row) => row.id === "OLDER").length, 1);
+    assert.deepEqual(sent, []);
+
+    const again = await manager.syncChatHistory(A, {
+      peerJid: "491511112233@s.whatsapp.net",
+      anchor,
+    });
+    assert.equal(again.ok, true);
+    if (again.ok) {
+      assert.equal(again.posted, 0);
+      assert.equal(again.duplicates, 2);
+    }
+    assert.equal(posts.filter((row) => row.id === "OLDER").length, 1);
+    assert.deepEqual(sent, []);
+
+    const group = await manager.syncChatHistory(A, {
+      peerJid: "120363000000000000@g.us",
+      anchor: { ...anchor, remoteJid: "120363000000000000@g.us" },
+    });
+    assert.equal(group.ok, false);
+    if (!group.ok) assert.equal(group.error, "not_a_chat");
+
+    sock.fetchMessageHistory = async () => {};
+    const silent = await manager.syncChatHistory(A, {
+      peerJid: "491511112233@s.whatsapp.net",
+      anchor,
+      timeoutMs: 40,
+    });
+    assert.equal(silent.ok, true);
+    if (silent.ok) {
+      assert.equal(silent.empty, true);
+      assert.equal(silent.reason, "whatsapp_returned_nothing");
+    }
   });
 });

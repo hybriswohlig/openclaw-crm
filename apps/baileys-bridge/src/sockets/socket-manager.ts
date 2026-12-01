@@ -18,7 +18,18 @@ import {
   type CrmAuthStateHandle,
 } from "../auth-state/crm-auth-state.js";
 import { attachInboundHandler } from "../inbound/handler.js";
-import { allowHistorySyncType, historyCatchupConfig } from "../inbound/history.js";
+import {
+  allowHistorySyncType,
+  decideFullHistoryRequest,
+  HISTORY_RESYNC_TIMEOUT_MS,
+  historyCatchupComplete,
+  historyCatchupConfig,
+  historyCutoffMs,
+  historyResyncOutcome,
+  ON_DEMAND_HISTORY_COUNT,
+  type HistoryChunkStats,
+  type HistoryResyncOutcome,
+} from "../inbound/history.js";
 import { attachStatusHandler } from "../inbound/status-handler.js";
 import {
   peerJidFor,
@@ -89,6 +100,8 @@ export class SocketManager {
   private cachedWaVersion: ResolvedWaVersion | null = null;
   /** WhatsApp ids this process just sent. History catch-up must not re-ingest them. */
   private readonly bridgeSendIds = new Set<string>();
+  /** On-demand history pulls waiting for one `messaging-history.set` chunk. */
+  private readonly historyWaiters = new Map<string, Array<(stats: HistoryChunkStats) => void>>();
 
   constructor(opts: SocketManagerOptions) {
     this.crm = opts.crm;
@@ -249,6 +262,111 @@ export class SocketManager {
     }
     this.rememberBridgeSend(result.key.id);
     return { keyId: result.key.id };
+  }
+
+  /**
+   * Ask the linked phone for older messages in one chat.
+   *
+   * Uses Baileys `fetchMessageHistory`, a peer-data request to our own
+   * phone. It does not call `sendMessage` and does not send a read receipt.
+   * The result is ingested on `messaging-history.set` (same dedupe, LID
+   * mapping, and history-media path as the pairing sync). WhatsApp often
+   * returns nothing; that is `empty`, not an exception.
+   */
+  async syncChatHistory(
+    accountId: string,
+    args: {
+      peerJid: string;
+      anchor: { remoteJid: string; id: string; fromMe: boolean; timestampMs: number };
+      count?: number;
+      timeoutMs?: number;
+    },
+  ): Promise<
+    | HistoryResyncOutcome
+    | { ok: false; error: "not_connected" | "not_a_chat" | "unavailable"; message: string }
+  > {
+    if (/@(?:g\.us|newsletter|broadcast)$/.test(args.peerJid) || args.peerJid === "status@broadcast") {
+      return {
+        ok: false,
+        error: "not_a_chat",
+        message: "Verlauf kann nur für einen Einzelchat nachgeladen werden.",
+      };
+    }
+    const entry = this.entries.get(accountId);
+    if (!entry?.sock || entry.status !== "connected") {
+      return {
+        ok: false,
+        error: "not_connected",
+        message: "Dieses WhatsApp-Konto ist gerade nicht verbunden.",
+      };
+    }
+    if (typeof entry.sock.fetchMessageHistory !== "function") {
+      return {
+        ok: false,
+        error: "unavailable",
+        message: "Diese Bridge-Version kann keinen Verlauf nachladen.",
+      };
+    }
+    const count = Math.min(
+      ON_DEMAND_HISTORY_COUNT,
+      Math.max(1, args.count ?? ON_DEMAND_HISTORY_COUNT),
+    );
+    const timeoutMs = args.timeoutMs ?? HISTORY_RESYNC_TIMEOUT_MS;
+    let rejected = false;
+    const chunk = await new Promise<HistoryChunkStats | null>((resolve) => {
+      let settled = false;
+      const finish = (stats: HistoryChunkStats | null) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        const list = this.historyWaiters.get(accountId) ?? [];
+        this.historyWaiters.set(
+          accountId,
+          list.filter((waiter) => waiter !== onChunk),
+        );
+        resolve(stats);
+      };
+      const onChunk = (stats: HistoryChunkStats) => finish(stats);
+      const timer = setTimeout(() => finish(null), timeoutMs);
+      const list = this.historyWaiters.get(accountId) ?? [];
+      list.push(onChunk);
+      this.historyWaiters.set(accountId, list);
+      void entry.sock!.fetchMessageHistory(
+        count,
+        {
+          remoteJid: args.anchor.remoteJid,
+          id: args.anchor.id,
+          fromMe: args.anchor.fromMe,
+        },
+        args.anchor.timestampMs,
+      ).then(
+        () => undefined,
+        (err: unknown) => {
+          this.log.warn({ err, accountId }, "[history] on-demand request failed");
+          rejected = true;
+          finish(null);
+        },
+      );
+    });
+    if (rejected) {
+      return {
+        ok: false,
+        error: "unavailable",
+        message: "WhatsApp hat die Verlaufsanfrage abgelehnt.",
+      };
+    }
+    if (!chunk) {
+      return historyResyncOutcome({
+        timedOut: true,
+        received: 0,
+        inWindow: 0,
+        posted: 0,
+        duplicates: 0,
+        failed: 0,
+        mediaDownloaded: 0,
+      });
+    }
+    return historyResyncOutcome({ timedOut: false, ...chunk });
   }
 
   /**
@@ -424,16 +542,28 @@ export class SocketManager {
       if (stale()) return;
       // `registered` stays false on restored sessions in this deployment.
       // A missing `me` id is the fresh-pair case that still needs a QR.
+      // Full history does NOT use that: after the scan WhatsApp reconnects
+      // with `me.id` already stored, and that is the socket that receives
+      // the chunks. The catch-up flag is set when creds are first created
+      // and cleared when progress reaches 100.
       const freshPair = !authState.state.creds.me?.id;
+      const requestFullHistory = decideFullHistoryRequest({
+        catchupPending: authState.isHistoryCatchupPending(),
+        hasIdentity: !freshPair,
+      }).requestFullHistory;
       // postToCrm stays false unless the CRM opted in. A missing cursor
       // spools a fresh pair and leaves a restored session with no catch-up,
-      // so a restart cannot replay history through live ingest.
-      const history = historyCatchupConfig({
-        freshPair,
-        cursorSupported: cursor.supported,
-        historySince: cursor.historySince,
-      });
-      const requestFullHistory = freshPair;
+      // so a restart cannot replay history through live ingest. A pending
+      // catch-up still accepts FULL and spools when the cursor is absent.
+      const history =
+        historyCatchupConfig({
+          freshPair,
+          cursorSupported: cursor.supported,
+          historySince: cursor.historySince,
+        }) ??
+        (requestFullHistory
+          ? { cutoffMs: historyCutoffMs(null), postToCrm: false }
+          : null);
       if (history) {
         accountLog.info(
           {
@@ -455,8 +585,8 @@ export class SocketManager {
         markOnlineOnConnect: false,
         syncFullHistory: requestFullHistory,
         // Library default drops HistorySyncType.FULL, which is the chunk
-        // syncFullHistory asks the phone to send. Accept it only on a fresh
-        // pair; the handler then applies the CRM window.
+        // syncFullHistory asks the phone to send. Accept it only while the
+        // pairing catch-up is still pending. The handler applies the window.
         shouldSyncHistoryMessage: (notification) =>
           allowHistorySyncType({
             isFull: notification.syncType === proto.HistorySync.HistorySyncType.FULL,
@@ -475,7 +605,18 @@ export class SocketManager {
       entry.status = "starting";
       this.armResumeWatch(entry, !freshPair);
 
-      sock.ev.on("creds.update", () => authState.markDirty());
+      sock.ev.on("creds.update", () => {
+        // While catch-up is pending, write through immediately. The debounce
+        // otherwise loses the race with the post-scan reconnect, and the
+        // socket that receives history would load `me.id` without the flag.
+        if (authState.isHistoryCatchupPending()) {
+          void authState.flush().catch((err) => {
+            accountLog.warn({ err }, "[manager] catch-up flag flush failed");
+          });
+          return;
+        }
+        authState.markDirty();
+      });
 
       attachInboundHandler({
         accountId,
@@ -484,6 +625,17 @@ export class SocketManager {
         log: accountLog,
         history,
         isBridgeSend: (id) => this.bridgeSendIds.has(id),
+        onHistoryChunk: (stats) => {
+          if (historyCatchupComplete(stats) && authState.isHistoryCatchupPending()) {
+            void authState.setHistoryCatchupPending(false).catch((err) => {
+              accountLog.warn({ err }, "[manager] clearing history catch-up flag failed");
+            });
+          }
+          if (!stats.onDemand) return;
+          const waiters = this.historyWaiters.get(accountId) ?? [];
+          this.historyWaiters.delete(accountId);
+          for (const waiter of waiters) waiter(stats);
+        },
       });
       attachStatusHandler({ accountId, sock, crm: this.crm, log: accountLog });
 

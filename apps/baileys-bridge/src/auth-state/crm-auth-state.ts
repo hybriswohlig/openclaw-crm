@@ -28,6 +28,7 @@ import {
 } from "baileys";
 import type { Logger } from "../lib/logger.js";
 import type { CrmClient } from "../lib/crm-client.js";
+import { decideFullHistoryRequest } from "../inbound/history.js";
 
 interface KeyMap {
   [type: string]: { [id: string]: unknown };
@@ -36,6 +37,12 @@ interface KeyMap {
 interface FullState {
   creds: AuthenticationCreds;
   keys: KeyMap;
+  /**
+   * True from the start of a pair or reset until the phone reports history
+   * progress 100. Survives the post-scan reconnect, which already has
+   * `creds.me.id`. Absent on blobs written before this flag existed.
+   */
+  historyCatchupPending?: boolean;
 }
 
 export const PERSIST_DEBOUNCE_MS = 500;
@@ -54,6 +61,13 @@ export interface CrmAuthStateHandle {
    * written before this resolves.
    */
   flush: () => Promise<void>;
+  /** True while this account still needs the post-pair full history sync. */
+  isHistoryCatchupPending: () => boolean;
+  /**
+   * Persist the catch-up flag immediately. Clearing it after progress 100
+   * must not wait on the debounce, or the next reconnect would ask again.
+   */
+  setHistoryCatchupPending: (pending: boolean) => Promise<void>;
   /**
    * Drop in-memory creds and delete the CRM blob. Cancels a scheduled
    * persist, waits out one that has already started, then writes null so
@@ -72,12 +86,29 @@ export async function makeCrmAuthState(params: {
 
   // Cold-start: pull the existing blob (or null = first-pair).
   const remote = await crm.getAuthState(accountId);
-  const initial: FullState = remote
+  const parsed: FullState | null = remote
     ? (JSON.parse(JSON.stringify(remote), BufferJSON.reviver) as FullState)
-    : { creds: initAuthCreds(), keys: {} };
+    : null;
+  const creds = parsed?.creds ?? initAuthCreds();
+  const storedFlag =
+    parsed && typeof parsed.historyCatchupPending === "boolean"
+      ? parsed.historyCatchupPending
+      : null;
+  // A missing identity is the start of pairing. Remember that in memory so
+  // the creds persist that follows the QR scan still carries the flag.
+  // Do not write here: reset's delete must stay the last PUT until creds
+  // actually change.
+  const requestFullHistory = decideFullHistoryRequest({
+    catchupPending: storedFlag,
+    hasIdentity: Boolean(creds.me?.id),
+  }).requestFullHistory;
 
   // Mutable local copy. Baileys reads/writes creds in place.
-  let cached: FullState = initial;
+  let cached: FullState = {
+    creds,
+    keys: parsed?.keys ?? {},
+    historyCatchupPending: requestFullHistory,
+  };
 
   // Single-flight debounced persistence.
   // `closed` is set by clear(). A scheduled or later persist must not put
@@ -181,6 +212,16 @@ export async function makeCrmAuthState(params: {
   return {
     state,
     markDirty: () => schedulePersist(),
+    isHistoryCatchupPending: () => cached.historyCatchupPending === true,
+    setHistoryCatchupPending: async (pending: boolean) => {
+      if (closed) return;
+      cached.historyCatchupPending = pending;
+      if (persistTimer) {
+        clearTimeout(persistTimer);
+        persistTimer = null;
+      }
+      await persistNow();
+    },
     flush: async () => {
       if (closed) return;
       // persistNow waits for an in-flight PUT and then writes the latest
@@ -206,7 +247,11 @@ export async function makeCrmAuthState(params: {
       // A PUT that already passed the `closed` check still carries the old
       // snapshot. Wait for it, then delete, so null is the last write.
       if (inflight) await inflight;
-      const fresh: FullState = { creds: initAuthCreds(), keys: {} };
+      const fresh: FullState = {
+        creds: initAuthCreds(),
+        keys: {},
+        historyCatchupPending: false,
+      };
       cached = fresh;
       // Replace the live references the socket holds, so any in-flight
       // operations see the wiped state too.

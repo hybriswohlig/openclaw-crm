@@ -231,3 +231,47 @@ will tell you clearly if you forgot one.
   `WhatsAppSessionExpiredError` only triggers on WABA conversations.
 - **Multi-account:** every `baileys_bridge_provider='inhouse'` row gets one
   Baileys socket. They share the bridge process but run independent sessions.
+
+## 11. History catch-up and on-demand reload
+
+A fresh pair or a reset sets `historyCatchupPending` on the auth blob (the
+same JSON the CRM already stores; no migration). The socket that receives
+history after the QR scan already has `me.id`. Full history is requested
+while the flag is set, and the flag is cleared when WhatsApp reports
+progress 100. A restored session without the flag does not request
+`HistorySyncType.FULL`.
+
+Only messages inside the window (`HISTORY_SYNC_WINDOW_DAYS`, default 7,
+aligned with the CRM cursor) are posted. History media is downloaded with
+a process-wide concurrency of 2 and an 8 MB cap
+(`BAILEYS_HISTORY_MEDIA_MAX_BYTES`, clamped to 1..25 MB). Files over the
+cap stay as preview text.
+
+`POST /accounts/:id/history-sync` (header `X-Bridge-Secret`, same as the
+other `/accounts/*` routes) asks the linked phone for older messages in one
+chat via Baileys `fetchMessageHistory`. It does not send a WhatsApp message
+and does not send a read receipt. Body:
+
+```json
+{
+  "peerJid": "491511112233@s.whatsapp.net",
+  "anchor": {
+    "remoteJid": "491511112233@s.whatsapp.net",
+    "id": "OLDEST_STORED_MESSAGE_ID",
+    "fromMe": false,
+    "timestampMs": 1700000000000
+  }
+}
+```
+
+`count` is optional (1..50, default 50). An empty reply from WhatsApp is
+HTTP 200 `{ "ok": true, "empty": true, "reason": "whatsapp_returned_nothing" }`.
+The CRM button **Verlauf nachladen** calls
+`POST /api/v1/inbox/conversations/:id/history-resync`, which builds the
+anchor from the oldest stored row and calls this endpoint.
+
+Baileys still inflates each history blob before the bridge sees it. The
+bridge then posts one message at a time and drops the proto body. A long
+reload can hold the HTTP call until those downloads finish (the CRM route
+allows 60s). Ingest continues if the proxy times out; a second click dedupes
+on `(conversation, externalMessageId)`.
