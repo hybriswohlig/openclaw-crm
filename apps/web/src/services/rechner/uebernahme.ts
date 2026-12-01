@@ -10,7 +10,7 @@
 import type { CalculationAssumptions, QuotationDocumentDetails } from "@/db/schema/quotations";
 import type { RechnerErgebnis } from "./client";
 import type { RechnerAnfrage } from "./eingabe";
-import { kvBausteine, kvGueltigBis, type KvOptionen } from "./kv-posten";
+import { kvBausteine, kvGueltigBis, type HebelArt, type KvOptionen } from "./kv-posten";
 import { MARGE_HART_MIN_PROZENT, MARGE_HART_TEXT, margeErlaubt, preisBeiMarge } from "./marge";
 import { heuteBerlin } from "./quelle";
 import { kundenAnfahrt, type KundenAnfahrt } from "@/lib/kunden-anfahrt";
@@ -110,10 +110,14 @@ export function angebotsUebernahme(
     margeProzent?: number | null;
     uebernommenVon?: "mensch" | "agent";
     jetzt?: Date;
-    /** Vom Inhaber vorgegebener Endpreis (KV-Freigabe per WhatsApp), ersetzt Rechner- und Margenpreis */
+    /** Vom Inhaber vorgegebener Endpreis (KV-Freigabe per WhatsApp oder Festpreis), ersetzt Rechner- und Margenpreis */
     endpreis?: number | null;
     /** Hebel weglassen (KV-Freigabe "ohne montage" / "ohne halteverbot") */
     optionen?: KvOptionen;
+    /** Ausdrücklich ein Posten. Sonst bleiben die Zeilen einzeln, auch bei kleinem Kern. */
+    einPosten?: boolean;
+    /** Hebel, deren Betrag im Hauptposten steckt. Die Leistung bleibt bei der Firma. */
+    einrechnen?: readonly HebelArt[];
     /**
      * Strecke Firmensitz → Einsatzort. Fehlt sie, bleibt die Kunden-Anfahrt leer.
      * `zeiten.fahrtMin` und die Mietstation sind intern und werden nicht übernommen.
@@ -162,6 +166,9 @@ export function angebotsUebernahme(
     anfrage: kalkulation.request,
     optionen: opts.optionen,
     festpreisIstEndpreis: endpreis !== null,
+    // Nur die ausdrückliche Wahl „ein Posten“ fasst Zeilen zusammen. Ein kleiner Kern bleibt einzeln.
+    zusammenklappen: opts.einPosten ? "immer" : "nie",
+    einrechnen: opts.einrechnen,
   });
   // Nie unter Selbstkosten, auch nicht mit Vorgabe oder "ohne …": gemessen an den
   // Selbstkosten ohne die weggelassenen Leistungen (nicht am gesenkten Verkaufspreis).

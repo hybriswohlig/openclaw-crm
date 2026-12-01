@@ -738,6 +738,9 @@ async function dispatch(client: CrmClient, name: string, args: Args): Promise<un
       if (args.bestaetigtSpanne !== undefined) {
         body.bestaetigtSpanne = bool(args.bestaetigtSpanne);
       }
+      if (args.teamAbweichungBestaetigt !== undefined) {
+        body.teamAbweichungBestaetigt = bool(args.teamAbweichungBestaetigt);
+      }
       return client.request(
         `/api/v1/deals/${encodeURIComponent(str(args.recordId))}/calculation/versions/${encodeURIComponent(str(args.version))}/lock`,
         { method: "POST", body }

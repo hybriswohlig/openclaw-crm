@@ -5,6 +5,8 @@ import "@/styles/neu-kalkulation-5b.css";
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
+import { GlassButton } from "@/components/glassyui/glass-button";
+import { GlassDialog, GlassDialogContent, GlassDialogDescription, GlassDialogTitle } from "@/components/glassyui/glass-dialog";
 import { GlassPanel } from "@/components/glassyui/glass-panel";
 import { AngabenDialog } from "@/components/neu/akte/angaben-dialog";
 import { DokumentDialog } from "@/components/neu/akte/dokument-dialog";
@@ -78,7 +80,8 @@ type Dialog =
   | { art: "angaben"; nurKv: boolean; pruefung: Vorpruefung }
   | { art: "moduswechsel"; texte: KvTexte; meldung: string }
   | { art: "ohne_adresse"; texte: KvTexte; meldung: string; modusWechselBestaetigt: boolean }
-  | { art: "hebel_aus"; hebel: HebelArt; posten: string }
+  | { art: "team_abweichung"; texte: KvTexte; meldung: string }
+  | { art: "hebel_aus"; hebel: HebelArt; posten: string; modus: "heraus" | "einrechnen" }
   | { art: "aenderung" }
   | { art: "kottke" };
 
@@ -102,6 +105,7 @@ export function MargeSpalte({ ansicht, kontext }: { ansicht: KalkulationsAnsicht
   const [dialog, setDialog] = useState<Dialog | null>(null);
   /** Plan 15: die Rückfrage „ohne Adresse“ gilt auch für eine folgende Moduswechsel-Rückfrage. */
   const ohneAdresseBisher = useRef(false);
+  const teamBisher = useRef(false);
   /** Plan 16: im Dialog „Geändertes Angebot sperren“ bestätigt, dass die Annahme aufgehoben wird. */
   const annahmeAufheben = useRef(false);
   const basis = marge.gewaehltProzent ?? marge.vorschlagProzent ?? marge.min;
@@ -119,7 +123,11 @@ export function MargeSpalte({ ansicht, kontext }: { ansicht: KalkulationsAnsicht
       ausstehend.current = null;
       setzeAusstehend(false);
       setSpeichert(true);
-      return uebersteuern([{ art: "marge", key: "marge", wert: prozent, grund }]).then((r) => {
+      const eingaben = [
+      ...(marge.festpreisEur != null ? [{ art: "festpreis" as const, key: "preis", wert: null, grund: "Regler ersetzt den Festpreis" }] : []),
+      { art: "marge" as const, key: "marge", wert: prozent, grund },
+    ];
+    return uebersteuern(eingaben).then((r) => {
         setSpeichert(false);
         if (!r.ok) {
           toast.error("Marge konnte nicht gespeichert werden.", { description: r.message });
@@ -128,7 +136,7 @@ export function MargeSpalte({ ansicht, kontext }: { ansicht: KalkulationsAnsicht
         return r.ok;
       });
     },
-    [setzeAusstehend, uebersteuern]
+    [marge.festpreisEur, setzeAusstehend, uebersteuern]
   );
 
   // Neue Ansicht (nach dem Speichern oder Versionswechsel): Regler folgt wieder dem Server.
@@ -177,12 +185,23 @@ export function MargeSpalte({ ansicht, kontext }: { ansicht: KalkulationsAnsicht
     }, REGLER_WARTEZEIT_MS);
   }
 
-  /** Preis direkt eingegeben: ein laufender Reglerwert wird verworfen, gespeichert wird die errechnete Marge. */
-  function preisUebernehmen(prozent: number, preisCent: number): Promise<boolean> {
+  /** Preis direkt eingegeben: gespeichert wird der Euro-Betrag, die Marge ergibt sich daraus. */
+  function preisUebernehmen(_prozent: number, preisCent: number): Promise<boolean> {
     if (timer.current) clearTimeout(timer.current);
     timer.current = null;
+    ausstehend.current = null;
+    setzeAusstehend(false);
     setEntwurf(null);
-    return speichern(prozent, `Preis direkt eingegeben (${euro(preisCent)})`);
+    setSpeichert(true);
+    const preisEur = Math.round(preisCent) / 100;
+    return uebersteuern([
+      { art: "marge", key: "marge", wert: null, grund: "Preis direkt ersetzt die Marge" },
+      { art: "festpreis", key: "preis", wert: preisEur, grund: `Preis direkt eingegeben (${euro(preisCent)})` },
+    ]).then((r) => {
+      setSpeichert(false);
+      if (!r.ok) toast.error("Preis konnte nicht gespeichert werden.", { description: r.message });
+      return r.ok;
+    });
   }
 
   const wert = entwurf ?? basis;
@@ -191,11 +210,22 @@ export function MargeSpalte({ ansicht, kontext }: { ansicht: KalkulationsAnsicht
   /** Lauf für Sperrbereich und KV-Dialog: auch ein ausstehender Reglerwert sperrt sie. */
   const lauf: Lauf | null = kontext.laeuft ?? (kontext.ausstehend ? "speichern" : null);
 
-  async function sperrenUndKv(texte: KvTexte, nurKv: boolean, modusWechselBestaetigt = false, ohneAdresseBestaetigt = false) {
+  async function sperrenUndKv(
+    texte: KvTexte,
+    nurKv: boolean,
+    modusWechselBestaetigt = false,
+    ohneAdresseBestaetigt = false,
+    teamAbweichungBestaetigt = false
+  ) {
+    if (teamAbweichungBestaetigt) teamBisher.current = true;
     // Plan 15 (Bauteil 5): fehlt eine Adresse, erst nachfragen („Preis ohne echte Fahrzeiten“).
     const fehlt = ansicht.version.adresseFehlt;
     if (!nurKv && !ohneAdresseBestaetigt && (fehlt.beladen || fehlt.entladen)) {
       setDialog({ art: "ohne_adresse", texte, meldung: fehlt.ausChat ? ADRESSE_CHAT_TEXT : ADRESSE_FEHLT_TEXT, modusWechselBestaetigt });
+      return;
+    }
+    if (!nurKv && !teamBisher.current && ansicht.teamHinweis) {
+      setDialog({ art: "team_abweichung", texte, meldung: ansicht.teamHinweis });
       return;
     }
     const basisUrl = `/api/v1/deals/${encodeURIComponent(kontext.dealId)}/calculation/versions/${kontext.versionNr}`;
@@ -204,11 +234,23 @@ export function MargeSpalte({ ansicht, kontext }: { ansicht: KalkulationsAnsicht
       if (!nurKv) {
         const sperre = await apiAufruf<{ version: { version: number } }>(
           `${basisUrl}/lock`,
-          jsonAufruf("POST", sperrKoerper(ansicht, { modusWechselBestaetigt, ohneAdresseBestaetigt, annahmeAufhebenBestaetigt: annahmeAufheben.current }))
+          jsonAufruf(
+            "POST",
+            sperrKoerper(ansicht, {
+              modusWechselBestaetigt,
+              ohneAdresseBestaetigt,
+              annahmeAufhebenBestaetigt: annahmeAufheben.current,
+              teamAbweichungBestaetigt: teamBisher.current,
+            })
+          )
         );
         const ausgang = sperrAusgang(sperre);
         if (ausgang.art === "adresse_fehlt" && !ohneAdresseBestaetigt) {
           setDialog({ art: "ohne_adresse", texte, meldung: ausgang.meldung, modusWechselBestaetigt });
+          return;
+        }
+        if (ausgang.art === "team_abweichung") {
+          setDialog({ art: "team_abweichung", texte, meldung: ausgang.meldung });
           return;
         }
         if (ausgang.art === "moduswechsel" && !modusWechselBestaetigt) {
@@ -289,7 +331,7 @@ export function MargeSpalte({ ansicht, kontext }: { ansicht: KalkulationsAnsicht
   // Entscheidung 7: Stunden-KV statt Festpreis. Marge, Formel und gerundeter Preis
   // gelten dann nicht (Sätze und Mindeststunden kommen aus den Rechner-Einstellungen).
   const stundenModus = plan5 && version.preisModus === "stunden";
-  const tagesKnopf = tagespreiseKnopf(ansicht.schalter, version);
+  const tagesKnopf = tagespreiseKnopf(ansicht.schalter, version, { firmaFehlt: ansicht.firmaFehlt });
   const preisOeffnen = (start: PreisStart) => setDialog({ art: "preis", start });
 
   function anpassungOeffnen(start: AnpassungStart | PreisStart | TerminStart) {
@@ -353,7 +395,11 @@ export function MargeSpalte({ ansicht, kontext }: { ansicht: KalkulationsAnsicht
               <span>{formel ? formel.rohText : (preis.preisRohText ?? "–")}</span>
             </div>
             <div className="kalk-ku">
-              <span>gerundet auf {euro(marge.rundungEur * 100)}{vorschau ? " · Vorschau" : ""}</span>
+              <span>
+                {preis.festpreis && !vorschau
+                  ? "Festpreis, bleibt bei Team- und Kostenänderungen"
+                  : `gerundet auf ${euro(marge.rundungEur * 100)}${vorschau ? " · Vorschau" : ""}`}
+              </span>
               <span className="kalk-ku-a">{vorschau ? euro(vorschau.preisCent) : preis.gerundetCent !== null ? euro(preis.gerundetCent) : "–"}</span>
             </div>
             <div className="kalk-ku">
@@ -374,11 +420,23 @@ export function MargeSpalte({ ansicht, kontext }: { ansicht: KalkulationsAnsicht
                 </span>
               </div>
             ) : null}
+            {preis.mindestpreisWarnung ? (
+              <p className="kalk-marge-warnung" role="status">
+                {preis.mindestpreisWarnung}
+              </p>
+            ) : null}
+            {preis.schaetzungHinweis ? (
+              <p className="kalk-marge-warnung" role="status">
+                {preis.schaetzungHinweis}
+              </p>
+            ) : null}
           </div>
         </>
       )}
 
-      {ansicht.paketSchalter ? <PaketeSchalter schalter={ansicht.paketSchalter} kontext={kontext} portalZiel={portalZiel} /> : null}
+      {ansicht.paketSchalter ? (
+        <PaketeSchalter schalter={ansicht.paketSchalter} kontext={kontext} portalZiel={portalZiel} firmaFehlt={ansicht.firmaFehlt} />
+      ) : null}
       {plan5 ? <PreismodusWahl modus={version.preisModus} beschaeftigt={lauf !== null} onPreis={preisOeffnen} /> : null}
       {stundenModus ? null : (
         <>
@@ -387,16 +445,22 @@ export function MargeSpalte({ ansicht, kontext }: { ansicht: KalkulationsAnsicht
             kvFehler={ansicht.kvFehler}
             erzeugung={version.kvErzeugung}
             werkzeug={
-              // Review I6: mit Paketen kein „ד, die Pakete schalten die Hebel.
-              (version.status === "entwurf" || kontext.bearbeitbar) && ansicht.pakete.length === 0
+              // Review I6: mit Paketen kein „×“, die Pakete schalten die Hebel. An einer gesperrten Version entsteht ein Entwurf.
+              ansicht.pakete.length === 0
                 ? {
                     beschaeftigt: lauf !== null,
-                    onAus: (hebel, posten) => setDialog({ art: "hebel_aus", hebel, posten }),
+                    onAus: (hebel, posten) => setDialog({ art: "hebel_aus", hebel, posten, modus: "heraus" }),
+                    onEinrechnen: (hebel, posten) => setDialog({ art: "hebel_aus", hebel, posten, modus: "einrechnen" }),
                     onPlus: (art) => setDialog({ art: "anpassung", start: { art } }),
                   }
                 : undefined
             }
           />
+          {ansicht.teamHinweis ? (
+            <p className="kalk-marge-warnung" role="status">
+              {ansicht.teamHinweis}
+            </p>
+          ) : null}
           <KernWarnung kern={ansicht.kern} kvDarstellung={ansicht.kvDarstellung} beschaeftigt={lauf !== null} onPreis={preisOeffnen} />
         </>
       )}
@@ -465,7 +529,7 @@ export function MargeSpalte({ ansicht, kontext }: { ansicht: KalkulationsAnsicht
           laeuft={lauf !== null}
           portalZiel={portalZiel}
           onAbbrechen={() => setDialog(null)}
-          onBestaetigen={() => void sperrenUndKv(dialog.texte, false, true, ohneAdresseBisher.current)}
+          onBestaetigen={() => void sperrenUndKv(dialog.texte, false, true, ohneAdresseBisher.current, teamBisher.current)}
         />
       ) : null}
       {dialog?.art === "aenderung" && kontext.aenderung ? (
@@ -481,7 +545,39 @@ export function MargeSpalte({ ansicht, kontext }: { ansicht: KalkulationsAnsicht
         />
       ) : null}
       {dialog?.art === "hebel_aus" ? (
-        <HebelAusDialog hebel={dialog.hebel} posten={dialog.posten} kontext={kontext} portalZiel={portalZiel} onSchliessen={() => setDialog(null)} />
+        <HebelAusDialog
+          hebel={dialog.hebel}
+          posten={dialog.posten}
+          modus={dialog.modus}
+          kontext={kontext}
+          portalZiel={portalZiel}
+          onSchliessen={() => setDialog(null)}
+        />
+      ) : null}
+      {dialog?.art === "team_abweichung" ? (
+        <GlassDialog open onOpenChange={(offen) => !offen && lauf === null && setDialog(null)}>
+          <GlassDialogContent container={portalZiel} closeLabel="Schließen">
+            <GlassDialogTitle className="akte-dialog-titel">Team-Vorgabe weicht ab</GlassDialogTitle>
+            <GlassDialogDescription className="akte-dialog-text">
+              {dialog.meldung}. Im KV und in der Team-Karte steht die gerechnete Größe. Sperren übernimmt diese Größe.
+            </GlassDialogDescription>
+            <div className="akte-dialog-knoepfe">
+              <GlassButton type="button" variant="ghost" onClick={() => setDialog(null)} disabled={lauf !== null}>
+                Abbrechen
+              </GlassButton>
+              <GlassButton
+                type="button"
+                disabled={lauf !== null}
+                onClick={() => {
+                  teamBisher.current = true;
+                  void sperrenUndKv(dialog.texte, false, false, ohneAdresseBisher.current, true);
+                }}
+              >
+                Trotzdem sperren
+              </GlassButton>
+            </div>
+          </GlassDialogContent>
+        </GlassDialog>
       ) : null}
       {dialog?.art === "ohne_adresse" ? (
         <OhneAdresseDialog
@@ -492,7 +588,7 @@ export function MargeSpalte({ ansicht, kontext }: { ansicht: KalkulationsAnsicht
           onAbbrechen={() => setDialog(null)}
           onBestaetigen={() => {
             ohneAdresseBisher.current = true;
-            void sperrenUndKv(dialog.texte, false, dialog.modusWechselBestaetigt, true);
+            void sperrenUndKv(dialog.texte, false, dialog.modusWechselBestaetigt, true, teamBisher.current);
           }}
         />
       ) : null}
@@ -517,6 +613,7 @@ export function MargeSpalte({ ansicht, kontext }: { ansicht: KalkulationsAnsicht
           stunden={stundenModus ? ansicht.stunden : null}
           laeuft={lauf !== null}
           portalZiel={portalZiel}
+          hinweis={[ansicht.preis.schaetzungHinweis, ansicht.teamHinweis].filter(Boolean).join(" · ") || null}
           zusatz={<PaketeZeileKasten ansicht={ansicht} kontext={kontext} />}
           onSchliessen={() => setDialog(null)}
           onBestaetigen={(texte) => sperrenUndKv(texte, dialog.nurKv)}

@@ -232,6 +232,41 @@ export function teamGrund(e: RechnerErgebnis | null): string | null {
   }
 }
 
+const TEAM_QUELLE_LABEL: Record<string, string> = {
+  arbeitstag: "Arbeitstag",
+  staffel: "Volumen",
+  traeger: "Träger",
+  fahrer: "Fahrer",
+  vorgabe: "Vorgabe",
+};
+
+/**
+ * Interner Hinweis, wenn die Team-Vorgabe und die gerechnete Größe auseinanderliegen.
+ * Kein Kundentext: der KV nennt nur die Größe, mit der gerechnet wurde.
+ */
+export function teamAbweichungText(vorgabe: number | null, gerechnet: number | null, quelle: string | undefined): string | null {
+  if (vorgabe === null || gerechnet === null || !Number.isFinite(vorgabe) || !Number.isFinite(gerechnet) || vorgabe === gerechnet) {
+    return null;
+  }
+  const label = (quelle && TEAM_QUELLE_LABEL[quelle]) || "Rechner";
+  return `Vorgabe ${vorgabe}, Rechner rechnet ${gerechnet} (${label})`;
+}
+
+/**
+ * Hinweis beim Sperren einer Schätzung. Jeder Teil nur, wenn er zutrifft.
+ * Die Spanne selbst bleibt in der Preiszeile stehen.
+ */
+export function schaetzungWarnung(e: RechnerErgebnis | null): string | null {
+  if (!e?.schaetzung) return null;
+  const teile = ["Obergrenze einer Schätzung"];
+  const moebel = (e.positionen ?? []).some((p) => p.ungeprueft) || e.zeiten?.methode === "volumen";
+  if (moebel) teile.push("Möbel geschätzt");
+  const f = e.fahrtAufschluesselung;
+  if (f && f.strecke.km === 0) teile.push("Strecke 0 km");
+  if (f && [f.anfahrt, f.strecke, f.rueckfahrt].some((s) => s.quelle === "angenommen")) teile.push("Fahrten angenommen");
+  return teile.join(", ");
+}
+
 // ─── Positionen ohne Katalogtreffer (Bauteil 3) ──────────────────────────────
 
 export function positionenOhneKatalog(

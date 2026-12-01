@@ -5,29 +5,32 @@ import { margeAusPreis, preisGrenzen } from "./preis-eingabe-logik";
 const m = { selbstkostenEur: 1533, rundungEur: 10 };
 
 describe("margeAusPreis", () => {
-  it("rechnet aus dem Preis die Marge, die der Rechner genau zu diesem Preis rundet", () => {
+  it("speichert den getippten Preis und leitet die Marge ab", () => {
     const r = margeAusPreis(m, "2.450");
     expect(r.ok).toBe(true);
     if (!r.ok) return;
     expect(r.preisCent).toBe(245000);
-    expect(preisBeiMarge(1533, r.prozent, 10)).toBe(2450);
+    expect(r.preisEur).toBe(2450);
     expect(r.prozent).toBeGreaterThan(37);
     expect(r.prozent).toBeLessThan(38);
-    expect(Math.round(r.prozent * 100)).toBe(r.prozent * 100);
     expect(r.gewinnCent).toBe(245000 - 153300);
     expect(r.aufgerundet).toBe(false);
+    expect(r.abweichend).toBe(false);
   });
 
-  it("rundet einen krummen Preis wie der Rechner auf und sagt das", () => {
+  it("behält einen krummen Preis auf den Cent, ohne auf die Rechner-Stufe zu runden", () => {
     const r = margeAusPreis(m, "2.444,50 €");
-    expect(r.ok && r.preisCent).toBe(245000);
-    expect(r.ok && r.aufgerundet).toBe(true);
+    expect(r.ok && r.preisCent).toBe(244450);
+    expect(r.ok && r.aufgerundet).toBe(false);
   });
 
-  it("liefert die größte Marge zu diesem Preis (ein Hundertstel mehr ergäbe den nächsten Preis)", () => {
-    const r = margeAusPreis(m, "2450");
+  it("980 € bleiben 980 €, auch wenn die abgeleitete Marge klein ist", () => {
+    const r = margeAusPreis({ selbstkostenEur: 978.73, rundungEur: 10 }, "980");
     if (!r.ok) throw new Error(r.meldung);
-    expect(preisBeiMarge(1533, Math.round((r.prozent + 0.01) * 100) / 100, 10)).toBeGreaterThan(2450);
+    expect(r.preisEur).toBe(980);
+    expect(r.preisCent).toBe(98000);
+    expect(r.prozent).toBeLessThan(1);
+    expect(r.warnung).toMatch(/unter dem Normalbereich von 30 %/);
   });
 
   it("erlaubt Preise außerhalb 30 bis 60 % mit Warnung (18.11.)", () => {
@@ -55,7 +58,7 @@ describe("margeAusPreis", () => {
     expect(g.hartMaxCent).toBe(preisBeiMarge(1533, 90, 10) * 100);
     const unterKosten = margeAusPreis(m, "1.500");
     expect(unterKosten.ok).toBe(false);
-    if (!unterKosten.ok) expect(unterKosten.meldung).toMatch(/Unter den Selbstkosten\. Mindestens 1\.540/);
+    if (!unterKosten.ok) expect(unterKosten.meldung).toMatch(/Unter den Selbstkosten\. Mindestens 1\.533/);
     const zuHoch = margeAusPreis(m, "16000");
     expect(zuHoch.ok).toBe(false);
     if (!zuHoch.ok) expect(zuHoch.meldung).toMatch(/Höchstens 15\.330/);
@@ -70,9 +73,6 @@ describe("margeAusPreis", () => {
     expect(unten.ok && unten.preisCent).toBe(g.minCent);
     expect(oben.ok && oben.preisCent).toBe(g.maxCent);
     expect(unten.ok && unten.prozent).toBeGreaterThanOrEqual(30);
-    expect(oben.ok && oben.prozent).toBeLessThanOrEqual(60);
-    expect(unten.ok && unten.warnung).toBeNull();
-    expect(oben.ok && oben.warnung).toBeNull();
   });
 
   it("meldet leere Eingabe und fehlende Selbstkosten", () => {
@@ -94,16 +94,22 @@ describe("margeAusPreis", () => {
     }
   });
 
-  it("sagt ehrlich, wenn es genau diesen Preis nicht gibt (sehr hohe Selbstkosten nahe 60 %)", () => {
+  it("behält einen Preis, den die Rechner-Rundung nicht trifft", () => {
     const r = margeAusPreis({ selbstkostenEur: 33000, rundungEur: 10 }, "82490");
     if (!r.ok) throw new Error(r.meldung);
-    expect(r.abweichend).toBe(true);
-    expect(r.preisCent).toBe(preisBeiMarge(33000, r.prozent, 10) * 100);
-    expect(r.preisCent).not.toBe(8249000);
+    expect(r.abweichend).toBe(false);
+    expect(r.preisCent).toBe(8249000);
+    expect(r.preisCent).not.toBe(preisBeiMarge(33000, r.prozent, 10) * 100);
   });
 
   it("ist bei üblichen Preisen nicht abweichend", () => {
     const r = margeAusPreis(m, "2450");
     expect(r.ok && r.abweichend).toBe(false);
+  });
+
+  it("warnt unter dem Mindestpreis des Rechners", () => {
+    const r = margeAusPreis({ ...m, mindestpreisEur: 2600 }, "2450");
+    if (!r.ok) throw new Error(r.meldung);
+    expect(r.warnung).toMatch(/Mindestpreis des Rechners/);
   });
 });

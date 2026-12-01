@@ -48,7 +48,7 @@ export function SperrenBereich({
   onNeueVersion: () => void;
   onNeuRechnen: () => void;
   /** Plan 5b: Zustand des Knopfs aus `tagespreiseKnopf`. */
-  tagespreise?: { aktiv: boolean; hinweis: string | null };
+  tagespreise?: { aktiv: boolean; hinweis: string | null; firmaFehlt?: boolean };
   onTagespreise?: () => void;
   /** Plan 16: an der maßgeblichen gesperrten Version „Angebot ändern“ (Entwurf + Vorschlagsliste). */
   onAngebotAendern?: () => void;
@@ -145,7 +145,12 @@ export function SperrenBereich({
       >
         Tagespreise im Termin-Dialog
       </button>
-      {tagespreise.hinweis ? <p className="kalk-aktionen-hinweis">{tagespreise.hinweis}</p> : null}
+      {tagespreise.hinweis ? (
+        <p className="kalk-aktionen-hinweis">
+          {tagespreise.hinweis}{" "}
+          {tagespreise.firmaFehlt ? <a href={`/objects/deals/${dealId}`}>Betriebsfirma setzen</a> : null}
+        </p>
+      ) : null}
     </div>
   );
 }

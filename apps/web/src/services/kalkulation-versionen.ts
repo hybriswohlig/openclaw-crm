@@ -44,6 +44,8 @@ import {
   kostenzeilenAus,
   kundenPreiseAus,
   kundenPreiseOhnePosten,
+  einrechnenAus,
+  festpreisAus,
   kvDarstellungAus,
   paketpreiseAus,
   paketpreisUnterGrenzeAmTag,
@@ -64,7 +66,7 @@ import {
 } from "@/lib/kalkulation-versionen";
 import type { AngebotsEingabe, Quotation } from "@/services/quotations";
 import { meldeKorrektur, rufeRechner, type RechnerAntwort, type RechnerErgebnis } from "@/services/rechner/client";
-import { adressenZumSperren } from "@/lib/kalkulation-annahmen";
+import { adressenZumSperren, teamAbweichungText } from "@/lib/kalkulation-annahmen";
 import { ADRESSE_CHAT_TEXT, ADRESSE_FEHLT_TEXT } from "@/lib/kalkulation-p15";
 import { eingabeHash, mitEinsatzFeldern, mitPlan5Feldern, rechnerAnfrageAus, type LeadDaten, type RechnerAnfrage } from "@/services/rechner/eingabe";
 import { fahrzeugWahlWeicht, naechsteFahrzeugAnfrage } from "@/services/rechner/entruempelung-fahrzeug";
@@ -148,6 +150,8 @@ export type VersionsFehlerCode =
   | "PREIS_GEAENDERT"
   /** Plan 15 (Bauteil 5): ohne Belade- oder Entladeadresse; Mensch nach Rückfrage, Agent nie. */
   | "ADRESSE_FEHLT"
+  /** Team-Vorgabe und gerechnete Größe weichen ab. Sperren erst nach Bestätigung. */
+  | "TEAM_ABWEICHUNG"
   /** Plan 16: ein verschicktes Angebot ändert (sperrt) nur ein Mensch. */
   | "AENDERUNG_NUR_MENSCH"
   | Plan5FehlerCode;
@@ -155,6 +159,7 @@ export type VersionsFehlerCode =
 const FEHLER_STATUS: Record<VersionsFehlerCode, number> = {
   NICHT_GEFUNDEN: 404,
   ADRESSE_FEHLT: 409,
+  TEAM_ABWEICHUNG: 409,
   AENDERUNG_NUR_MENSCH: 409,
   RECHNER_FEHLER: 409,
   PAKETE: 409,
@@ -553,7 +558,8 @@ async function neuBerechnen(
   anfrage = fahrzeug.anfrage;
   ergebnis = fahrzeug.ergebnis;
 
-  const festpreis = ergebnis.preis?.festpreis;
+  const fix = festpreisAus(liste);
+  const festpreis = fix ?? ergebnis.preis?.festpreis;
   const felder: Partial<VersionsZeile> = {
     referenceDate,
     rechnerRequest: anfrage,
@@ -920,7 +926,7 @@ export async function uebersteuern(
 
     // Zurücknehmen (wert null) heißt: Rechnerwert gilt; das ist keine Korrektur. Die Marge,
     // Paket- und Tagespreise meldet erst das Sperren; Darstellung und Preismodus nie.
-    if (neue.wert !== null && neue.art !== "marge" && !PLAN5_ARTEN.has(neue.art)) {
+    if (neue.wert !== null && neue.art !== "marge" && neue.art !== "festpreis" && neue.art !== "kv_einrechnen" && !PLAN5_ARTEN.has(neue.art)) {
       const tarif = ziel.tariff ?? gespeichert.tariff;
       meldeImHintergrund(d, {
         crm_deal_record_id: deal,
@@ -943,7 +949,7 @@ export async function uebersteuern(
   }
 }
 
-const OHNE_RECHNER: ReadonlySet<string> = new Set(["paketpreis", "tagespreis", "kv_darstellung"]);
+const OHNE_RECHNER: ReadonlySet<string> = new Set(["paketpreis", "tagespreis", "kv_darstellung", "kv_einrechnen", "festpreis"]);
 
 /**
  * Plan 16 (Entscheidung Inhaber, Review M3): die Marge der alten Version gilt im Änderungsentwurf
@@ -1060,6 +1066,8 @@ export async function aenderungenAnwenden(
  * und „als ein Posten“ setzt nur ein Mensch (Entscheidung 14, F13).
  */
 function pruefePlan5Art(art: string, schalter: Plan5Schalter, autor: Autor): void {
+  // „Als ein Posten“ braucht weder den Firmen-Schalter noch einen Menschen. Einrechnen ist keine Plan-5-Art.
+  if (art === "kv_darstellung") return;
   const noetig = art === "tagespreis" ? schalter.tagespreise : schalter.angebotAusKalkulation;
   if (!noetig) {
     throw new UebersteuerungFehler(
@@ -1071,7 +1079,6 @@ function pruefePlan5Art(art: string, schalter: Plan5Schalter, autor: Autor): voi
   if (autor.quelle !== "agent") return;
   if (art === "tagespreis") throw new VersionsFehler("TAGESPREIS_NUR_MENSCH", PLAN5_FEHLER_TEXT.TAGESPREIS_NUR_MENSCH);
   if (art === "preismodus") throw new VersionsFehler("STUNDEN_NUR_MENSCH", "Den Preismodus ändert nur ein Mensch.");
-  if (art === "kv_darstellung") throw new UebersteuerungFehler("„Als ein Posten zeigen“ legt nur ein Mensch fest.");
 }
 
 /** Euro als Text für Meldungen („1.290 €“). */
@@ -1153,6 +1160,8 @@ export interface SperrBody {
    * aufgehoben wird und der Kunde das neue Angebot erneut annehmen muss.
    */
   annahmeAufhebenBestaetigt?: boolean;
+  /** Team-Vorgabe und gerechnete Größe weichen ab. Mensch und Agent bestätigen mit diesem Flag. */
+  teamAbweichungBestaetigt?: boolean;
 }
 
 /** Wahlen, die der Kunde treffen kann (für Kern-Regel und fehlende Tagespreise). */
@@ -1273,6 +1282,15 @@ export async function sperren(
   if ((fehlt.beladen || fehlt.entladen) && (autor.quelle === "agent" || (body.ohneAdresseBestaetigt !== true && body.nurMarge !== true))) {
     throw new VersionsFehler("ADRESSE_FEHLT", fehlt.ausChat ? ADRESSE_CHAT_TEXT : ADRESSE_FEHLT_TEXT);
   }
+  const teamVorgabe = wirksamerWert(v.overrides, "eingabe", "team");
+  const teamHinweis = teamAbweichungText(
+    typeof teamVorgabe === "number" ? teamVorgabe : null,
+    v.rechnerResult.team?.groesse ?? null,
+    v.rechnerResult.team?.quelle
+  );
+  if (teamHinweis && body.teamAbweichungBestaetigt !== true && body.nurMarge !== true) {
+    throw new VersionsFehler("TEAM_ABWEICHUNG", teamHinweis);
+  }
   // Nach dem (Neu-)Rechnen: eine Zeilen-Anpassung ohne Kostenzeile wirkt nicht mehr.
   const verwaist = verwaisteZeilenUebersteuerungen(v.overrides, v.rechnerResult.kosten?.posten ?? []);
   if (verwaist.length > 0) {
@@ -1297,7 +1315,15 @@ export async function sperren(
   const u = angebotsUebernahme(
     { result: v.rechnerResult, request: v.rechnerRequest },
     vorhanden ? { notes: vorhanden.notes, isVariable: vorhanden.isVariable, validUntil: vorhanden.validUntil } : null,
-    { bestaetigtSpanne, uebernommenVon: autor.quelle, jetzt, abFirmensitz }
+    {
+      bestaetigtSpanne,
+      uebernommenVon: autor.quelle,
+      jetzt,
+      abFirmensitz,
+      endpreis: festpreisAus(v.overrides),
+      einPosten: kvDarstellungAus(v.overrides) === "ein_posten",
+      einrechnen: einrechnenAus(v.overrides),
+    }
   );
   if (!u.ok) {
     const spanne = !!v.rechnerResult.schaetzung && !bestaetigtSpanne;
@@ -1446,7 +1472,8 @@ export function plan5Preise(
   const e = v.rechnerResult!;
   const anfrage = v.rechnerRequest!;
   const empf = empfohlenesPaket(k.optionen);
-  const einPosten = k.schalter.angebotAusKalkulation && kvDarstellungAus(v.overrides) === "ein_posten";
+  const einPosten = kvDarstellungAus(v.overrides) === "ein_posten";
+  const einrechnen = einrechnenAus(v.overrides);
 
   if (modus === "stunden") {
     const stunden = e.stunden ? stundenPosten(e.stunden) : null;
@@ -1472,7 +1499,7 @@ export function plan5Preise(
   const dayPrices = k.schalter.tagespreise ? v.dayPrices ?? [] : [];
   // Die Gutschrift steckt schon in hauptCent. Die Posten rechnen sie einmal vom Rohpreis ab.
   const rohCent = Math.round(rohVorGutschrift(hauptCent / 100, anfrage, e.preis?.festpreis ?? hauptCent / 100) * 100);
-  const hauptPosten = k.schalter.angebotAusKalkulation ? hauptPostenAus(e, anfrage, rohCent / 100, einPosten) : hauptKv;
+  const hauptPosten = k.schalter.angebotAusKalkulation ? hauptPostenAus(e, anfrage, rohCent / 100, einPosten, einrechnen) : hauptKv;
   // Der Hash hängt nur an Preisen: vor dem Verteilen der Posten gebildet, wie auf der Seite.
   const hash = preisHash(
     kundenPreiseOhnePosten({ schalter: k.schalter, pricingMode: "fest", hauptCent, packagePrices, dayPrices, stundenCent: null, empfohlenesPaket: empf })
@@ -1485,6 +1512,7 @@ export function plan5Preise(
     version: { pricingMode: "fest", priceCents: rohCent, kvItems: hauptPosten, packagePrices, dayPrices },
     paketHebel,
     einPosten,
+    einrechnen,
   });
   const preise = kundenPreiseAus(
     {

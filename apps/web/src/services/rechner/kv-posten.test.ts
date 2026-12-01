@@ -287,6 +287,17 @@ describe("kvBausteine: Hebelauswahl und Zusammenklappen (Plan 5b)", () => {
     expect(k.posten[0]!.description).toContain("Demontage & Montage und Halteverbotszone");
   });
 
+  it("rechnet die Montage in den Hauptposten und lässt die Leistung bei der Firma", () => {
+    const k = kvBausteine({ festpreis: 2260, ergebnis, anfrage, zusammenklappen: "nie", einrechnen: ["montage"] });
+    expect(k.posten.some((p) => p.description.startsWith("Demontage"))).toBe(false);
+    expect(k.posten[0]).toMatchObject({ unitRate: 1960 });
+    expect(k.posten.map((p) => p.description).join(" ")).toContain("Halteverbotszone");
+    expect(postenCent(k.posten)).toBe(inCent(2260));
+    expect(k.leistungen.assembly).toMatchObject({ owner: "company" });
+    expect(k.leistungen.dismantling).toMatchObject({ owner: "company" });
+    expect(k.montageDurchUns).toBe(true);
+  });
+
   it("hält einen kleinen Kern mit zusammenklappen nie als eigenen Posten", () => {
     const k = kvBausteine({ festpreis: 500, ergebnis, anfrage, festpreisIstEndpreis: true, zusammenklappen: "nie" });
     expect(k.posten.map((p) => p.unitRate)).toEqual([80, 120, 150]);

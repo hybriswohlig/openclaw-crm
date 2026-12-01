@@ -33,6 +33,7 @@ export function KvDialog({
   laeuft,
   portalZiel,
   zusatz,
+  hinweis,
   onSchliessen,
   onBestaetigen,
 }: {
@@ -44,6 +45,8 @@ export function KvDialog({
   portalZiel: HTMLElement | undefined;
   /** Unter der Summe, etwa die Pakete-Zeile (kv-danach). */
   zusatz?: ReactNode;
+  /** Schätzung oder Team-Abweichung, sichtbar bevor gesperrt wird. */
+  hinweis?: string | null;
   onSchliessen: () => void;
   onBestaetigen: (texte: KvTexte) => Promise<void>;
 }) {
@@ -80,6 +83,11 @@ export function KvDialog({
           <p className="kalk-kv-dialog-summe">
             {euro(kv.summeCent)}
             <small>{kvUnterzeile(kv)}</small>
+          </p>
+        ) : null}
+        {hinweis ? (
+          <p className="kalk-marge-warnung" role="status">
+            {hinweis}
           </p>
         ) : null}
         {zusatz}

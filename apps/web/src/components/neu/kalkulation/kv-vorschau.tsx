@@ -30,8 +30,13 @@ export function KvVorschau({
   kv: KalkulationsAnsicht["kv"];
   kvFehler: string | null;
   erzeugung?: KvErzeugung;
-  /** Plan 15 (Bauteil 6): „×“ an Hebel-Posten und „+ Posten“ */
-  werkzeug?: { beschaeftigt: boolean; onAus: (hebel: HebelArt, text: string) => void; onPlus: (art: "zeitposten" | "material_frei") => void };
+  /** „×“ nimmt den Service heraus, „Einrechnen“ faltet den Betrag in den Hauptposten. Auch an einer gesperrten Version. */
+  werkzeug?: {
+    beschaeftigt: boolean;
+    onAus: (hebel: HebelArt, text: string) => void;
+    onEinrechnen: (hebel: HebelArt, text: string) => void;
+    onPlus: (art: "zeitposten" | "material_frei") => void;
+  };
 }) {
   const marke = erzeugung ? kvMarke(erzeugung) : null;
   return (
@@ -55,16 +60,28 @@ export function KvVorschau({
               <span className="kalk-kvl-a">
                 {euro(p.betragCent)}
                 {werkzeug && p.hebel ? (
-                  <button
-                    type="button"
-                    className="kalk-kvl-x"
-                    disabled={werkzeug.beschaeftigt}
-                    onClick={() => werkzeug.onAus(p.hebel!, p.text)}
-                    aria-label={`${p.text} herausnehmen`}
-                    title="Herausnehmen"
-                  >
-                    ×
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      className="kalk-kleinknopf"
+                      disabled={werkzeug.beschaeftigt}
+                      onClick={() => werkzeug.onEinrechnen(p.hebel!, p.text)}
+                      aria-label={`${p.text}: Einrechnen, nicht einzeln zeigen`}
+                      title="Einrechnen, nicht einzeln zeigen"
+                    >
+                      Einrechnen
+                    </button>
+                    <button
+                      type="button"
+                      className="kalk-kvl-x"
+                      disabled={werkzeug.beschaeftigt}
+                      onClick={() => werkzeug.onAus(p.hebel!, p.text)}
+                      aria-label={`${p.text} herausnehmen`}
+                      title="Herausnehmen"
+                    >
+                      ×
+                    </button>
+                  </>
                 ) : null}
               </span>
               {p.herkunft ? <span className="kalk-kvl-f">{p.herkunft}</span> : null}

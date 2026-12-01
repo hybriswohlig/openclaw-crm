@@ -109,7 +109,7 @@ describe("KernWarnung", () => {
   it("klein: Knopf „Als ein Posten zeigen“", () => {
     const h = html(createElement(KernWarnung, { kern: { art: "klein", anteil: 0.38 }, kvDarstellung: "posten", beschaeftigt: false, onPreis: vi.fn() }));
     expect(h).toContain('data-ton="gold"');
-    expect(text(h)).toContain("Als ein Posten zeigen");
+    expect(text(h)).toContain("Alles als einen Posten zeigen");
   });
 
   it("negativ: Text des Vertrags ohne Knopf", () => {
@@ -118,8 +118,9 @@ describe("KernWarnung", () => {
     expect(h).not.toContain("<button");
   });
 
-  it("ok: nichts", () => {
-    expect(html(createElement(KernWarnung, { kern: { art: "ok" }, kvDarstellung: "posten", beschaeftigt: false, onPreis: vi.fn() }))).toBe("");
+  it("ok: Knopf „Alles als einen Posten zeigen“", () => {
+    const h = html(createElement(KernWarnung, { kern: { art: "ok" }, kvDarstellung: "posten", beschaeftigt: false, onPreis: vi.fn() }));
+    expect(text(h)).toContain("Alles als einen Posten zeigen");
   });
 });
 
@@ -187,7 +188,7 @@ describe("MargeSpalte je Variante", () => {
     const h = spalte("aus");
     expect(h).not.toContain('aria-label="Preismodus"');
     expect(h).not.toContain("kalk-pz");
-    expect(h).not.toContain("kalk-kern");
+    expect(text(h)).toContain("Alles als einen Posten zeigen");
     expect(text(h)).toContain("Tagespreise sind für diese Firma aus.");
   });
 
@@ -201,7 +202,7 @@ describe("MargeSpalte je Variante", () => {
   });
 
   it("kleiner Kern: Warnung unter dem KV", () => {
-    expect(text(spalte("kern_klein"))).toContain("Als ein Posten zeigen");
+    expect(text(spalte("kern_klein"))).toContain("Alles als einen Posten zeigen");
   });
 
   it("als ein Posten: „Wieder einzeln zeigen“", () => {

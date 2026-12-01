@@ -318,7 +318,77 @@ describe("ansichtAus: Marge und Preis", () => {
       rundungEur: 10,
       selbstkostenEur: 1533.35,
       warnung: null,
+      mindestpreisEur: 2200,
     });
+  });
+
+  it("zeigt bei abweichender Team-Vorgabe die gerechnete Größe in Karte, Fahrzeit und KV", () => {
+    const v = weberVersion();
+    const e = { ...v.rechnerResult!, team: { groesse: 5, quelle: "arbeitstag" as const } };
+    const vorgabe = {
+      id: "u_team", art: "eingabe" as const, key: "team", rechnerwert: 5, wert: 3,
+      grund: "Drei reichen", autor: { userId: DARIO, quelle: "mensch" as const }, zeit: "2026-11-05T08:00:00.000Z", fotoRef: null,
+    };
+    const a = ansichtAus(weberVersion({ rechnerResult: e, overrides: [...(v.overrides ?? []), vorgabe] }), rest());
+    const team = a.grundlage.zeilen.find((z) => z.key === "team");
+    expect(team?.wert).toBe("5 Personen");
+    expect(team?.felder.find((f) => f.key === "team")?.wert).toBe(3);
+    expect(a.teamHinweis).toBe("Vorgabe 3, Rechner rechnet 5 (Arbeitstag)");
+    expect(team?.warum).toContain("Vorgabe 3, Rechner rechnet 5 (Arbeitstag)");
+    const fahrt = a.selbstkosten.gruppen.flatMap((g) => g.unterzeilen).find((u) => u.key === "arbeit.team");
+    expect(fahrt?.label).toBe("Vorgabe 3, Rechner rechnet 5 (Arbeitstag)");
+    expect(fahrt?.wert).toBe("5 Personen");
+    const kvText = a.kv?.posten.map((p) => p.text).join(" ") ?? "";
+    expect(kvText).toContain("5 Personen");
+    expect(kvText).not.toContain("3 Personen");
+  });
+
+  it("hält einen Festpreis und warnt unter 30 % und unter dem Mindestpreis", () => {
+    const v = weberVersion();
+    const fest = {
+      id: "u_fest", art: "festpreis" as const, key: "preis", rechnerwert: 2480, wert: 2000,
+      grund: "Preis direkt eingegeben (2.000,00 €)", autor: { userId: DARIO, quelle: "mensch" as const }, zeit: "2026-11-05T08:00:00.000Z", fotoRef: null,
+    };
+    const a = ansichtAus(weberVersion({ overrides: [...(v.overrides ?? []), fest] }), rest());
+    expect(a.preis.festpreis).toBe(true);
+    expect(a.preis.gerundetCent).toBe(200000);
+    expect(a.preis.formel).toContain("Festpreis");
+    expect(a.marge.festpreisEur).toBe(2000);
+    expect(a.marge.gewaehltProzent).toBeLessThan(30);
+    expect(a.marge.warnung).toMatch(/unter dem Normalbereich von 30 %/);
+    expect(a.preis.mindestpreisWarnung).toMatch(/Mindestpreis des Rechners/);
+  });
+
+  it("nennt die Schätzung, wenn Möbel, Strecke und Fahrten nur angenommen sind", () => {
+    const v = weberVersion();
+    const e = {
+      ...v.rechnerResult!,
+      schaetzung: { festpreisVon: 2100, festpreisBis: 2480, annahmen: ["Etage unklar"], selbstkostenBis: 1600, margeProzent: 38 },
+      positionen: (v.rechnerResult?.positionen ?? []).map((p) => ({ ...p, ungeprueft: true })),
+      fahrtAufschluesselung: {
+        anfahrt: { km: 9, min: 16, quelle: "angenommen" as const },
+        strecke: { km: 0, min: 0, quelle: "angenommen" as const },
+        rueckfahrt: { km: 18, min: 24, quelle: "google" as const },
+        fahrten: 1,
+        wege: 2,
+        fahrtMin: 40,
+      },
+    };
+    const a = ansichtAus(weberVersion({ rechnerResult: e }), rest());
+    expect(a.preis.schaetzungHinweis).toBe("Obergrenze einer Schätzung, Möbel geschätzt, Strecke 0 km, Fahrten angenommen");
+    expect(a.preis.spanne).toEqual({ vonCent: 210000, bisCent: 248000 });
+  });
+
+  it("zeigt ein_posten ohne Firmen-Schalter", () => {
+    const v = weberVersion();
+    const darstellung = {
+      id: "u_kv", art: "kv_darstellung" as const, key: "kv", rechnerwert: "posten", wert: "ein_posten",
+      grund: "Eine Zeile", autor: { userId: DARIO, quelle: "mensch" as const }, zeit: "2026-11-05T08:00:00.000Z", fotoRef: null,
+    };
+    const a = ansichtAus(weberVersion({ overrides: [...(v.overrides ?? []), darstellung] }), rest());
+    expect(a.kvDarstellung).toBe("ein_posten");
+    expect(a.schalter.angebotAusKalkulation).toBe(false);
+    expect(a.kv?.posten).toHaveLength(1);
   });
 
   it("Marge außerhalb 30 bis 60 (erlaubt seit 18.11.): Warnung in der Ansicht", () => {
@@ -337,6 +407,9 @@ describe("ansichtAus: Marge und Preis", () => {
       gewinnCent: 94665,
       listenpreisCent: 265000,
       spanne: null,
+      festpreis: false,
+      mindestpreisWarnung: null,
+      schaetzungHinweis: null,
     });
   });
 

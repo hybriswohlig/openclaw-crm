@@ -104,7 +104,7 @@ describe("Schlüssel und bestehende Anpassung", () => {
 describe("kernHinweis (F13: nie automatisch zusammenklappen)", () => {
   it("klein: gold mit Anteil und „Als ein Posten zeigen“", () => {
     const h = kernHinweis({ art: "klein", anteil: 0.384 }, "posten");
-    expect(h).toMatchObject({ ton: "gold", aktion: "ein_posten", knopf: "Als ein Posten zeigen" });
+    expect(h).toMatchObject({ ton: "gold", aktion: "ein_posten", knopf: "Alles als einen Posten zeigen" });
     expect(h?.text).toContain("nur 38 % des Preises");
   });
 
@@ -121,10 +121,9 @@ describe("kernHinweis (F13: nie automatisch zusammenklappen)", () => {
     expect(kernHinweis(null, "ein_posten")).toMatchObject({ ton: "blau", aktion: "posten", knopf: "Wieder einzeln zeigen" });
   });
 
-  it("ok, ein Posten oder kein Befund: nichts", () => {
-    expect(kernHinweis({ art: "ok" }, "posten")).toBeNull();
-    expect(kernHinweis({ art: "ein_posten" }, "posten")).toBeNull();
-    expect(kernHinweis(null, "posten")).toBeNull();
+  it("ok oder kein Befund: Knopf „Alles als einen Posten zeigen“, ohne Kern-Grenze", () => {
+    expect(kernHinweis({ art: "ok" }, "posten")).toMatchObject({ aktion: "ein_posten", knopf: "Alles als einen Posten zeigen" });
+    expect(kernHinweis(null, "posten")).toMatchObject({ aktion: "ein_posten", knopf: "Alles als einen Posten zeigen" });
   });
 
   it("keine Gedankenstriche in den Texten", () => {
@@ -206,8 +205,13 @@ describe("Sperren mit Preis-Hash und Moduswechsel", () => {
 
 describe("Tagespreise im Termin-Dialog", () => {
   it("aktiv nur mit Schalter und nicht beim Stunden-KV", () => {
-    expect(tagespreiseKnopf({ angebotAusKalkulation: true, tagespreise: true }, { preisModus: "fest" })).toEqual({ aktiv: true, hinweis: null });
+    expect(tagespreiseKnopf({ angebotAusKalkulation: true, tagespreise: true }, { preisModus: "fest" })).toEqual({ aktiv: true, hinweis: null, firmaFehlt: false });
     expect(tagespreiseKnopf({ angebotAusKalkulation: true, tagespreise: false }, { preisModus: "fest" }).aktiv).toBe(false);
+    expect(tagespreiseKnopf({ angebotAusKalkulation: true, tagespreise: false }, { preisModus: "fest" }, { firmaFehlt: true })).toMatchObject({
+      aktiv: false,
+      firmaFehlt: true,
+      hinweis: expect.stringContaining("keine Betriebsfirma"),
+    });
     expect(tagespreiseKnopf({ angebotAusKalkulation: true, tagespreise: true }, { preisModus: "stunden" }).aktiv).toBe(false);
   });
 

@@ -328,17 +328,66 @@ describe("Sperren mit Paketpreisen (Schalter an)", () => {
     expect(t.plan5()!.preise.priceCents).toBe(139000);
   });
 
-  it("„als ein Posten zeigen“ nur Mensch; Preismodus nur Mensch; ohne Schalter gibt es die Arten nicht", async () => {
-    const t = aufbau({ optionen: PAKETE });
-    await entwurfHolenOderAnlegen("ws", "deal1", MENSCH, t.deps);
-    await expect(uebersteuern("ws", "deal1", 1, { art: "kv_darstellung", key: "kv", wert: "ein_posten", grund: "Kunde will eine Zeile" }, AGENT, t.deps))
-      .rejects.toThrow("nur ein Mensch");
-    await expect(uebersteuern("ws", "deal1", 1, { art: "preismodus", key: "modus", wert: "stunden", grund: "Aufwand unklar" }, AGENT, t.deps))
-      .rejects.toMatchObject({ code: "STUNDEN_NUR_MENSCH" });
+  it("ein_posten und einrechnen ohne Firmen-Schalter, auch durch einen Agenten; Preismodus bleibt beim Menschen", async () => {
     const aus = aufbau({ schalter: { angebotAusKalkulation: false, tagespreise: false } });
     await entwurfHolenOderAnlegen("ws", "deal1", MENSCH, aus.deps);
+    const ein = await uebersteuern("ws", "deal1", 1, { art: "kv_darstellung", key: "kv", wert: "ein_posten", grund: "Kunde will eine Zeile" }, AGENT, aus.deps);
+    expect(ein.version.overrides.at(-1)).toMatchObject({ art: "kv_darstellung", wert: "ein_posten", grund: "Kunde will eine Zeile" });
+    const rein = await uebersteuern("ws", "deal1", 1, { art: "kv_einrechnen", key: "montage", wert: true, grund: "nicht einzeln zeigen" }, AGENT, aus.deps);
+    expect(rein.version.overrides.at(-1)).toMatchObject({ art: "kv_einrechnen", key: "montage", wert: true });
     await expect(uebersteuern("ws", "deal1", 1, { art: "paketpreis", key: "basis", wert: { betrag: 1390 }, grund: "x" }, MENSCH, aus.deps))
       .rejects.toThrow("Firmen-Schalter");
+    const an = aufbau();
+    await entwurfHolenOderAnlegen("ws", "deal1", MENSCH, an.deps);
+    await expect(uebersteuern("ws", "deal1", 1, { art: "preismodus", key: "modus", wert: "stunden", grund: "Aufwand unklar" }, AGENT, an.deps))
+      .rejects.toMatchObject({ code: "STUNDEN_NUR_MENSCH" });
+  });
+});
+
+describe("Team-Vorgabe, Festpreis und KV-Zeilen", () => {
+  it("warnt beim Sperren, wenn der Rechner eine andere Teamgröße liefert, und der KV nennt die gerechnete Größe", async () => {
+    const t = aufbau();
+    t.setzeExtra({ team: { groesse: 5, quelle: "arbeitstag" } });
+    await entwurfHolenOderAnlegen("ws", "deal1", MENSCH, t.deps);
+    const v = await uebersteuern("ws", "deal1", 1, { art: "eingabe", key: "team", wert: 3, grund: "Drei reichen" }, MENSCH, t.deps);
+    expect(v.version.rechnerRequest?.teamgroesse).toBe("3");
+    expect(v.version.rechnerRequest).not.toHaveProperty("team_erzwingen");
+    expect(v.version.rechnerResult?.team).toMatchObject({ groesse: 5, quelle: "arbeitstag" });
+    const abgelehnt = await fehler(sperren("ws", "deal1", 1, MENSCH, {}, t.deps));
+    expect(abgelehnt).toMatchObject({ code: "TEAM_ABWEICHUNG", status: 409, message: "Vorgabe 3, Rechner rechnet 5 (Arbeitstag)" });
+    await sperren("ws", "deal1", 1, MENSCH, { teamAbweichungBestaetigt: true }, t.deps);
+    const texte = (t.zeilen[0].kvItems ?? []).map((p) => p.description).join(" ");
+    expect(texte).toContain("5 Personen");
+    expect(texte).not.toContain("3 Personen");
+  });
+
+  it("legt an einer gesperrten Version für × und Einrechnen einen Entwurf an", async () => {
+    const t = aufbau();
+    await entwurfHolenOderAnlegen("ws", "deal1", MENSCH, t.deps);
+    await sperren("ws", "deal1", 1, MENSCH, {}, t.deps);
+    const mal = await uebersteuern("ws", "deal1", 1, { art: "eingabe", key: "hebel.montage", wert: false, grund: "Kunde baut selbst ab" }, MENSCH, t.deps);
+    expect(mal).toMatchObject({ neu: true, version: { version: 2, status: "entwurf" } });
+    expect(mal.version.overrides.at(-1)).toMatchObject({ art: "eingabe", key: "hebel.montage", wert: false, grund: "Kunde baut selbst ab" });
+
+    const t2 = aufbau();
+    await entwurfHolenOderAnlegen("ws", "deal1", MENSCH, t2.deps);
+    await sperren("ws", "deal1", 1, MENSCH, {}, t2.deps);
+    const rein = await uebersteuern("ws", "deal1", 1, { art: "kv_einrechnen", key: "montage", wert: true, grund: "nicht einzeln zeigen" }, MENSCH, t2.deps);
+    expect(rein).toMatchObject({ neu: true, version: { version: 2, status: "entwurf" } });
+    expect(rein.version.overrides.at(-1)).toMatchObject({ art: "kv_einrechnen", key: "montage", wert: true, grund: "nicht einzeln zeigen" });
+    expect(t2.zeilen[0].status).toBe("gesperrt");
+  });
+
+  it("hält einen direkt eingegebenen Preis, wenn sich danach das Team ändert", async () => {
+    const t = aufbau();
+    await entwurfHolenOderAnlegen("ws", "deal1", MENSCH, t.deps);
+    const fest = await uebersteuern("ws", "deal1", 1, { art: "festpreis", key: "preis", wert: 980, grund: "Preis direkt eingegeben (980,00 €)" }, MENSCH, t.deps);
+    expect(fest.version.priceCents).toBe(98000);
+    expect(fest.version.rechnerResult?.preis?.festpreis).toBe(1490);
+    t.setzeExtra({ team: { groesse: 5, quelle: "arbeitstag" } });
+    const danach = await uebersteuern("ws", "deal1", 1, { art: "eingabe", key: "team", wert: 4, grund: "Team geändert" }, MENSCH, t.deps);
+    expect(danach.version.priceCents).toBe(98000);
+    expect(danach.version.rechnerResult?.team?.groesse).toBe(5);
   });
 });
 
