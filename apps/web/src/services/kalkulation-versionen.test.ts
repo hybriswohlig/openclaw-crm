@@ -15,7 +15,8 @@ vi.mock("@/db", () => ({
 
 import { quotationLineItems, quotations } from "@/db/schema/quotations";
 import { PLAN5_FEHLER_TEXT, type Plan5Schalter } from "@/lib/angebot-wahl";
-import { ADRESSE_RISIKO_TEXT, ORT_STRECKE_TEXT } from "@/lib/kalkulation-p15";
+import { ergebnisMitEinsatz } from "@/lib/einsatz-fest";
+import { ADRESSE_RISIKO_TEXT, ORT_STRECKE_TEXT, UNTER_SELBSTKOSTEN_TEXT } from "@/lib/kalkulation-p15";
 import { UebersteuerungFehler } from "@/lib/kalkulation-versionen";
 import { AngebotAngenommenError } from "./kva-annahme";
 import { angebotAusVersionSchreiben, type AngebotsEingabe, type Quotation } from "./quotations";
@@ -526,6 +527,76 @@ describe("uebersteuern", () => {
     expect(r.version.rechnerRequest?.material_frei).toEqual([{ bezeichnung: "Kartons", betrag: 80 }]);
     expect(r.version.rechnerRequest?.zeilen_uebersteuerung).toBeUndefined();
     expect(r.version.overrides.some((u) => u.art === "zeile")).toBe(false);
+  });
+
+  it("Preis direkt unter den Selbstkosten braucht den Satz und speichert Nutzer, Zeit und Grund", async () => {
+    const t = aufbau();
+    const basis = ergebnis(1800);
+    basis.preis = { ...basis.preis!, festpreis: 1800, selbstkosten: 1395.61 };
+    basis.kosten = { ...basis.kosten!, selbstkosten: 1395.61 };
+    t.setzeAntwort({ ok: true, ergebnis: basis });
+    await entwurfHolenOderAnlegen("ws", "deal1", MENSCH, t.deps);
+    await expect(
+      uebersteuern("ws", "deal1", 1, { art: "festpreis", key: "preis", wert: 980, grund: "Preis direkt eingegeben (980,00 €)" }, MENSCH, t.deps)
+    ).rejects.toMatchObject({ code: "UNTER_SELBSTKOSTEN", message: UNTER_SELBSTKOSTEN_TEXT });
+    const r = await uebersteuern(
+      "ws",
+      "deal1",
+      1,
+      { art: "festpreis", key: "preis", wert: 980, grund: `${UNTER_SELBSTKOSTEN_TEXT}. Preis direkt eingegeben (980,00 €)` },
+      MENSCH,
+      t.deps
+    );
+    const u = r.version.overrides.find((x) => x.art === "festpreis" && x.key === "preis");
+    expect(u).toMatchObject({ wert: 980, autor: { userId: "usr_1", quelle: "mensch" } });
+    expect(u?.grund).toContain(UNTER_SELBSTKOSTEN_TEXT);
+    expect(u?.zeit).toMatch(/^\d{4}-\d{2}-\d{2}T/);
+    expect(r.version.priceCents).toBe(98000);
+  });
+
+  it("Einsatz 3 × 6 h rechnet die Selbstkosten mit dem Satz und der KV nennt 3 Personen", async () => {
+    const t = aufbau();
+    const basis = ergebnis(1800);
+    basis.team = { groesse: 6, quelle: "arbeitstag" };
+    basis.preis = { ...basis.preis!, festpreis: 1800, selbstkosten: 1395.61 };
+    basis.kosten = {
+      selbstkosten: 1395.61,
+      posten: [
+        { key: "personal.arbeit", bezeichnung: "Personal Arbeit", menge: 35.3, einheit: "Std", satz: 32.5, betrag: 1147.25 },
+        { key: "personal.fahrt", bezeichnung: "Personal Fahrt", menge: 11.11, einheit: "Std", satz: 15, betrag: 166.65 },
+        { key: "fahrzeug.sprinter.miete", bezeichnung: "Sprinter kurz L2H2: Miete", menge: 2, einheit: "Tag", satz: 80, betrag: 160 },
+      ],
+    };
+    basis.fahrtAufschluesselung = {
+      anfahrt: { km: 5, min: 10, quelle: "google" },
+      strecke: { km: 12, min: 80.8, quelle: "google" },
+      rueckfahrt: { km: 5, min: 10, quelle: "google" },
+      fahrten: 1,
+      wege: 1,
+      fahrtMin: 100.8,
+    };
+    t.setzeAntwort({ ok: true, ergebnis: basis });
+    await entwurfHolenOderAnlegen("ws", "deal1", MENSCH, t.deps);
+    await expect(
+      uebersteuern("ws", "deal1", 1, { art: "einsatz", key: "fest", wert: { personen: 3, stunden: 6, tage: 1, fahrzeuge: ["sprinter"], puffer: false }, grund: "Einsatz" }, AGENT, t.deps)
+    ).rejects.toMatchObject({ code: "EINSATZ_NUR_MENSCH" });
+    const r = await uebersteuern(
+      "ws",
+      "deal1",
+      1,
+      { art: "einsatz", key: "fest", wert: { personen: 3, stunden: 6, tage: 1, fahrzeuge: ["sprinter"], puffer: false }, grund: "Einsatz fest vorgegeben: 3 Personen × 6 h" },
+      MENSCH,
+      t.deps
+    );
+    expect(r.version.rechnerResult?.team?.groesse).toBe(6);
+    const gezeigt = ergebnisMitEinsatz(r.version.rechnerResult!, { personen: 3, stunden: 6, tage: 1, fahrzeuge: ["sprinter"], puffer: false });
+    expect(gezeigt.kosten?.selbstkosten).toBe(585 + 75.6 + 80);
+    expect(gezeigt.team?.groesse).toBe(3);
+    const gesperrt = await sperren("ws", "deal1", 1, MENSCH, {}, t.deps);
+    const kv = vi.mocked(t.speicher.sperrenUndAngebot).mock.calls.at(-1)?.[4] as { description: string }[];
+    expect(kv[0]?.description).toContain("3 Personen");
+    expect(kv[0]?.description).not.toContain("6 Personen");
+    expect(gesperrt.version.kvItems[0]?.description).toContain("3 Personen");
   });
 });
 

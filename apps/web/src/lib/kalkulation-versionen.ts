@@ -30,6 +30,7 @@ import {
   type ZuschlagKey,
 } from "@/lib/entruempelung-zuschlaege";
 import { kvBausteine, type HebelArt, type KvPosten } from "@/services/rechner/kv-posten";
+import { normalisiereEinsatz, type EinsatzFest } from "@/lib/einsatz-fest";
 import { MARGE_HART_MAX_PROZENT, MARGE_HART_MIN_PROZENT, margeErlaubt } from "@/services/rechner/marge";
 import { zugangAusTitel } from "@/services/rechner/zugang";
 
@@ -116,7 +117,9 @@ export type UebersteuerungsArt =
   /** Fester Kundenpreis in Euro. Die Marge ergibt sich daraus und der Preis bleibt stehen. */
   | "festpreis"
   /** KV trotz fehlender Belade- oder Entladeadresse, mit Grund. Geht nicht an den Rechner. */
-  | "adresse_risiko";
+  | "adresse_risiko"
+  /** Personen, Stunden, Fahrzeuge und Tage. Ersetzt die Annahmen des Rechners, geht nicht an ihn. */
+  | "einsatz";
 
 /** Wert von Paket- und Tagespreis (Euro); ohne Bezeichnung, damit Leser von Posten-Werten weiter passen. */
 export interface PreisWert {
@@ -176,7 +179,7 @@ export interface Uebersteuerung {
   key: string;
   rechnerwert: number | string | boolean | null;
   /** Paket- und Tagespreis: `{ betrag }` in Euro; Darstellung und Preismodus als Text; Position: Korrektur. */
-  wert: number | string | boolean | PostenWert | PreisWert | PositionWert | MontageWert | null;
+  wert: number | string | boolean | PostenWert | PreisWert | PositionWert | MontageWert | EinsatzFest | null;
   /** Plan 15 (Bauteil 13): Migration 0065 hat den Altschlüssel `kartons` (Einpackservice) zu `umzugskartons` umgedeutet. */
   umgedeutet?: "kartons";
   grund: string;
@@ -219,6 +222,7 @@ const ARTEN: readonly UebersteuerungsArt[] = [
   "kv_einrechnen",
   "festpreis",
   "adresse_risiko",
+  "einsatz",
 ];
 /** Arten aus Plan 5b: nur mit dem Firmen-Schalter, keine außer `preismodus` geht an den Rechner. */
 export const PLAN5_ARTEN: ReadonlySet<UebersteuerungsArt> = new Set(["paketpreis", "tagespreis", "kv_darstellung", "preismodus"]);
@@ -504,6 +508,13 @@ export function pruefeUebersteuerung(e: { art: string; key: string; wert: unknow
       if (e.wert !== null && e.wert !== true) throw new UebersteuerungFehler("Adresse-Risiko muss bestätigt sein");
       if (e.wert === true && grund.length < 3) throw new UebersteuerungFehler("Grund fehlt");
       return { art, key, wert: e.wert, grund };
+    }
+    case "einsatz": {
+      if (key !== "fest") throw new UebersteuerungFehler("Einsatz: Schlüssel muss fest sein");
+      if (e.wert === null) return { art, key, wert: null, grund };
+      const n = normalisiereEinsatz(e.wert);
+      if (!n.ok) throw new UebersteuerungFehler(n.meldung);
+      return { art, key, wert: n.wert, grund };
     }
   }
 }
@@ -973,6 +984,8 @@ export function rechnerwertFuer(
       return ergebnis?.preis?.festpreis ?? null;
     case "adresse_risiko":
       return null;
+    case "einsatz":
+      return ergebnis?.team?.groesse ?? null;
   }
 }
 

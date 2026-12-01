@@ -36,6 +36,13 @@ import {
   type ZuschlagKey,
 } from "@/lib/entruempelung-zuschlaege";
 import { postenJeWahl } from "@/services/rechner/wahl-posten";
+import {
+  arbeitsstundenSchaetzung,
+  einsatzAus,
+  ergebnisMitEinsatz,
+  fahrzeugWahl,
+  type EinsatzFest,
+} from "./einsatz-fest";
 import { datumKurz, euroText, tagKurz, uhrzeitKurz, volumenText } from "./anzeige";
 import { umzugsgutZustaendigkeit } from "./umzugsgut-zustaendigkeit";
 import {
@@ -75,7 +82,7 @@ import {
   type AdressInfo,
   type FahrtAnsicht,
 } from "./kalkulation-annahmen";
-import { ORT_STRECKE_TEXT, type AnnahmenKasten, type PositionOhneKatalog } from "./kalkulation-p15";
+import { ORT_STRECKE_TEXT, UNTER_SELBSTKOSTEN_TEXT, type AnnahmenKasten, type PositionOhneKatalog } from "./kalkulation-p15";
 import { ortsPaar } from "./ortsstrecke";
 import { inventarListe, type InventarListe } from "./kalkulation-inventar";
 
@@ -138,6 +145,23 @@ export interface SelbstkostenGruppe {
   unterzeilen: SelbstkostenUnterzeile[];
 }
 
+/** Formular „Einsatz fest vorgeben“ unter den Arbeitsstunden. */
+export interface EinsatzFormular {
+  aktiv: boolean;
+  personen: number;
+  stunden: number;
+  tage: number;
+  puffer: boolean;
+  /** Gewählte Gruppenschlüssel. */
+  fahrzeuge: string[];
+  wahl: { key: string; name: string }[];
+  /** Arbeitsstunden des Rechners sind nur eine Schätzung. */
+  schaetzung: string | null;
+  /** Der Rechner will mehr Leute. Nur ein Hinweis. */
+  hinweis: string | null;
+  satzArbeit: number | null;
+}
+
 export interface SelbstkostenAnsicht {
   gruppen: SelbstkostenGruppe[];
   /** Plan 15 (Bauteile 9, 12): Fahrt je Strecke für Unterzeilen und Routen-Popup; null ohne neuen Rechner. */
@@ -147,6 +171,7 @@ export interface SelbstkostenAnsicht {
   versicherungCent: number | null;
   selbstkostenCent: number;
   tarifText: string | null;
+  einsatz: EinsatzFormular | null;
 }
 
 export interface MargeAnsicht {
@@ -913,6 +938,14 @@ function grundlageAnsicht(v: VersionsZeile, rest: AnsichtRest): GrundlageAnsicht
   const teamHinweis = teamHinweisAusVersion(v);
   const teamVorgabe = zahl(k.wert("team"));
   const team = teamHinweis && e?.team?.groesse != null ? e.team.groesse : teamVorgabe;
+  const einsatz = einsatzAus(v.overrides ?? []);
+  const einsatzNamen = einsatz
+    ? fahrzeugWahl(e).filter((g) => einsatz.fahrzeuge.some((f) => f === g.key || f === g.name)).map((g) => g.name)
+    : [];
+  const einsatzHinweis =
+    einsatz && e?.team && e.team.groesse !== einsatz.personen
+      ? `${teamGrund(e) ?? `Rechner rechnet ${GANZ.format(e.team.groesse)} Personen`}. Nicht verwendet.`
+      : null;
   const option = e?.fahrzeugoptionen?.find((o) => o.id === e.empfehlungOptionId) ?? null;
   const termin = text(k.wert("termin"));
 
@@ -996,10 +1029,24 @@ function grundlageAnsicht(v: VersionsZeile, rest: AnsichtRest): GrundlageAnsicht
     {
       key: "team",
       label: "Team",
-      wert: team === null ? "offen" : personenText(team),
-      herkunft: [k.herkunft("team")],
-      warum: [teamHinweis, teamGrund(e), option ? `${option.name} · ${option.fahrten} ${option.fahrten === 1 ? "Tour" : "Touren"}` : null].filter(Boolean).join(" · ") || null,
-      bearbeitet: k.bearbeitet(["team"]),
+      wert: einsatz ? personenText(einsatz.personen) : team === null ? "offen" : personenText(team),
+      herkunft: einsatz ? [{ art: "MANUELL", text: "VON HAND" }] : [k.herkunft("team")],
+      warum: einsatz
+        ? [
+            `von Hand vorgegeben: ${personenText(einsatz.personen)} × ${KOMMA1.format(einsatz.stunden)} h`,
+            einsatzNamen.length > 0 ? einsatzNamen.join(" + ") : null,
+            einsatz.tage === 1 ? "1 Tag" : `${einsatz.tage} Tage`,
+            einsatzHinweis,
+          ]
+            .filter(Boolean)
+            .join(" · ")
+        : [teamHinweis, teamGrund(e), option ? `${option.name} · ${option.fahrten} ${option.fahrten === 1 ? "Tour" : "Touren"}` : null].filter(Boolean).join(" · ") || null,
+      bearbeitet: einsatz
+        ? (() => {
+            const u = wirksameUebersteuerungen(v.overrides ?? []).find((x) => x.art === "einsatz" && x.key === "fest");
+            return u ? { von: autorName(u.autor, rest.namen), am: zeitpunktText(u.zeit), grund: u.grund } : null;
+          })()
+        : k.bearbeitet(["team"]),
       felder: [feld("team", "Team", "ganzzahl", k)],
     },
     fahrtZeile(e, anfrage, k),
@@ -1130,8 +1177,34 @@ function formelVon(p: Posten): string | null {
   return `${KOMMA2.format(p.menge)} ${p.einheit} × ${KOMMA2.format(p.satz)} €`;
 }
 
+function einsatzFormular(roh: RechnerErgebnis, einsatz: EinsatzFest | null): EinsatzFormular {
+  const wahl = fahrzeugWahl(roh);
+  const team = roh.team?.groesse ?? null;
+  const arbeitH = (roh.kosten?.personalStunden?.arbeitPm ?? 0) / 60;
+  const stunden = team && team > 0 && arbeitH > 0 ? Math.round((arbeitH / team) * 10) / 10 : 6;
+  const satz = roh.kosten?.posten?.find((p) => p.key === "personal.arbeit")?.satz ?? null;
+  const hinweis =
+    einsatz && team !== null && team !== einsatz.personen
+      ? `Rechner rechnet ${GANZ.format(team)} Personen. Nicht verwendet.`
+      : null;
+  return {
+    aktiv: einsatz !== null,
+    personen: einsatz?.personen ?? team ?? 2,
+    stunden: einsatz?.stunden ?? stunden,
+    tage: einsatz?.tage ?? roh.zeiten?.einsatztage ?? 1,
+    puffer: einsatz?.puffer ?? (roh.kosten?.personalStunden?.pufferProzent ?? 0) > 0,
+    fahrzeuge: einsatz?.fahrzeuge ?? wahl.map((g) => g.key),
+    wahl: wahl.map((g) => ({ key: g.key, name: g.name })),
+    schaetzung: arbeitsstundenSchaetzung(roh),
+    hinweis,
+    satzArbeit: satz != null && satz > 0 ? satz : null,
+  };
+}
+
 function selbstkostenAnsicht(v: VersionsZeile, namen: Record<string, string>): SelbstkostenAnsicht {
-  const e = v.rechnerResult;
+  const roh = v.rechnerResult ?? null;
+  const einsatz = einsatzAus(v.overrides ?? []);
+  const e = roh && einsatz ? ergebnisMitEinsatz(roh, einsatz) : roh;
   const alle = e?.kosten?.posten ?? [];
   const markiert = new Map((v.costLines ?? []).map((c) => [c.key, c.uebersteuert]));
   const zeilen = alle.map((p, i) => {
@@ -1217,7 +1290,13 @@ function selbstkostenAnsicht(v: VersionsZeile, namen: Record<string, string>): S
         team && team > 0 ? `${KOMMA1.format(ps.personenH / team)} h je Person` : stundenText(ps.personenH)
       );
       const hinweis = teamHinweisAusVersion(v);
-      if (hinweis) u("arbeit.team", hinweis, team && team > 0 ? `${GANZ.format(team)} Personen` : "");
+      if (hinweis && !einsatz) u("arbeit.team", hinweis, team && team > 0 ? `${GANZ.format(team)} Personen` : "");
+      if (einsatz) {
+        u("arbeit.vorgabe", "von Hand vorgegeben", `${GANZ.format(einsatz.personen)} × ${KOMMA1.format(einsatz.stunden)} h`, true);
+        if (roh?.team && roh.team.groesse !== einsatz.personen) {
+          u("arbeit.rechner", `Rechner rechnet ${GANZ.format(roh.team.groesse)} Personen. Nicht verwendet.`, "", false);
+        }
+      }
     }
     for (const z of wirksameUebersteuerungen(v.overrides ?? [])) {
       if (z.art !== "zeitposten" || !z.wert || typeof z.wert !== "object") continue;
@@ -1274,13 +1353,16 @@ function selbstkostenAnsicht(v: VersionsZeile, namen: Record<string, string>): S
     versicherungCent: vers ? summeCent(vers) : null,
     selbstkostenCent: cent(e?.kosten?.selbstkosten ?? 0),
     tarifText: tarif ? `Tarif v${tarif.version} · Sätze aus Einstellungen` : null,
+    einsatz: roh ? einsatzFormular(roh, einsatz) : null,
   };
 }
 
 // ─── Marge und Preis ──────────────────────────────────────────────────────────
 
 function margeAnsicht(v: VersionsZeile, namen: Record<string, string>): MargeAnsicht {
-  const e = v.rechnerResult;
+  const roh = v.rechnerResult;
+  const einsatz = einsatzAus(v.overrides ?? []);
+  const e = roh && einsatz ? ergebnisMitEinsatz(roh, einsatz) : roh;
   const p = e?.preis;
   const vorschlag = p?.margeVorschlag ?? e?.margeVorschlag ?? null;
   const ueber = wirksameUebersteuerungen(v.overrides ?? []).filter((u) => u.art === "marge").at(-1);
@@ -1392,7 +1474,8 @@ function postenHebel(
 }
 
 function kvAnsicht(v: VersionsZeile, rest: AnsichtRest): { kv: KvAnsicht | null; kvFehler: string | null } {
-  const e = v.rechnerResult;
+  const vorgabe = einsatzAus(v.overrides ?? []);
+  const e = v.rechnerResult && vorgabe ? ergebnisMitEinsatz(v.rechnerResult, vorgabe) : v.rechnerResult;
   const kvOpts = {
     einPosten: kvDarstellungAus(v.overrides ?? []) === "ein_posten",
     einrechnen: einrechnenAus(v.overrides ?? []),
@@ -1546,7 +1629,9 @@ function anpassungText(u: AlteUebersteuerung, v: VersionsZeile): string {
     case "kv_einrechnen":
       return `${HEBEL_TEXT[u.key as HebelArt] ?? u.key}: ${u.wert === true ? "einrechnen, nicht einzeln zeigen" : "wieder einzeln"}`;
     case "festpreis":
-      return `Festpreis: ${euroText(cent(zahl(u.wert) ?? 0))}`;
+      return `Festpreis: ${euroText(cent(zahl(u.wert) ?? 0))}${u.grund.includes(UNTER_SELBSTKOSTEN_TEXT) ? ` · ${UNTER_SELBSTKOSTEN_TEXT}` : ""}`;
+    case "einsatz":
+      return u.grund;
     case "adresse_risiko":
       return u.grund === ORT_STRECKE_TEXT ? ORT_STRECKE_TEXT : `KV ohne Adresse: ${u.grund}`;
     case "montage": {

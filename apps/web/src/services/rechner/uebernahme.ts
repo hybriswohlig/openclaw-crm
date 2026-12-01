@@ -146,6 +146,8 @@ export function angebotsUebernahme(
   let preis: number = basisPreis;
   let selbstkosten: number | null = spanne?.selbstkostenBis ?? p?.selbstkosten ?? ergebnis.kosten?.selbstkosten ?? null;
   let spanneVon: number | null = spanne?.festpreisVon ?? null;
+  const endpreis = opts.endpreis ?? null;
+  if (endpreis !== null && (!Number.isFinite(endpreis) || endpreis <= 0)) return { ok: false, fehler: "Ungültiger Preis." };
   if (m !== null) {
     if (p?.rundungEur == null || (spanne ? spanne.selbstkostenBis == null : p.selbstkosten == null)) {
       return { ok: false, fehler: "Kalkulation veraltet, bitte neu rechnen." };
@@ -153,13 +155,16 @@ export function angebotsUebernahme(
     selbstkosten = spanne ? spanne.selbstkostenBis! : p.selbstkosten!;
     preis = preisBeiMarge(selbstkosten, m, p.rundungEur);
     if (spanne && spanne.selbstkostenVon != null) spanneVon = preisBeiMarge(spanne.selbstkostenVon, m, p.rundungEur);
-  } else if (selbstkosten != null && selbstkosten > 0 && p?.rundungEur != null && preis < preisBeiMarge(selbstkosten, MARGE_HART_MIN_PROZENT, p.rundungEur)) {
+  } else if (
+    endpreis === null &&
+    selbstkosten != null &&
+    selbstkosten > 0 &&
+    p?.rundungEur != null &&
+    preis < preisBeiMarge(selbstkosten, MARGE_HART_MIN_PROZENT, p.rundungEur)
+  ) {
     return { ok: false, fehler: "Preis liegt unter den Selbstkosten, bitte neu rechnen." };
   }
   const margeGewaehlt = m ?? (spanne ? spanne.margeProzent ?? null : null) ?? p?.margeWirksamProzent ?? null;
-
-  const endpreis = opts.endpreis ?? null;
-  if (endpreis !== null && (!Number.isFinite(endpreis) || endpreis <= 0)) return { ok: false, fehler: "Ungültiger Preis." };
   const kv = kvBausteine({
     festpreis: endpreis ?? preis,
     ergebnis,
@@ -170,10 +175,10 @@ export function angebotsUebernahme(
     zusammenklappen: opts.einPosten ? "immer" : "nie",
     einrechnen: opts.einrechnen,
   });
-  // Nie unter Selbstkosten, auch nicht mit Vorgabe oder "ohne …": gemessen an den
-  // Selbstkosten ohne die weggelassenen Leistungen (nicht am gesenkten Verkaufspreis).
-  // Unter 30 % Marge ist erlaubt (18.11.), die Ansicht warnt.
+  // Unter 30 % Marge ist erlaubt (18.11.), die Ansicht warnt. Ein fest vorgegebener
+  // Preis (Preis direkt, mit Bestätigung unter den Selbstkosten) bleibt stehen.
   if (
+    endpreis === null &&
     selbstkosten != null &&
     selbstkosten > 0 &&
     p?.rundungEur != null &&

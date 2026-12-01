@@ -65,7 +65,7 @@ describe("ansichtAus: Kopf und Versionen", () => {
     expect(a.version).toEqual({
       nummer: 2, status: "entwurf", bearbeitbar: true, gesperrtText: null, veraltet: false, veraltetGrund: null, fehler: null,
       tarif: "Tarif v1", kvDokument: null, kvErstellbar: false, kvErzeugung: { art: "keins" }, sperrbar: true, sperrGrund: null, preisModus: "fest", modusWechsel: false, renderer: "vps",
-      adresseFehlt: { beladen: false, entladen: false },
+      adresseFehlt: { beladen: false, entladen: false }, nurOrt: false,
     });
     expect(ansichtAus(weberVersion(), rest({ renderer: "crm" })).version.renderer).toBe("crm");
   });

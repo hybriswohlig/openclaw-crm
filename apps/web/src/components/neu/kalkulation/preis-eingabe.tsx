@@ -22,7 +22,7 @@ export function PreisEingabe({
   marge: MargeAnsicht;
   aktuellCent: number | null;
   gesperrt: boolean;
-  onUebernehmen: (prozent: number, preisCent: number) => Promise<boolean>;
+  onUebernehmen: (prozent: number, preisCent: number, opts?: { unterSelbstkosten?: boolean }) => Promise<boolean>;
 }) {
   const id = useId();
   const [text, setText] = useState("");
@@ -34,7 +34,7 @@ export function PreisEingabe({
   async function absenden() {
     if (!ergebnis?.ok || gleich || gesperrt || laeuft) return;
     setLaeuft(true);
-    const ok = await onUebernehmen(ergebnis.prozent, ergebnis.preisCent);
+    const ok = await onUebernehmen(ergebnis.prozent, ergebnis.preisCent, { unterSelbstkosten: ergebnis.unterSelbstkosten });
     setLaeuft(false);
     if (ok) setText("");
   }
@@ -64,13 +64,13 @@ export function PreisEingabe({
           aria-describedby={`${id}-info`}
         />
         <GlassButton type="submit" size="sm" disabled={gesperrt || laeuft || !ergebnis?.ok || gleich}>
-          {laeuft ? "Speichert …" : ergebnis?.ok && ergebnis.warnung ? "Trotzdem übernehmen" : "Übernehmen"}
+          {laeuft ? "Speichert …" : ergebnis?.ok && ergebnis.unterSelbstkosten ? "Unter Selbstkosten, eigenes Risiko" : ergebnis?.ok && ergebnis.warnung ? "Trotzdem übernehmen" : "Übernehmen"}
         </GlassButton>
       </div>
       <p id={`${id}-info`} className="kalk-preis-eingabe-info" data-fehler={ergebnis && !ergebnis.ok ? "" : undefined} aria-live="polite">
         {ergebnis === null
           ? grenzen
-            ? `Üblich von ${euro(grenzen.minCent)} (30 %) bis ${euro(grenzen.maxCent)} (60 %). Unter den Selbstkosten (${euro(Math.round(marge.selbstkostenEur * 100))}) geht es nicht. Der Festpreis bleibt, auch wenn Team oder Kosten sich ändern.`
+            ? `Üblich von ${euro(grenzen.minCent)} (30 %) bis ${euro(grenzen.maxCent)} (60 %). Unter den Selbstkosten (${euro(Math.round(marge.selbstkostenEur * 100))}) mit einem Klick, auf eigenes Risiko. Der Festpreis bleibt, auch wenn Team oder Kosten sich ändern.`
             : "Erst rechnen lassen, dann geht der Preis."
           : ergebnis.ok
             ? `${gleich ? "Das ist schon der Preis. " : ""}Festpreis ${euro(ergebnis.preisCent)}, Marge ${PROZENT.format(ergebnis.prozent)} %, Gewinn ${euro(ergebnis.gewinnCent)}. Der Preis bleibt, auch wenn Team oder Kosten sich ändern.`

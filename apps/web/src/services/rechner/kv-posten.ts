@@ -506,7 +506,8 @@ export function kvBausteine(input: {
   // Die gerechnete Teamgröße gewinnt. Eine Fahrzeugoption kann die Vorgabe
   // wiederholen, während der Rechner mit einer anderen Größe (Arbeitstag) rechnet.
   const team = e.team?.groesse ?? option?.teamgroesse ?? null;
-  const fahrzeugUmzug = option && /lkw/i.test(option.name) ? "LKW" : "Transporter";
+  // Einsatz fest vorgeben trägt die gewählten Fahrzeuge unter der Id „einsatz“.
+  const fahrzeugUmzug = option?.id === "einsatz" && option.name ? option.name : option && /lkw/i.test(option.name) ? "LKW" : "Transporter";
   const fahrzeug = istEntruempelung ? (option?.name ?? "Fahrzeug") : fahrzeugUmzug;
   const kernText = istKueche
     ? `Montageteam${team ? ` (${team} Monteure)` : ""}, inkl. Anfahrt, Werkzeug und Kleinmaterial${an(anfrage, "kueche_hochtragen") ? ", Tragen zum Einbauort" : ""}`

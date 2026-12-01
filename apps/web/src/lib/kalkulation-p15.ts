@@ -97,6 +97,12 @@ export const ORT_STRECKE_TEXT = "Nur Orte bekannt, Strecke von Ortsmitte zu Orts
 /** Markierung der Fahrstrecke von Ortsmitte zu Ortsmitte. */
 export const ORT_OHNE_STRASSE = "Ort, keine genaue Adresse";
 
+/**
+ * Ein Klick, wenn „Preis direkt“ unter den Selbstkosten liegt.
+ * Der Wortlaut ist der Vertrag für den Knopf, die 409 und den gespeicherten Grund.
+ */
+export const UNTER_SELBSTKOSTEN_TEXT = "Unter Selbstkosten, eigenes Risiko";
+
 // ─── Bauteil 6: KV-Posten-Werkzeug ───────────────────────────────────────────
 
 export const KURZGRUENDE = ["Kunde macht selbst", "nicht nötig", "anders vereinbart"] as const;

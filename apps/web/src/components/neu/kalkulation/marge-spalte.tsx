@@ -31,7 +31,7 @@ import { HebelAusDialog } from "./hebel-aus-dialog";
 import { PaketeSchalter } from "./pakete-schalter";
 import { PaketeZeileKasten } from "@/components/neu/kv-danach/pakete-zeile";
 import type { HebelArt } from "@/services/rechner/kv-posten";
-import { ADRESSE_CHAT_TEXT, ADRESSE_FEHLT_TEXT, ORT_STRECKE_TEXT } from "@/lib/kalkulation-p15";
+import { ADRESSE_CHAT_TEXT, ADRESSE_FEHLT_TEXT, ORT_STRECKE_TEXT, UNTER_SELBSTKOSTEN_TEXT } from "@/lib/kalkulation-p15";
 import {
   sperrAusgang,
   sperrKoerper,
@@ -187,7 +187,7 @@ export function MargeSpalte({ ansicht, kontext }: { ansicht: KalkulationsAnsicht
   }
 
   /** Preis direkt eingegeben: gespeichert wird der Euro-Betrag, die Marge ergibt sich daraus. */
-  function preisUebernehmen(_prozent: number, preisCent: number): Promise<boolean> {
+  function preisUebernehmen(_prozent: number, preisCent: number, opts?: { unterSelbstkosten?: boolean }): Promise<boolean> {
     if (timer.current) clearTimeout(timer.current);
     timer.current = null;
     ausstehend.current = null;
@@ -195,9 +195,12 @@ export function MargeSpalte({ ansicht, kontext }: { ansicht: KalkulationsAnsicht
     setEntwurf(null);
     setSpeichert(true);
     const preisEur = Math.round(preisCent) / 100;
+    const grund = opts?.unterSelbstkosten
+      ? `${UNTER_SELBSTKOSTEN_TEXT}. Preis direkt eingegeben (${euro(preisCent)})`
+      : `Preis direkt eingegeben (${euro(preisCent)})`;
     return uebersteuern([
       { art: "marge", key: "marge", wert: null, grund: "Preis direkt ersetzt die Marge" },
-      { art: "festpreis", key: "preis", wert: preisEur, grund: `Preis direkt eingegeben (${euro(preisCent)})` },
+      { art: "festpreis", key: "preis", wert: preisEur, grund },
     ]).then((r) => {
       setSpeichert(false);
       if (!r.ok) toast.error("Preis konnte nicht gespeichert werden.", { description: r.message });

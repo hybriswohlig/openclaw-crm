@@ -5,6 +5,7 @@
  * Rein, ohne React.
  */
 import type { MargeAnsicht } from "@/lib/kalkulations-ansicht";
+import { UNTER_SELBSTKOSTEN_TEXT } from "@/lib/kalkulation-p15";
 import { MARGE_HART_MAX_PROZENT, MARGE_HART_MIN_PROZENT, MARGE_MAX_PROZENT, MARGE_MIN_PROZENT, margeAusPreisUndKosten, margeWarnung, preisBeiMarge } from "@/services/rechner/marge";
 import { zahlAus } from "./preis-logik";
 
@@ -39,6 +40,8 @@ export type PreisEingabeErgebnis =
       abweichend: boolean;
       /** Außerhalb 30 bis 60 %: Hinweis, übernehmen geht trotzdem. */
       warnung: string | null;
+      /** Unter den Selbstkosten: ein Klick mit `UNTER_SELBSTKOSTEN_TEXT`, dann gespeichert. */
+      unterSelbstkosten: boolean;
     }
   | { ok: false; meldung: string };
 
@@ -48,8 +51,8 @@ const euroText = (c: number) => EURO.format(c / 100);
 /**
  * Festpreis und abgeleitete Marge zu einem eingegebenen Kundenpreis. Der Betrag
  * bleibt auf den Cent genau stehen. Außerhalb 30 bis 60 % und unter dem
- * Mindestpreis des Rechners eine Warnung, unter den Selbstkosten und über 90 %
- * eine Meldung mit Grenze.
+ * Mindestpreis des Rechners eine Warnung. Unter den Selbstkosten eine starke
+ * Warnung und ein Klick (`unterSelbstkosten`). Über 90 % eine Meldung mit Grenze.
  */
 export function margeAusPreis(m: M, eingabe: string): PreisEingabeErgebnis {
   const eur = zahlAus(eingabe);
@@ -59,14 +62,16 @@ export function margeAusPreis(m: M, eingabe: string): PreisEingabeErgebnis {
   const zielCent = cent(zwei(eur));
   const ziel = zielCent / 100;
   const prozent = margeAusPreisUndKosten(ziel, s);
-  if (prozent === null || prozent < 0) return { ok: false, meldung: `Unter den Selbstkosten. Mindestens ${euroText(cent(s))}.` };
+  if (prozent === null) return { ok: false, meldung: "Bitte einen Preis in Euro eingeben, z. B. 2.450." };
   if (prozent > MARGE_HART_MAX_PROZENT) {
     const max = zwei(s / (1 - MARGE_HART_MAX_PROZENT / 100));
     return { ok: false, meldung: `Über ${MARGE_HART_MAX_PROZENT} % Marge. Höchstens ${euroText(cent(max))}.` };
   }
-  const teile = [margeWarnung(prozent), m.mindestpreisEur != null && ziel < m.mindestpreisEur ? `Unter dem Mindestpreis des Rechners (${euroText(cent(m.mindestpreisEur))}).` : null].filter(
-    (t): t is string => !!t
-  );
+  const unterSelbstkosten = prozent < 0;
+  const teile = [
+    unterSelbstkosten ? UNTER_SELBSTKOSTEN_TEXT : margeWarnung(prozent),
+    m.mindestpreisEur != null && ziel < m.mindestpreisEur ? `Unter dem Mindestpreis des Rechners (${euroText(cent(m.mindestpreisEur))}).` : null,
+  ].filter((t): t is string => !!t);
   return {
     ok: true,
     prozent,
@@ -76,5 +81,6 @@ export function margeAusPreis(m: M, eingabe: string): PreisEingabeErgebnis {
     aufgerundet: false,
     abweichend: false,
     warnung: teile.length > 0 ? teile.join(" ") : null,
+    unterSelbstkosten,
   };
 }

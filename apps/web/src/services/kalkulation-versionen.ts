@@ -67,7 +67,8 @@ import {
 import type { AngebotsEingabe, Quotation } from "@/services/quotations";
 import { meldeKorrektur, rufeRechner, type RechnerAntwort, type RechnerErgebnis } from "@/services/rechner/client";
 import { adressenZumSperren, fehlendeAdressen, teamAbweichungText } from "@/lib/kalkulation-annahmen";
-import { ADRESSE_CHAT_TEXT, ADRESSE_RISIKO_TEXT, ORT_STRECKE_TEXT } from "@/lib/kalkulation-p15";
+import { einsatzAus, ergebnisMitEinsatz, selbstkostenNachEinsatz } from "@/lib/einsatz-fest";
+import { ADRESSE_CHAT_TEXT, ADRESSE_RISIKO_TEXT, ORT_STRECKE_TEXT, UNTER_SELBSTKOSTEN_TEXT } from "@/lib/kalkulation-p15";
 import { mitOrtsstrecke, ortsPaar } from "@/lib/ortsstrecke";
 import { eingabeHash, mitEinsatzFeldern, mitPlan5Feldern, rechnerAnfrageAus, type LeadDaten, type RechnerAnfrage } from "@/services/rechner/eingabe";
 import { fahrzeugWahlWeicht, naechsteFahrzeugAnfrage } from "@/services/rechner/entruempelung-fahrzeug";
@@ -155,6 +156,10 @@ export type VersionsFehlerCode =
   | "ORT_STRECKE"
   /** Team-Vorgabe und gerechnete Größe weichen ab. Sperren erst nach Bestätigung. */
   | "TEAM_ABWEICHUNG"
+  /** Preis direkt unter den Selbstkosten, ohne den Bestätigungssatz. */
+  | "UNTER_SELBSTKOSTEN"
+  /** Einsatz fest vorgeben setzt nur ein Mensch. */
+  | "EINSATZ_NUR_MENSCH"
   /** Plan 16: ein verschicktes Angebot ändert (sperrt) nur ein Mensch. */
   | "AENDERUNG_NUR_MENSCH"
   | Plan5FehlerCode;
@@ -164,6 +169,8 @@ const FEHLER_STATUS: Record<VersionsFehlerCode, number> = {
   ADRESSE_FEHLT: 409,
   ORT_STRECKE: 409,
   TEAM_ABWEICHUNG: 409,
+  UNTER_SELBSTKOSTEN: 409,
+  EINSATZ_NUR_MENSCH: 409,
   AENDERUNG_NUR_MENSCH: 409,
   RECHNER_FEHLER: 409,
   PAKETE: 409,
@@ -868,6 +875,15 @@ export async function uebersteuern(
   const lead = await leadOderFehler(ws, deal, d);
   const kontext = await kontextLaden(ws, deal, d);
   if (PLAN5_ARTEN.has(geprueft.art)) pruefePlan5Art(geprueft.art, kontext.schalter, autor);
+  if (geprueft.art === "einsatz" && autor.quelle === "agent") {
+    throw new VersionsFehler("EINSATZ_NUR_MENSCH", "Den Einsatz gibt nur ein Mensch vor.");
+  }
+  if (geprueft.art === "festpreis" && typeof geprueft.wert === "number" && angefragt.rechnerResult) {
+    const kosten = selbstkostenNachEinsatz(angefragt.rechnerResult, einsatzAus(angefragt.overrides));
+    if (kosten !== null && kosten > 0 && geprueft.wert < kosten - 0.001 && !geprueft.grund.includes(UNTER_SELBSTKOSTEN_TEXT)) {
+      throw new VersionsFehler("UNTER_SELBSTKOSTEN", UNTER_SELBSTKOSTEN_TEXT);
+    }
+  }
 
   for (let versuch = 0; ; versuch++) {
     let ziel = angefragt;
@@ -967,7 +983,7 @@ export async function uebersteuern(
 
     // Zurücknehmen (wert null) heißt: Rechnerwert gilt; das ist keine Korrektur. Die Marge,
     // Paket- und Tagespreise meldet erst das Sperren; Darstellung und Preismodus nie.
-    if (neue.wert !== null && neue.art !== "marge" && neue.art !== "festpreis" && neue.art !== "kv_einrechnen" && neue.art !== "adresse_risiko" && !PLAN5_ARTEN.has(neue.art)) {
+    if (neue.wert !== null && neue.art !== "marge" && neue.art !== "festpreis" && neue.art !== "kv_einrechnen" && neue.art !== "adresse_risiko" && neue.art !== "einsatz" && !PLAN5_ARTEN.has(neue.art)) {
       const tarif = ziel.tariff ?? gespeichert.tariff;
       meldeImHintergrund(d, {
         crm_deal_record_id: deal,
@@ -990,7 +1006,7 @@ export async function uebersteuern(
   }
 }
 
-const OHNE_RECHNER: ReadonlySet<string> = new Set(["paketpreis", "tagespreis", "kv_darstellung", "kv_einrechnen", "festpreis", "adresse_risiko"]);
+const OHNE_RECHNER: ReadonlySet<string> = new Set(["paketpreis", "tagespreis", "kv_darstellung", "kv_einrechnen", "festpreis", "adresse_risiko", "einsatz"]);
 
 /**
  * Plan 16 (Entscheidung Inhaber, Review M3): die Marge der alten Version gilt im Änderungsentwurf
@@ -1408,8 +1424,9 @@ export async function sperren(
   const bestaetigtSpanne = body.bestaetigtSpanne === true || modus === "stunden";
   const jetzt = d.jetzt();
   const abFirmensitz = await kundenstreckeFuerUebernahme(v.rechnerRequest).catch(() => null);
+  const gezeigt = einsatzAus(v.overrides);
   const u = angebotsUebernahme(
-    { result: v.rechnerResult, request: v.rechnerRequest },
+    { result: gezeigt ? ergebnisMitEinsatz(v.rechnerResult, gezeigt) : v.rechnerResult, request: v.rechnerRequest },
     vorhanden ? { notes: vorhanden.notes, isVariable: vorhanden.isVariable, validUntil: vorhanden.validUntil } : null,
     {
       bestaetigtSpanne,
@@ -1570,6 +1587,8 @@ export function plan5Preise(
   postenFalsch: boolean;
 } {
   const e = v.rechnerResult!;
+  const vorgabe = einsatzAus(v.overrides);
+  const gezeigt = vorgabe ? ergebnisMitEinsatz(e, vorgabe) : e;
   const anfrage = v.rechnerRequest!;
   const empf = empfohlenesPaket(k.optionen);
   const einPosten = kvDarstellungAus(v.overrides) === "ein_posten";
@@ -1599,7 +1618,7 @@ export function plan5Preise(
   const dayPrices = k.schalter.tagespreise ? v.dayPrices ?? [] : [];
   // Die Gutschrift steckt schon in hauptCent. Die Posten rechnen sie einmal vom Rohpreis ab.
   const rohCent = Math.round(rohVorGutschrift(hauptCent / 100, anfrage, e.preis?.festpreis ?? hauptCent / 100) * 100);
-  const hauptPosten = k.schalter.angebotAusKalkulation ? hauptPostenAus(e, anfrage, rohCent / 100, einPosten, einrechnen) : hauptKv;
+  const hauptPosten = k.schalter.angebotAusKalkulation ? hauptPostenAus(gezeigt, anfrage, rohCent / 100, einPosten, einrechnen) : hauptKv;
   // Der Hash hängt nur an Preisen: vor dem Verteilen der Posten gebildet, wie auf der Seite.
   const hash = preisHash(
     kundenPreiseOhnePosten({ schalter: k.schalter, pricingMode: "fest", hauptCent, packagePrices, dayPrices, stundenCent: null, empfohlenesPaket: empf })
@@ -1607,7 +1626,7 @@ export function plan5Preise(
   const paketHebel: Record<string, HebelArt[]> = {};
   for (const p of packagePrices) paketHebel[p.slug] = k.katalogHebel[p.slug] ?? [];
   const gefuellt = postenJeWahl({
-    ergebnis: e,
+    ergebnis: gezeigt,
     anfrage,
     version: { pricingMode: "fest", priceCents: rohCent, kvItems: hauptPosten, packagePrices, dayPrices },
     paketHebel,

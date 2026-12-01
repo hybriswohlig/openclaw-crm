@@ -52,18 +52,21 @@ describe("margeAusPreis", () => {
     expect(normal.ok && normal.warnung).toBeNull();
   });
 
-  it("lehnt Preise unter den Selbstkosten und über 90 % Marge mit der Grenze ab", () => {
+  it("nimmt einen Preis unter den Selbstkosten mit einem Klick an und lehnt über 90 % ab", () => {
     const g = preisGrenzen(m);
     expect(g.hartMinCent).toBe(preisBeiMarge(1533, 0, 10) * 100);
     expect(g.hartMaxCent).toBe(preisBeiMarge(1533, 90, 10) * 100);
-    const unterKosten = margeAusPreis(m, "1.500");
-    expect(unterKosten.ok).toBe(false);
-    if (!unterKosten.ok) expect(unterKosten.meldung).toMatch(/Unter den Selbstkosten\. Mindestens 1\.533/);
+    const unterKosten = margeAusPreis(m, "980");
+    if (!unterKosten.ok) throw new Error(unterKosten.meldung);
+    expect(unterKosten.preisEur).toBe(980);
+    expect(unterKosten.unterSelbstkosten).toBe(true);
+    expect(unterKosten.prozent).toBeLessThan(0);
+    expect(unterKosten.warnung).toBe("Unter Selbstkosten, eigenes Risiko");
     const zuHoch = margeAusPreis(m, "16000");
     expect(zuHoch.ok).toBe(false);
     if (!zuHoch.ok) expect(zuHoch.meldung).toMatch(/Höchstens 15\.330/);
-    const genauKosten = margeAusPreis(m, "1540");
-    expect(genauKosten.ok && genauKosten.preisCent).toBe(154000);
+    const genauKosten = margeAusPreis(m, "1533");
+    expect(genauKosten.ok && genauKosten.unterSelbstkosten).toBe(false);
   });
 
   it("nimmt genau die Grenzpreise an", () => {
@@ -111,5 +114,6 @@ describe("margeAusPreis", () => {
     const r = margeAusPreis({ ...m, mindestpreisEur: 2600 }, "2450");
     if (!r.ok) throw new Error(r.meldung);
     expect(r.warnung).toMatch(/Mindestpreis des Rechners/);
+    expect(r.unterSelbstkosten).toBe(false);
   });
 });

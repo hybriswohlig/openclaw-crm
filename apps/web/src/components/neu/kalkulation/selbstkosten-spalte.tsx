@@ -14,6 +14,7 @@ import type {
   SelbstkostenGruppe,
 } from "@/lib/kalkulations-ansicht";
 import { euro } from "@/components/neu/akte/format";
+import { EinsatzForm } from "./einsatz-form";
 import { AnpassungDialog, type AnpassungStart } from "./anpassung-dialog";
 import { EingabeDialog } from "./eingabe-dialog";
 import { FahrtDialog } from "./fahrt-dialog";
@@ -116,10 +117,21 @@ export function SelbstkostenSpalte({
                   onEigener={() => setDialog({ art: "zeitposten" })}
                 />
               ) : null}
+              {g.key === "arbeit" && selbstkosten.einsatz ? (
+                <EinsatzForm
+                  key={`${selbstkosten.einsatz.personen}-${selbstkosten.einsatz.stunden}-${selbstkosten.einsatz.aktiv}`}
+                  einsatz={selbstkosten.einsatz}
+                  kontext={kontext}
+                  beschaeftigt={beschaeftigt}
+                />
+              ) : null}
               {g.key === "material" ? <MaterialChip beschaeftigt={beschaeftigt} onKlick={() => setDialog({ art: "material_frei" })} /> : null}
             </div>
           ))}
           {!hatMaterial ? <MaterialChip beschaeftigt={beschaeftigt} onKlick={() => setDialog({ art: "material_frei" })} /> : null}
+          {!selbstkosten.gruppen.some((g) => g.key === "arbeit") && selbstkosten.einsatz ? (
+            <EinsatzForm einsatz={selbstkosten.einsatz} kontext={kontext} beschaeftigt={beschaeftigt} />
+          ) : null}
 
           <div className="kalk-summe">
             <span>Zwischensumme</span>

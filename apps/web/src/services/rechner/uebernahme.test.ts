@@ -215,8 +215,9 @@ describe("angebotsUebernahme für den KV", () => {
     expect(angebotsUebernahme({ result: { ...knapp, kosten: { selbstkosten: 1100 } }, request: req }, null, { optionen: { ohneHalteverbot: true }, jetzt }).ok).toBe(false);
   });
 
-  it("Endpreis unter den Selbstkosten wird abgelehnt, unter 30 % Marge geht (18.11.)", () => {
-    expect(angebotsUebernahme({ result: mitHebeln, request: req }, null, { endpreis: 1000, jetzt })).toEqual({ ok: false, fehler: "Preis liegt unter den Selbstkosten." });
+  it("Endpreis unter den Selbstkosten bleibt stehen, unter 30 % Marge geht (18.11.)", () => {
+    const unter = angebotsUebernahme({ result: mitHebeln, request: req }, null, { endpreis: 1000, jetzt });
+    expect(unter.ok && unter.eingabe.fixedPrice).toBe("1000");
     expect(angebotsUebernahme({ result: mitHebeln, request: req }, null, { endpreis: 1200, jetzt }).ok).toBe(true);
   });
 });
