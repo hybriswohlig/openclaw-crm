@@ -82,7 +82,7 @@ const AGENT: Autor = { userId: null, quelle: "agent" };
 const AN: Plan5Schalter = { angebotAusKalkulation: true, tagespreise: true };
 
 const lead = {
-  von: "Böblingen", nach: "Stuttgart", etageVon: 0, etageNach: null, zugangVon: null, zugangNach: null,
+  von: "Bahnhofstr. 1, 71032 Böblingen", nach: "Königstr. 1, 70173 Stuttgart", etageVon: 0, etageNach: null, zugangVon: null, zugangNach: null,
   umzugsdatum: "2026-11-21", wohnflaecheQm: null, zimmer: 3, tragestreckeVonM: null, tragestreckeNachM: null,
   halteverbot: false, packService: false, kartons: null, inventar: [],
 };
