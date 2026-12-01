@@ -25,6 +25,35 @@ export type ConnectionDecision =
 const BASE_DELAY_MS = 1_000;
 const MAX_DELAY_MS = 60_000;
 
+/**
+ * A restored session (creds already on file) that never reaches `open`
+ * or a QR. Longer than the dialog's 20s hint so a slow-but-healthy
+ * resume after a process start can still connect. Never true for a
+ * socket that already reached `connected`.
+ */
+export const BAILEYS_RESUME_GIVE_UP_MS = 45_000;
+
+const RESUME_SETTLED = new Set([
+  "connected",
+  "awaiting_qr",
+  "awaiting_code",
+  "stopped",
+  "logged_out",
+  "error",
+]);
+
+export function resumeConnectGaveUp(args: {
+  /** False for a fresh pair that is waiting on the operator to scan. */
+  resuming: boolean;
+  status: string;
+  elapsedMs: number;
+  timeoutMs?: number;
+}): boolean {
+  if (!args.resuming) return false;
+  if (RESUME_SETTLED.has(args.status)) return false;
+  return args.elapsedMs >= (args.timeoutMs ?? BAILEYS_RESUME_GIVE_UP_MS);
+}
+
 export function nextBackoffMs(retryCount: number): number {
   const exp = Math.min(MAX_DELAY_MS, BASE_DELAY_MS * 2 ** retryCount);
   // ±20% jitter so multiple sockets don't reconnect in lockstep.
