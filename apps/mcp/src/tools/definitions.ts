@@ -928,13 +928,42 @@ export const TOOLS: ToolDef[] = [
   // ── Agent ─────────────────────────────────────────────────────────
   {
     name: "crm_list_agent_drafts",
-    description: "List AI agent drafts awaiting review.",
-    inputSchema: { type: "object", properties: {} },
+    description:
+      "List AI agent drafts across the caller's workspace. No conversationId is required. Optional filters: status (default pending; pending keeps only rows still pending and not past expiresAt; pass all for every status), source (for example nachfass-bot), messageClass, dealRecordId, conversationId, operatingCompanyRecordId (Betriebsfirma, for example Kottke or Ceylan), createdAfter (ISO-8601), limit (default 50, maximum 200) and cursor. Each row has id, status, source, messageClass, sequenceId, sequenceStep, dealRecordId, dealName, conversationId, channelType, operatingCompanyRecordId, operatingCompanyName, draftText, reasoning, createdAt and meta.nachfass.regel. Workspace isolation holds: another workspace's drafts, deal names and company names are not returned. Read-only: never sends a message and never sets notifyCustomer. A direct GET with only conversationId still returns the single-draft shape { draft }.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        status: { type: "string", description: "Default pending. Pass all for every status." },
+        source: { type: "string", description: "Runner slug, for example nachfass-bot." },
+        messageClass: { type: "string" },
+        dealRecordId: { type: "string" },
+        conversationId: { type: "string" },
+        operatingCompanyRecordId: {
+          type: "string",
+          description: "Betriebsfirma record id, for example Kottke or Ceylan.",
+        },
+        createdAfter: { type: "string", description: "ISO-8601 timestamp." },
+        limit: { type: "number", description: "Default 50, maximum 200." },
+        cursor: { type: "string" },
+      },
+    },
   },
   {
     name: "crm_get_agent_settings",
     description: "Get AI agent settings.",
     inputSchema: { type: "object", properties: {} },
+  },
+  {
+    name: "crm_update_agent_settings",
+    description:
+      "Change only followupEnabled (boolean), the daily KI follow-up switch sales_followup_enabled that isSalesFollowupEnabled and the cron /api/cron/agent-followups read. true enables that follow-up, false disables it. Any other field, including dryRun, enabled, channels and firstContact, is rejected and nothing is written. Never sends a message and never sets notifyCustomer. The acting user is recorded. Does not change any default; the value changes only when this tool is called. Requires an admin. Read the current value with crm_get_agent_settings.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        followupEnabled: { type: "boolean" },
+      },
+      required: ["followupEnabled"],
+    },
   },
   {
     name: "crm_create_agent_draft",

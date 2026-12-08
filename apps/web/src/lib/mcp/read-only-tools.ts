@@ -117,6 +117,7 @@ export const MCP_MUTATING_TOOL_NAMES = new Set<string>([
   "crm_store_document_job",
   "crm_create_agent_draft",
   "crm_update_agent_draft",
+  "crm_update_agent_settings",
   "crm_send_conversation_message",
   "crm_send_baileys_message",
   "crm_create_project",

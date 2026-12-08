@@ -89,6 +89,21 @@ describe("read-only MCP tools", () => {
     expect(request).toHaveBeenCalledTimes(1);
   });
 
+  it("lets a read-only key list drafts and blocks the follow-up switch", async () => {
+    const { crm, request } = client(true);
+    const listed = await handleTool(crm, "crm_list_agent_drafts", { source: "nachfass-bot" });
+    expect(listed.isError).toBeUndefined();
+    expect(request).toHaveBeenCalledTimes(1);
+
+    const blocked = await handleTool(crm, "crm_update_agent_settings", { followupEnabled: false });
+    expect(blocked.isError).toBe(true);
+    expect(blocked.content[0]).toMatchObject({
+      type: "text",
+      text: expect.stringContaining("crm_update_agent_settings"),
+    });
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
   it("does not block a full key", async () => {
     const { crm, request } = client(false);
     const created = await handleTool(crm, "crm_delete_record", {

@@ -854,8 +854,31 @@ export function registerCrmTools(server: McpServer, req?: Request): void {
   );
   tool(server, "crm_list_operating_companies", "Operating companies.", empty, req);
 
-  tool(server, "crm_list_agent_drafts", "AI agent drafts.", empty, req);
+  tool(
+    server,
+    "crm_list_agent_drafts",
+    "List AI agent drafts across the caller's workspace. No conversationId is required. Optional filters: status (default pending; pending keeps only rows still pending and not past expiresAt; pass all for every status), source (for example nachfass-bot), messageClass, dealRecordId, conversationId, operatingCompanyRecordId (Betriebsfirma, for example Kottke or Ceylan), createdAfter (ISO-8601), limit (default 50, maximum 200) and cursor. Each row has id, status, source, messageClass, sequenceId, sequenceStep, dealRecordId, dealName, conversationId, channelType, operatingCompanyRecordId, operatingCompanyName, draftText, reasoning, createdAt and meta.nachfass.regel. Workspace isolation holds: another workspace's drafts, deal names and company names are not returned. Read-only: never sends a message and never sets notifyCustomer. A direct GET with only conversationId still returns the single-draft shape { draft }.",
+    {
+      status: z.string().optional(),
+      source: z.string().optional(),
+      messageClass: z.string().optional(),
+      dealRecordId: z.string().optional(),
+      conversationId: z.string().optional(),
+      operatingCompanyRecordId: z.string().optional(),
+      createdAfter: z.string().optional(),
+      limit: z.number().optional(),
+      cursor: z.string().optional(),
+    },
+    req
+  );
   tool(server, "crm_get_agent_settings", "AI agent settings.", empty, req);
+  tool(
+    server,
+    "crm_update_agent_settings",
+    "Change only followupEnabled (boolean), the daily KI follow-up switch sales_followup_enabled that isSalesFollowupEnabled and the cron /api/cron/agent-followups read. true enables that follow-up, false disables it. Any other field, including dryRun, enabled, channels and firstContact, is rejected and nothing is written. Never sends a message and never sets notifyCustomer. The acting user is recorded. Does not change any default; the value changes only when this tool is called. Requires an admin. Read the current value with crm_get_agent_settings.",
+    { followupEnabled: z.boolean() },
+    req
+  );
   tool(
     server,
     "crm_create_agent_draft",

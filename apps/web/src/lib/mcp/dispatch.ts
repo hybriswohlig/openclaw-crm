@@ -32,6 +32,12 @@ function str(v: unknown): string {
   return String(v ?? "");
 }
 
+function optStr(v: unknown): string | undefined {
+  if (typeof v !== "string") return undefined;
+  const trimmed = v.trim();
+  return trimmed ? trimmed : undefined;
+}
+
 /** Forward a caller-supplied due date. Absent stays absent so the server uses the upload day. */
 function dueDateBody(value: unknown): { dueDate: string } | Record<string, never> {
   if (typeof value !== "string" || !value.trim()) return {};
@@ -944,9 +950,38 @@ async function dispatch(client: CrmClient, name: string, args: Args): Promise<un
       return client.request("/api/v1/operating-companies");
 
     case "crm_list_agent_drafts":
-      return client.request("/api/v1/agent-drafts");
+      return client.request("/api/v1/agent-drafts", {
+        query: {
+          view: "list",
+          status: optStr(args.status),
+          source: optStr(args.source),
+          messageClass: optStr(args.messageClass),
+          dealRecordId: optStr(args.dealRecordId),
+          conversationId: optStr(args.conversationId),
+          operatingCompanyRecordId: optStr(args.operatingCompanyRecordId),
+          createdAfter: optStr(args.createdAfter),
+          limit: num(args.limit),
+          cursor: optStr(args.cursor),
+        },
+      });
     case "crm_get_agent_settings":
       return client.request("/api/v1/agent-settings");
+    case "crm_update_agent_settings": {
+      const extra = Object.keys(args).filter((key) => key !== "followupEnabled");
+      if (extra.length > 0) {
+        throw new Error(
+          `crm_update_agent_settings only accepts followupEnabled. Refused fields: ${extra.join(", ")}`
+        );
+      }
+      const followupEnabled = bool(args.followupEnabled);
+      if (followupEnabled === undefined) {
+        throw new Error("followupEnabled must be a boolean");
+      }
+      return client.request("/api/v1/agent-settings/followup", {
+        method: "PATCH",
+        body: { followupEnabled },
+      });
+    }
     case "crm_create_agent_draft":
       return client.request("/api/v1/agent-drafts", {
         method: "POST",

@@ -18,13 +18,18 @@
  * which rides on Email). SMS is off by default.
  */
 
+import { db } from "@/db";
+import { agentEvents } from "@/db/schema/agent";
+import { emitEvent } from "@/services/activity-events";
 import { getSetting, setSetting } from "@/services/workspace-settings";
 
 const KEY_ENABLED = "sales_agent_enabled";
 const KEY_DRY_RUN = "sales_agent_dry_run";
 const KEY_CHANNELS = "sales_agent_channels";
 const KEY_SIGNATURE = "sales_agent_signature";
-const KEY_FOLLOWUP = "sales_followup_enabled";
+/** Daily KI follow-up (`isSalesFollowupEnabled`, cron `/api/cron/agent-followups`). */
+export const SALES_FOLLOWUP_SETTING_KEY = "sales_followup_enabled";
+const KEY_FOLLOWUP = SALES_FOLLOWUP_SETTING_KEY;
 const KEY_DISCLOSE_AI = "sales_agent_disclose_ai";
 const KEY_DISCLOSURE = "sales_agent_disclosure";
 const KEY_HANDOFF_ACK = "sales_agent_handoff_ack";
@@ -147,6 +152,48 @@ export async function setEngineDryRun(
 /** Follow-up engine on/off, independent of the reply agent. Default OFF. */
 export async function isSalesFollowupEnabled(workspaceId: string): Promise<boolean> {
   return (await getSetting(workspaceId, KEY_FOLLOWUP)) === "true";
+}
+
+/**
+ * Flip only the daily follow-up switch. Does not touch dry-run, the master
+ * switch, channels, or first contact. The caller records who asked.
+ */
+export async function setSalesFollowupEnabled(input: {
+  workspaceId: string;
+  enabled: boolean;
+  actorUserId: string | null;
+  authMethod: "cookie" | "api_key" | null;
+  apiKeyId: string | null;
+}): Promise<{ followupEnabled: boolean; previous: boolean }> {
+  const previous = await isSalesFollowupEnabled(input.workspaceId);
+  await setSetting(input.workspaceId, KEY_FOLLOWUP, input.enabled ? "true" : "false");
+  const payload = {
+    followupEnabled: input.enabled,
+    previous,
+    actorUserId: input.actorUserId,
+    authMethod: input.authMethod,
+    apiKeyId: input.apiKeyId,
+    key: KEY_FOLLOWUP,
+  };
+  try {
+    await db.insert(agentEvents).values({
+      workspaceId: input.workspaceId,
+      engine: "followup",
+      eventType: "followup_enabled_changed",
+      payload,
+    });
+  } catch (err) {
+    console.error("[agent-config] follow-up switch audit failed:", err);
+  }
+  await emitEvent({
+    workspaceId: input.workspaceId,
+    recordId: null,
+    objectSlug: null,
+    eventType: "agent.followup_enabled",
+    actorId: input.actorUserId,
+    payload: { followupEnabled: input.enabled, previous },
+  });
+  return { followupEnabled: input.enabled, previous };
 }
 
 export async function getAgentChannels(workspaceId: string): Promise<string[]> {
