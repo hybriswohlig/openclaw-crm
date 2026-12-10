@@ -20,6 +20,7 @@ import { dealTerminLesen, teamLohnLesen, type TeamLohnZeile } from "./einsatz";
 import type { DbExecutor } from "./einsatz-personen";
 import { vorschussAnwenden, zuordnungenSperren } from "./auszahlung";
 import { resolveDealOperatingCompany } from "./financial";
+import { featureStart } from "./geldorte";
 import { ladeDealKopf } from "./kalkulations-ansicht-db";
 
 export interface LohnZeile {
@@ -40,9 +41,40 @@ export interface LohnPruefung {
   dealName: string;
   employeeId: string;
   employeeName: string;
-  /** NICHT_GEBUCHT: Lohn wäre berechenbar, aber es gibt keine Lohnzeile (Lauf fehlt). */
-  grund: "KEINE_ZEITEN" | "KEIN_SATZ" | "ABWEICHUNG" | "NEUE_ZEITEN" | "STORNIERT" | "NICHT_GEBUCHT";
+  /**
+   * NICHT_GEBUCHT: Lohn wäre berechenbar, aber es gibt keine Lohnzeile (Lauf fehlt).
+   * KEINE_FIRMA: der Auftrag hat keine Firma, darum bucht der Lauf nichts.
+   * ALTBUCHUNG: die Person hat an diesem Auftrag schon einen Lohn aus der alten
+   * Erfassung (`quelle` leer); der Lauf bucht nichts dazu (nur im Ergebnis des Laufs).
+   */
+  grund: "KEINE_ZEITEN" | "KEIN_SATZ" | "ABWEICHUNG" | "NEUE_ZEITEN" | "STORNIERT" | "NICHT_GEBUCHT" | "KEINE_FIRMA" | "ALTBUCHUNG";
+  /** Bei ALTBUCHUNG die alte Zeile. */
   ledgerId: string | null;
+}
+
+/** Wer in einem Lauf wirklich eine Lohn- oder Spritgeldzeile bekommen hat. */
+export interface LohnGebuchtFuer {
+  employeeId: string;
+  employeeName: string;
+  /** true, wenn dieser Lauf Spritgeld gebucht hat (mit oder ohne Lohn). */
+  spritgeld: boolean;
+}
+
+/** Ergebnis des Laufs `lohnFuerAuftragBuchen`. */
+export interface LohnLauf {
+  gebucht: number;
+  uebersprungen: LohnPruefung[];
+  gebuchtFuer: LohnGebuchtFuer[];
+}
+
+/** Alter Lohn einer Person an einem Auftrag (`quelle` leer, `kind` earning), für die Akte. */
+export interface LohnAltbuchung {
+  id: string;
+  employeeId: string;
+  employeeName: string;
+  betragCents: number;
+  datum: string;
+  text: string;
 }
 
 /** Spritgeld, wenn die Firma keine Zeile in `lohn_einstellungen` hat. */
@@ -145,6 +177,64 @@ async function auftragImWorkspace(ws: string, dealId: string): Promise<boolean> 
   return Boolean(row);
 }
 
+/**
+ * Altbuchungen an einem Auftrag: je Person die älteste Zeile `kind` earning
+ * ohne `quelle` (Lohn aus der alten Erfassung). Wer so eine Zeile hat, ist für
+ * diesen Auftrag schon bezahlt worden bzw. steckt im Altsaldo: kein neuer Lohn,
+ * kein Spritgeld, kein „Lohn noch nicht gebucht“.
+ */
+async function altbuchungenJe(ex: DbExecutor, ws: string, dealId: string, employeeIds: string[]): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  if (employeeIds.length === 0) return out;
+  const rows = await ex
+    .select({ id: employeeLedger.id, employeeId: employeeLedger.employeeId })
+    .from(employeeLedger)
+    .where(
+      and(
+        eq(employeeLedger.workspaceId, ws),
+        eq(employeeLedger.dealRecordId, dealId),
+        inArray(employeeLedger.employeeId, employeeIds),
+        eq(employeeLedger.kind, "earning"),
+        isNull(employeeLedger.quelle)
+      )
+    )
+    .orderBy(asc(employeeLedger.date), asc(employeeLedger.createdAt), asc(employeeLedger.id));
+  for (const r of rows) if (!out.has(r.employeeId)) out.set(r.employeeId, r.id);
+  return out;
+}
+
+/** Alte Lohnzeilen (`quelle` leer, `kind` earning) eines Auftrags mit Person, für die Akte. */
+export async function ladeAltbuchungen(ws: string, dealId: string): Promise<LohnAltbuchung[]> {
+  const rows = await db
+    .select({
+      id: employeeLedger.id,
+      employeeId: employeeLedger.employeeId,
+      employeeName: employees.name,
+      amount: employeeLedger.amount,
+      datum: employeeLedger.date,
+      description: employeeLedger.description,
+    })
+    .from(employeeLedger)
+    .innerJoin(employees, and(eq(employees.id, employeeLedger.employeeId), eq(employees.workspaceId, ws)))
+    .where(
+      and(
+        eq(employeeLedger.workspaceId, ws),
+        eq(employeeLedger.dealRecordId, dealId),
+        eq(employeeLedger.kind, "earning"),
+        isNull(employeeLedger.quelle)
+      )
+    )
+    .orderBy(asc(employees.name), asc(employeeLedger.date), asc(employeeLedger.id));
+  return rows.map((r) => ({
+    id: r.id,
+    employeeId: r.employeeId,
+    employeeName: r.employeeName,
+    betragCents: zuCent(r.amount),
+    datum: r.datum,
+    text: r.description?.trim() || "Lohn (Altbuchung)",
+  }));
+}
+
 /** Was beide Buchungswege je Auftrag brauchen: Name, Firma, Datum, Spritgeld, Stempel. */
 async function auftragKontext(ws: string, dealId: string, ids: string[]) {
   const [kopf, firmaId, termin, stempel] = await Promise.all([
@@ -235,17 +325,17 @@ async function spritgeldEinfuegen(tx: DbExecutor, ws: string, dealId: string, em
  * Idempotent über die Teilindizes. Eine schon aktive Lohnzeile wird nie still
  * geändert: weicht der neu gerechnete Betrag ab, nur `pruefen = NEUE_ZEITEN`
  * (außer die Zeile stammt aus einer Korrektur). Wurde die Lohnzeile storniert,
- * bucht ein erneuter Lauf nicht wieder, sondern meldet `STORNIERT`.
+ * bucht ein erneuter Lauf nicht wieder, sondern meldet `STORNIERT`. Wer am
+ * Auftrag eine Altbuchung hat (alter Lohn ohne `quelle`), bekommt weder Lohn
+ * noch Spritgeld (`ALTBUCHUNG`). Ohne Firma am Auftrag bucht der Lauf nichts
+ * (`KEINE_FIRMA`). `gebuchtFuer`: wer in diesem Lauf wirklich eine Zeile bekam.
  */
-export async function lohnFuerAuftragBuchen(
-  ws: string,
-  dealId: string,
-  _userId: string | null
-): Promise<{ gebucht: number; uebersprungen: LohnPruefung[] }> {
+export async function lohnFuerAuftragBuchen(ws: string, dealId: string, _userId: string | null): Promise<LohnLauf> {
   const uebersprungen: LohnPruefung[] = [];
-  if (!(await auftragImWorkspace(ws, dealId))) return { gebucht: 0, uebersprungen };
+  const gebuchtFuer: LohnGebuchtFuer[] = [];
+  if (!(await auftragImWorkspace(ws, dealId))) return { gebucht: 0, uebersprungen, gebuchtFuer };
   const team = await teamLohnLesen(ws, dealId);
-  if (team.length === 0) return { gebucht: 0, uebersprungen };
+  if (team.length === 0) return { gebucht: 0, uebersprungen, gebuchtFuer };
 
   const ids = team.map((p) => p.employeeId);
   const k = await auftragKontext(ws, dealId, ids);
@@ -277,19 +367,24 @@ export async function lohnFuerAuftragBuchen(
         )
       )
       .orderBy(desc(employeeLedger.createdAt), desc(employeeLedger.id));
+    const alt = await altbuchungenJe(tx, ws, dealId, ids);
 
     for (const p of team) {
       const eigene = vorhanden.filter((z) => z.employeeId === p.employeeId);
       const aktiv = eigene.find((z) => z.quelle === "lohn" && z.storniertVonId === null);
       const storniert = eigene.find((z) => z.quelle === "lohn" && z.storniertVonId !== null);
+      const altId = alt.get(p.employeeId) ?? null;
       const r = rechnen(p, k.stempel.get(p.employeeId) ?? null);
       const melden = (grund: LohnPruefung["grund"], ledgerId: string | null) =>
         uebersprungen.push({ dealId, dealName, employeeId: p.employeeId, employeeName: p.name, grund, ledgerId });
+      let lohnGebucht = false;
+      let spritGebucht = false;
 
       if (aktiv) {
         // Korrigierte Zeilen (ersetzt_id) hat das Büro festgelegt; neue Zeiten ändern daran nichts.
         // „Geprüft“ (PRUEFEN_OK) bleibt geprüft, auch wenn die Zeiten weiter abweichen.
-        if (r.ok && aktiv.ersetztId === null && aktiv.pruefen !== PRUEFEN_OK && zuCent(aktiv.amount) !== r.betragCents) {
+        // Ohne Firma keine Sperre, darum dann auch keine Markierung.
+        if (k.firmaId && r.ok && aktiv.ersetztId === null && aktiv.pruefen !== PRUEFEN_OK && zuCent(aktiv.amount) !== r.betragCents) {
           let markiert = aktiv.pruefen === "NEUE_ZEITEN";
           if (!markiert) {
             // „Geprüft“ kann zwischen Lesen und Schreiben gesetzt worden sein (lohnGeprueft sperrt
@@ -312,20 +407,29 @@ export async function lohnFuerAuftragBuchen(
         }
       } else if (storniert) {
         melden("STORNIERT", storniert.id);
+      } else if (altId) {
+        melden("ALTBUCHUNG", altId);
+      } else if (!k.firmaId) {
+        melden("KEINE_FIRMA", null);
       } else if (!r.ok) {
         melden(r.grund, null);
       } else if (await lohnZeileEinfuegen(tx, ws, dealId, p.employeeId, k, r)) {
         gebucht++;
+        lohnGebucht = true;
       }
 
       // Spritgeld: nur einmal je Person und Auftrag; eine stornierte Zeile bleibt storniert.
-      // Spritgeld 0 bucht nichts (prüft `spritgeldEinfuegen`).
-      if (p.istGefahren && !eigene.some((z) => z.quelle === "spritgeld")) {
-        if (await spritgeldEinfuegen(tx, ws, dealId, p.employeeId, k)) gebucht++;
+      // Spritgeld 0 bucht nichts (prüft `spritgeldEinfuegen`). Altbuchung oder keine Firma: nie.
+      if (k.firmaId && !altId && p.istGefahren && !eigene.some((z) => z.quelle === "spritgeld")) {
+        if (await spritgeldEinfuegen(tx, ws, dealId, p.employeeId, k)) {
+          gebucht++;
+          spritGebucht = true;
+        }
       }
+      if (lohnGebucht || spritGebucht) gebuchtFuer.push({ employeeId: p.employeeId, employeeName: p.name, spritgeld: spritGebucht });
     }
   });
-  return { gebucht, uebersprungen };
+  return { gebucht, uebersprungen, gebuchtFuer };
 }
 
 /**
@@ -335,14 +439,16 @@ export async function lohnFuerAuftragBuchen(
  * Auftrag noch gar keine Spritgeldzeile gibt (eine stornierte bleibt
  * storniert) und das Spritgeld der Firma über 0 liegt. Stornierte Zeilen
  * bleiben, wie sie sind. Gibt es schon eine aktive Lohnzeile, passiert nichts
- * (`SCHON_GEBUCHT`). `spritgeld`: true, wenn dieser Aufruf Spritgeld gebucht hat.
+ * (`SCHON_GEBUCHT`); ebenso bei einer Altbuchung der Person an diesem Auftrag
+ * (`ALTBUCHUNG`) und bei einem Auftrag ohne Firma (`KEINE_FIRMA`).
+ * `spritgeld`: true, wenn dieser Aufruf Spritgeld gebucht hat.
  */
 export async function lohnErneutBuchen(
   ws: string,
   dealId: string,
   employeeId: string,
   _userId: string | null
-): Promise<{ gebucht: boolean; spritgeld: boolean; grund?: "KEINE_ZEITEN" | "KEIN_SATZ" | "SCHON_GEBUCHT" | "NICHT_IM_TEAM" }> {
+): Promise<{ gebucht: boolean; spritgeld: boolean; grund?: "KEINE_ZEITEN" | "KEIN_SATZ" | "SCHON_GEBUCHT" | "NICHT_IM_TEAM" | "ALTBUCHUNG" | "KEINE_FIRMA" }> {
   if (!(await auftragImWorkspace(ws, dealId))) return { gebucht: false, spritgeld: false, grund: "NICHT_IM_TEAM" };
   const p = (await teamLohnLesen(ws, dealId)).find((t) => t.employeeId === employeeId);
   if (!p) return { gebucht: false, spritgeld: false, grund: "NICHT_IM_TEAM" };
@@ -367,6 +473,9 @@ export async function lohnErneutBuchen(
       )
       .limit(1);
     if (aktiv) return { gebucht: false, spritgeld: false, grund: "SCHON_GEBUCHT" as const };
+    // Alter Lohn an diesem Auftrag steckt schon im Altsaldo: nichts dazubuchen.
+    if ((await altbuchungenJe(tx, ws, dealId, [employeeId])).size > 0) return { gebucht: false, spritgeld: false, grund: "ALTBUCHUNG" as const };
+    if (!k.firmaId) return { gebucht: false, spritgeld: false, grund: "KEINE_FIRMA" as const };
     if (!r.ok) return { gebucht: false, spritgeld: false, grund: r.grund };
     // Parallel schon gebucht: der Teilindex lässt die zweite Zeile nicht zu.
     if (!(await lohnZeileEinfuegen(tx, ws, dealId, employeeId, k, r))) return { gebucht: false, spritgeld: false, grund: "SCHON_GEBUCHT" as const };
@@ -631,6 +740,11 @@ export async function ladeLohnZeilen(ws: string, dealId: string): Promise<LohnZe
  * der Auftrag direkt auf „Bezahlt“ ging). Wer eine stornierte Lohnzeile hat,
  * erscheint dort nicht (bewusst storniert). Mit `dealId` nur dieser Auftrag
  * (in beiden Abfragen per SQL eingegrenzt, für die Akte).
+ *
+ * Personen ohne Lohnzeile erscheinen nur für Aufträge, deren Stufe ab dem
+ * Start der neuen Logik (`featureStart`, frühester Geldort) betreten wurde;
+ * ohne Geldort gar nicht. Wer eine Altbuchung am Auftrag hat (alter Lohn ohne
+ * `quelle`), erscheint nie. Auftrag ohne Firma: Grund `KEINE_FIRMA`.
  */
 export async function ladePruefliste(ws: string, dealId?: string, jetzt: Date = new Date()): Promise<LohnPruefung[]> {
   const markiert = await db
@@ -655,8 +769,13 @@ export async function ladePruefliste(ws: string, dealId?: string, jetzt: Date = 
     );
 
   const grenze = new Date(jetzt.getTime() - PRUEF_TAGE * 24 * 60 * 60 * 1000);
-  const kandidaten = zeilen<{ deal_id: string; employee_id: string }>(
-    await db.execute(sql`
+  const start = await featureStart(ws);
+  // Stufe betreten ab dem späteren von beiden: 60-Tage-Fenster und Start der neuen Logik.
+  const ab = start && start > grenze ? start : grenze;
+  const kandidaten = !start
+    ? []
+    : zeilen<{ deal_id: string; employee_id: string }>(
+        await db.execute(sql`
       SELECT DISTINCT de.deal_record_id AS deal_id, de.employee_id AS employee_id
       FROM deal_employees de
       INNER JOIN employees e ON e.id = de.employee_id AND e.workspace_id = ${ws}
@@ -669,14 +788,15 @@ export async function ladePruefliste(ws: string, dealId?: string, jetzt: Date = 
       WHERE de.confirmed_at IS NOT NULL
         ${dealId ? sql`AND de.deal_record_id = ${dealId}` : sql``}
         AND st.stage_category IN ('done_unpaid', 'paid')
-        AND COALESCE(w.stage_entered_at, r.updated_at) >= ${grenze.toISOString()}::text::timestamp
+        AND COALESCE(w.stage_entered_at, r.updated_at) >= ${ab.toISOString()}::text::timestamp
         AND NOT EXISTS (
           SELECT 1 FROM employee_ledger l
           WHERE l.workspace_id = ${ws} AND l.employee_id = de.employee_id
-            AND l.deal_record_id = de.deal_record_id AND l.quelle = 'lohn'
+            AND l.deal_record_id = de.deal_record_id
+            AND (l.quelle = 'lohn' OR (l.quelle IS NULL AND l.kind = 'earning'))
         )
     `)
-  );
+      );
 
   const dealIds = [...new Set([...markiert.map((m) => m.dealId!), ...kandidaten.map((k) => k.deal_id)])];
   const namen = new Map(await Promise.all(dealIds.map(async (id) => [id, dealNameAus((await ladeDealKopf(ws, id)).name)] as const)));
@@ -699,14 +819,17 @@ export async function ladePruefliste(ws: string, dealId?: string, jetzt: Date = 
   await Promise.all(
     [...jeDeal].map(async ([dealId, personen]) => {
       const team = (await teamLohnLesen(ws, dealId)).filter((p) => personen.has(p.employeeId));
-      const stempel = await stempelJePerson(
-        ws,
-        dealId,
-        team.map((p) => p.employeeId)
-      );
+      const [stempel, firmaId] = await Promise.all([
+        stempelJePerson(
+          ws,
+          dealId,
+          team.map((p) => p.employeeId)
+        ),
+        resolveDealOperatingCompany(ws, dealId),
+      ]);
       for (const p of team) {
         const r = rechnen(p, stempel.get(p.employeeId) ?? null);
-        const grund = r.ok ? "NICHT_GEBUCHT" : r.grund;
+        const grund: LohnPruefung["grund"] = !firmaId ? "KEINE_FIRMA" : r.ok ? "NICHT_GEBUCHT" : r.grund;
         out.push({ dealId, dealName: namen.get(dealId) ?? "Ohne Namen", employeeId: p.employeeId, employeeName: p.name, grund, ledgerId: null });
       }
     })

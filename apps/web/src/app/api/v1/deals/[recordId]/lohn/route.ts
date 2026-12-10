@@ -2,13 +2,15 @@
  * Lohn eines Auftrags (P1a).
  *
  * GET  → `{ data: LohnZeile[] }` (aktive Lohn- und Spritgeldzeilen mit Stand).
- * GET ?mit=team → `{ data: { zeilen: LohnZeile[], team: LohnTeamPerson[] } }` (Akte, Abschnitt
- *   „Kosten“: dazu jede bestätigte Person, auch ohne Lohnzeile, mit „ist gefahren“ und Storno).
- * POST, Nur-Lese-Schlüssel 403:
- *   `{ aktion: "buchen" }` → `{ gebucht, uebersprungen }`
+ * GET ?mit=team → `{ data: { zeilen: LohnZeile[], team: LohnTeamPerson[], alt: LohnAltbuchung[] } }`
+ *   (Akte, Abschnitt „Kosten“: dazu jede bestätigte Person, auch ohne Lohnzeile, mit „ist
+ *   gefahren“, Storno und `altbuchung`; `alt` sind die alten Lohnzeilen ohne Herkunft).
+ * POST nur für Menschen (jeder API-Schlüssel 403):
+ *   `{ aktion: "buchen" }` → `{ gebucht, uebersprungen, gebuchtFuer }`
  *   `{ aktion: "korrigieren", ledgerId, basis }` → `{ neuId }`
  *   `{ aktion: "stornieren", ledgerId }` → `{ storniert: true }`
- *   `{ aktion: "erneut", employeeId }` → `{ gebucht, grund? }` (nach Storno bewusst neu buchen)
+ *   `{ aktion: "erneut", employeeId }` → `{ gebucht, spritgeld, grund? }` (nach Storno bewusst neu buchen;
+ *     `grund` ALTBUCHUNG oder KEINE_FIRMA: nichts gebucht)
  *   `{ aktion: "geprueft", ledgerId }` → `{ geprueft: true }` (Markierung „zu prüfen“ weg)
  *   `{ aktion: "team", employeeId, istGefahren?, lohnartOverride?, pauschaleOverrideCents? }` → Teamfelder
  * 404, wenn Auftrag, Zeile oder Person nicht zu diesem Auftrag gehören; 409, wenn schon storniert
@@ -27,6 +29,7 @@ import {
   lohnGeprueft,
   lohnKorrigieren,
   lohnStornieren,
+  ladeAltbuchungen,
 } from "@/services/lohn";
 import { pruefeLohnAktion } from "./eingabe";
 import { ladeLohnTeam } from "./team";
@@ -57,8 +60,12 @@ export async function GET(req: NextRequest, { params }: Params): Promise<NextRes
   const { recordId } = await params;
   if (!(await dealImWorkspace(ctx.workspaceId, recordId))) return notFound("Auftrag nicht gefunden.");
   if (req.nextUrl.searchParams.get("mit") === "team") {
-    const [zeilen, team] = await Promise.all([ladeLohnZeilen(ctx.workspaceId, recordId), ladeLohnTeam(ctx.workspaceId, recordId)]);
-    return success({ zeilen, team });
+    const [zeilen, team, alt] = await Promise.all([
+      ladeLohnZeilen(ctx.workspaceId, recordId),
+      ladeLohnTeam(ctx.workspaceId, recordId),
+      ladeAltbuchungen(ctx.workspaceId, recordId),
+    ]);
+    return success({ zeilen, team, alt });
   }
   return success(await ladeLohnZeilen(ctx.workspaceId, recordId));
 }
@@ -67,6 +74,8 @@ export async function POST(req: NextRequest, { params }: Params): Promise<NextRe
   const ctx = await getAuthContext(req);
   if (!ctx) return unauthorized(req);
   if (isReadOnlyApiKey(ctx)) return forbidden("Nur-Lese-Schlüssel darf keinen Lohn buchen oder ändern.");
+  // Wie die Zahlungsrouten (Plan 9, Entscheidung 9): Agenten lesen nur. Dry run und Idempotenz kommen später.
+  if (ctx.authMethod === "api_key") return forbidden("Lohn bucht nur ein Mensch.");
   const { recordId } = await params;
   const ws = ctx.workspaceId;
   if (!(await dealImWorkspace(ws, recordId))) return notFound("Auftrag nicht gefunden.");

@@ -151,6 +151,22 @@ export async function personGeldort(ws: string, firmaId: string, employeeId: str
   return row.id;
 }
 
+/**
+ * Start der neuen Lohn- und Geldlogik in diesem Workspace: der früheste
+ * `created_at` aller Geldorte (auch stillgelegter). null, solange der
+ * Workspace keinen Geldort hat. Ab dann gelten Altbuchungen als
+ * abgeschlossen (Prüfliste, alte Lohnerfassung gesperrt).
+ */
+export async function featureStart(ws: string, ex: DbExecutor = db): Promise<Date | null> {
+  const [row] = await ex
+    .select({ start: sql<Date | string | null>`min(${geldorte.createdAt})` })
+    .from(geldorte)
+    .where(eq(geldorte.workspaceId, ws));
+  if (!row?.start) return null;
+  const d = row.start instanceof Date ? row.start : new Date(row.start);
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
 /** Lebende Betriebsfirmen des Workspace mit Namen, nach Namen sortiert. */
 export async function ladeFirmen(ws: string): Promise<{ id: string; name: string }[]> {
   const [obj] = await db

@@ -88,6 +88,9 @@ describe.skipIf(!url)("Lohn auf Postgres", { timeout: 20_000 }, () => {
       (${randomUUID()}, ${ws}, ${deal1}, ${ali}, '2026-12-01', '2026-12-01 08:00', '2026-12-01 12:00', 30),
       (${randomUUID()}, ${ws}, ${deal1}, ${ali}, '2026-12-01', '2026-12-01 13:00', '2026-12-01 15:10', 0)`;
     await sql`insert into lohn_einstellungen (operating_company_id, workspace_id, spritgeld_cents) values (${firmaK}, ${ws}, 2000)`;
+    // Start der neuen Logik (frühester Geldort) vor gestern: alle Aufträge mit Stufe ab jetzt zählen für „Zu prüfen“.
+    await sql`insert into geldorte (id, workspace_id, operating_company_id, art, name, created_at) values
+      (${randomUUID()}, ${ws}, ${firmaK}, 'bank', 'Bank Start', now() - interval '36 hours')`;
     svc = await import("./lohn");
     einsatz = await import("./einsatz");
   });
@@ -109,6 +112,10 @@ describe.skipIf(!url)("Lohn auf Postgres", { timeout: 20_000 }, () => {
     expect(r1.uebersprungen).toEqual([
       { dealId: deal1, dealName: "Umzug Meier", employeeId: dana, employeeName: "Dana", grund: "KEINE_ZEITEN", ledgerId: null },
     ]);
+    expect([...r1.gebuchtFuer].sort((a, b) => a.employeeName.localeCompare(b.employeeName))).toEqual([
+      { employeeId: ali, employeeName: "Ali", spritgeld: false },
+      { employeeId: bea, employeeName: "Bea", spritgeld: true },
+    ]);
     const r2 = await svc.lohnFuerAuftragBuchen(ws, deal1, "u1");
     expect(r2.gebucht).toBe(0);
 
@@ -126,7 +133,7 @@ describe.skipIf(!url)("Lohn auf Postgres", { timeout: 20_000 }, () => {
     expect(firma.operating_company_id).toBe(firmaK);
 
     // Fremder Workspace bucht nichts.
-    expect(await svc.lohnFuerAuftragBuchen(fremdWs, deal1, null)).toEqual({ gebucht: 0, uebersprungen: [] });
+    expect(await svc.lohnFuerAuftragBuchen(fremdWs, deal1, null)).toEqual({ gebucht: 0, uebersprungen: [], gebuchtFuer: [] });
   });
 
   it("neue Zeiten markieren die Zeile nur, ohne sie zu ändern", async () => {
@@ -195,7 +202,7 @@ describe.skipIf(!url)("Lohn auf Postgres", { timeout: 20_000 }, () => {
 
     // Alte Zeile nochmal: schon storniert. Neuer Lauf bucht nichts und markiert nichts (Korrektur gilt).
     await expect(svc.lohnKorrigieren(ws, alt.id, { basis: { art: "pauschale", betragCents: 10000 } }, null)).rejects.toMatchObject({ code: "SCHON_STORNIERT" });
-    expect(await svc.lohnFuerAuftragBuchen(ws, deal2, null)).toEqual({ gebucht: 0, uebersprungen: [] });
+    expect(await svc.lohnFuerAuftragBuchen(ws, deal2, null)).toEqual({ gebucht: 0, uebersprungen: [], gebuchtFuer: [] });
 
     // Stunden-Korrektur: Herkunft manuell, Betrag aus den Minuten.
     const { neuId: stundenId } = await svc.lohnKorrigieren(
@@ -272,7 +279,11 @@ describe.skipIf(!url)("Lohn auf Postgres", { timeout: 20_000 }, () => {
       { dealId: dealBezahlt, dealName: "Umzug Bezahlt", employeeId: cem, employeeName: "Cem", grund: "NICHT_GEBUCHT", ledgerId: null },
     ]);
 
-    expect(await svc.lohnFuerAuftragBuchen(ws, dealBezahlt, null)).toEqual({ gebucht: 2, uebersprungen: [] });
+    expect(await svc.lohnFuerAuftragBuchen(ws, dealBezahlt, null)).toEqual({
+      gebucht: 2,
+      uebersprungen: [],
+      gebuchtFuer: [{ employeeId: cem, employeeName: "Cem", spritgeld: true }],
+    });
     const nachher = await svc.ladePruefliste(ws);
     expect(nachher.filter((p) => p.dealId === dealBezahlt)).toEqual([]);
   });
@@ -315,7 +326,7 @@ describe.skipIf(!url)("Lohn auf Postgres", { timeout: 20_000 }, () => {
     expect(await svc.lohnErneutBuchen(ws, dealBezahlt, cem, null)).toEqual({ gebucht: false, spritgeld: false, grund: "SCHON_GEBUCHT" });
     expect((await lohnZeilen(cem, dealBezahlt)).filter((z) => z.storniert_von_id === null && z.quelle !== "korrektur")).toHaveLength(1);
     // Mit aktiver Zeile ist der normale Lauf wieder still.
-    expect(await svc.lohnFuerAuftragBuchen(ws, dealBezahlt, null)).toEqual({ gebucht: 0, uebersprungen: [] });
+    expect(await svc.lohnFuerAuftragBuchen(ws, dealBezahlt, null)).toEqual({ gebucht: 0, uebersprungen: [], gebuchtFuer: [] });
   });
 
   it("geprüft: setzt nur die Markierung der aktiven Zeile zurück, ohne Gegenzeile", async () => {
@@ -477,7 +488,7 @@ describe.skipIf(!url)("Lohn auf Postgres", { timeout: 20_000 }, () => {
       await wartenAufSperre(t);
     });
     const r = await lauf;
-    expect(r).toEqual({ gebucht: 0, uebersprungen: [] });
+    expect(r).toEqual({ gebucht: 0, uebersprungen: [], gebuchtFuer: [] });
     const [danach] = await lohnZeilen(guel, deal);
     expect(danach).toMatchObject({ id: zeile.id, amount: "100.00", pruefen: "OK" });
   });
@@ -607,7 +618,7 @@ describe.skipIf(!url)("Lohn auf Postgres", { timeout: 20_000 }, () => {
     expect(await aktiveZeilen(ben, deal)).toEqual([["lohn", "90.00"]]);
     expect((await lohnZeilen(ben, deal)).filter((z) => z.quelle === "spritgeld")).toHaveLength(1);
     // Auch der normale Lauf bucht das Spritgeld nicht wieder.
-    expect(await svc.lohnFuerAuftragBuchen(ws, deal, null)).toEqual({ gebucht: 0, uebersprungen: [] });
+    expect(await svc.lohnFuerAuftragBuchen(ws, deal, null)).toEqual({ gebucht: 0, uebersprungen: [], gebuchtFuer: [] });
   });
 
   it("Lohn buchen ohne jede Spritgeldzeile und gefahren: Lohn und Spritgeld", async () => {
@@ -628,7 +639,11 @@ describe.skipIf(!url)("Lohn auf Postgres", { timeout: 20_000 }, () => {
     // Normaler Lauf: Person mit Satz, gefahren.
     const { person: ida, deal: d1 } = await auftragMitFahrer("Ida", firmaNull);
     await sql`update employees set pauschale_cents = 7000 where id = ${ida}`;
-    expect(await svc.lohnFuerAuftragBuchen(ws, d1, null)).toEqual({ gebucht: 1, uebersprungen: [] });
+    expect(await svc.lohnFuerAuftragBuchen(ws, d1, null)).toEqual({
+      gebucht: 1,
+      uebersprungen: [],
+      gebuchtFuer: [{ employeeId: ida, employeeName: "Ida", spritgeld: false }],
+    });
     expect(await lohnZeilen(ida, d1).then((z) => z.map((x) => [x.quelle, x.amount]))).toEqual([["lohn", "70.00"]]);
 
     // Lohn buchen je Person: ebenfalls kein Spritgeld.
@@ -636,5 +651,106 @@ describe.skipIf(!url)("Lohn auf Postgres", { timeout: 20_000 }, () => {
     await sql`update employees set pauschale_cents = 7500 where id = ${jan}`;
     expect(await svc.lohnErneutBuchen(ws, d2, jan, null)).toEqual({ gebucht: true, spritgeld: false });
     expect(await lohnZeilen(jan, d2).then((z) => z.map((x) => [x.quelle, x.amount]))).toEqual([["lohn", "75.00"]]);
+  });
+
+  /** Erledigter Auftrag mit einer bestätigten Person (Pauschale), Stufe vor `tageZurueck` Tagen betreten. */
+  const erledigterAuftrag = async (name: string, e: { firma?: string | null; tageZurueck?: number; pauschaleCents?: number; gefahren?: boolean } = {}) => {
+    const [person, deal] = [randomUUID(), randomUUID()];
+    await sql`insert into employees (id, workspace_id, name, hourly_rate, rate_work_cents, rate_drive_cents, lohnart, pauschale_cents) values
+      (${person}, ${ws}, ${name}, '20.00', 2000, 1500, 'pauschale', ${e.pauschaleCents ?? 18000})`;
+    await sql`insert into records (id, object_id) values (${deal}, ${dealObj})`;
+    await sql`insert into record_values (id, record_id, attribute_id, text_value, referenced_record_id, date_value) values
+      (${randomUUID()}, ${deal}, ${aName}, ${`Umzug ${name}`}, null, null),
+      (${randomUUID()}, ${deal}, ${aDatum}, null, null, '2026-11-19'),
+      (${randomUUID()}, ${deal}, ${aStufe}, ${stDone}, null, null)`;
+    const firma = e.firma === undefined ? firmaK : e.firma;
+    if (firma) await sql`insert into record_values (id, record_id, attribute_id, referenced_record_id) values (${randomUUID()}, ${deal}, ${aFirma}, ${firma})`;
+    await sql`insert into deal_workflow_state (record_id, stage_entered_at) values (${deal}, now() - make_interval(days => ${e.tageZurueck ?? 0}))`;
+    await sql`insert into deal_employees (id, deal_record_id, employee_id, planned_drive_minutes, planned_work_minutes, confirmed_at, ist_gefahren) values
+      (gen_random_uuid()::text, ${deal}, ${person}, null, null, now(), ${e.gefahren ?? true})`;
+    return { person, deal };
+  };
+
+  it("Altbuchung: alter Lohn am Auftrag zählt als gebucht (kein zweiter Lohn, kein Spritgeld, nicht in Zu prüfen)", async () => {
+    // Ali hat für den Auftrag schon 180 € auf die alte Art bekommen (quelle leer).
+    const { person: alim, deal } = await erledigterAuftrag("Alim");
+    const alt = randomUUID();
+    await sql`insert into employee_ledger (id, workspace_id, employee_id, date, kind, amount, operating_company_id, deal_record_id, description) values
+      (${alt}, ${ws}, ${alim}, '2026-11-19', 'earning', '180.00', ${firmaK}, ${deal}, 'Lohn Umzug alt')`;
+    // Eine alte Auszahlung am selben Auftrag ist keine Altbuchung im Sinne des Lohns.
+    await sql`insert into employee_ledger (id, workspace_id, employee_id, date, kind, amount, operating_company_id, deal_record_id) values
+      (${randomUUID()}, ${ws}, ${alim}, '2026-11-20', 'payment', '180.00', ${firmaK}, ${deal})`;
+
+    const lauf = await svc.lohnFuerAuftragBuchen(ws, deal, null);
+    expect(lauf).toEqual({
+      gebucht: 0,
+      uebersprungen: [{ dealId: deal, dealName: "Umzug Alim", employeeId: alim, employeeName: "Alim", grund: "ALTBUCHUNG", ledgerId: alt }],
+      gebuchtFuer: [],
+    });
+    expect((await lohnZeilen(alim, deal)).map((z) => [z.quelle, z.amount])).toEqual([[null, "180.00"], [null, "180.00"]]);
+    expect((await svc.ladePruefliste(ws)).filter((p) => p.employeeId === alim)).toEqual([]);
+    expect(await svc.ladePruefliste(ws, deal)).toEqual([]);
+    expect(await svc.lohnErneutBuchen(ws, deal, alim, "u1")).toEqual({ gebucht: false, spritgeld: false, grund: "ALTBUCHUNG" });
+    expect(await svc.ladeLohnZeilen(ws, deal)).toEqual([]);
+    expect(await svc.ladeAltbuchungen(ws, deal)).toEqual([
+      { id: alt, employeeId: alim, employeeName: "Alim", betragCents: 18000, datum: "2026-11-19", text: "Lohn Umzug alt" },
+    ]);
+    expect(await svc.ladeAltbuchungen(fremdWs, deal)).toEqual([]);
+    const { ladeLohnTeam } = await import("@/app/api/v1/deals/[recordId]/lohn/team");
+    expect((await ladeLohnTeam(ws, deal)).map((p) => [p.employeeId, p.altbuchung])).toEqual([[alim, true]]);
+    // Ohne Altbuchung, aber im selben Auftrag: bucht normal und meldet keine Altbuchung.
+    expect((await ladeLohnTeam(ws, deal1)).every((p) => p.altbuchung === false)).toBe(true);
+  });
+
+  it("Zu prüfen: Personen ohne Lohnzeile erst für Aufträge ab dem Start der neuen Logik", async () => {
+    // Start (frühester Geldort) vor 36 Stunden; „vorher“ betrat die Stufe vor 3 Tagen.
+    const vorher = await erledigterAuftrag("Vera", { tageZurueck: 3 });
+    const nachher = await erledigterAuftrag("Nils", { tageZurueck: 0 });
+    const liste = await svc.ladePruefliste(ws);
+    expect(liste.filter((p) => p.dealId === vorher.deal)).toEqual([]);
+    expect(liste.filter((p) => p.dealId === nachher.deal)).toEqual([
+      { dealId: nachher.deal, dealName: "Umzug Nils", employeeId: nachher.person, employeeName: "Nils", grund: "NICHT_GEBUCHT", ledgerId: null },
+    ]);
+    // Markierte Zeilen erscheinen weiter, auch an alten Aufträgen.
+    const markiert = randomUUID();
+    await sql`insert into employee_ledger (id, workspace_id, employee_id, date, kind, amount, operating_company_id, quelle, deal_record_id, pruefen) values
+      (${markiert}, ${ws}, ${vorher.person}, '2026-11-19', 'earning', '180.00', ${firmaK}, 'lohn', ${vorher.deal}, 'ABWEICHUNG')`;
+    expect(await svc.ladePruefliste(ws, vorher.deal)).toEqual([
+      { dealId: vorher.deal, dealName: "Umzug Vera", employeeId: vorher.person, employeeName: "Vera", grund: "ABWEICHUNG", ledgerId: markiert },
+    ]);
+  });
+
+  it("Zu prüfen: Workspace ohne Geldort listet keine ungebuchten Personen", async () => {
+    const ohne = randomUUID();
+    const [obj, aSt, st, deal, person] = [randomUUID(), randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+    await sql`insert into workspaces (id, name, slug) values (${ohne}, 'Ohne Geldort', ${`t-${ohne}`})`;
+    await sql`insert into objects (id, workspace_id, slug, singular_name, plural_name) values (${obj}, ${ohne}, 'deals', 'Deal', 'Deals')`;
+    await sql`insert into attributes (id, object_id, slug, title, type) values (${aSt}, ${obj}, 'stage', 'Stufe', 'status')`;
+    await sql`insert into statuses (id, attribute_id, title, stage_category) values (${st}, ${aSt}, 'Durchgeführt', 'done_unpaid')`;
+    await sql`insert into records (id, object_id) values (${deal}, ${obj})`;
+    await sql`insert into record_values (id, record_id, attribute_id, text_value) values (${randomUUID()}, ${deal}, ${aSt}, ${st})`;
+    await sql`insert into deal_workflow_state (record_id, stage_entered_at) values (${deal}, now())`;
+    await sql`insert into employees (id, workspace_id, name, hourly_rate, lohnart, pauschale_cents) values (${person}, ${ohne}, 'Olaf', '20.00', 'pauschale', 10000)`;
+    await sql`insert into deal_employees (id, deal_record_id, employee_id, confirmed_at) values (gen_random_uuid()::text, ${deal}, ${person}, now())`;
+    try {
+      expect(await svc.ladePruefliste(ohne)).toEqual([]);
+    } finally {
+      await sql`delete from workspaces where id = ${ohne}`;
+    }
+  });
+
+  it("Auftrag ohne Firma: kein Lohn, kein Spritgeld, Grund KEINE_FIRMA in Lauf, Zu prüfen und Lohn buchen", async () => {
+    const { person: kai, deal } = await erledigterAuftrag("Kai", { firma: null });
+    expect(await svc.lohnFuerAuftragBuchen(ws, deal, null)).toEqual({
+      gebucht: 0,
+      uebersprungen: [{ dealId: deal, dealName: "Umzug Kai", employeeId: kai, employeeName: "Kai", grund: "KEINE_FIRMA", ledgerId: null }],
+      gebuchtFuer: [],
+    });
+    expect(await lohnZeilen(kai, deal)).toHaveLength(0);
+    expect(await svc.ladePruefliste(ws, deal)).toEqual([
+      { dealId: deal, dealName: "Umzug Kai", employeeId: kai, employeeName: "Kai", grund: "KEINE_FIRMA", ledgerId: null },
+    ]);
+    expect(await svc.lohnErneutBuchen(ws, deal, kai, null)).toEqual({ gebucht: false, spritgeld: false, grund: "KEINE_FIRMA" });
+    expect(await lohnZeilen(kai, deal)).toHaveLength(0);
   });
 });
