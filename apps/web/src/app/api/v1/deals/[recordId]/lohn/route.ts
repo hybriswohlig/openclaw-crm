@@ -2,6 +2,8 @@
  * Lohn eines Auftrags (P1a).
  *
  * GET  → `{ data: LohnZeile[] }` (aktive Lohn- und Spritgeldzeilen mit Stand).
+ * GET ?mit=team → `{ data: { zeilen: LohnZeile[], team: LohnTeamPerson[] } }` (Akte, Abschnitt
+ *   „Kosten“: dazu jede bestätigte Person, auch ohne Lohnzeile, mit „ist gefahren“ und Storno).
  * POST, Nur-Lese-Schlüssel 403:
  *   `{ aktion: "buchen" }` → `{ gebucht, uebersprungen }`
  *   `{ aktion: "korrigieren", ledgerId, basis }` → `{ neuId }`
@@ -27,6 +29,7 @@ import {
   lohnStornieren,
 } from "@/services/lohn";
 import { pruefeLohnAktion } from "./eingabe";
+import { ladeLohnTeam } from "./team";
 
 type Params = { params: Promise<{ recordId: string }> };
 
@@ -53,6 +56,10 @@ export async function GET(req: NextRequest, { params }: Params): Promise<NextRes
   if (!ctx) return unauthorized(req);
   const { recordId } = await params;
   if (!(await dealImWorkspace(ctx.workspaceId, recordId))) return notFound("Auftrag nicht gefunden.");
+  if (req.nextUrl.searchParams.get("mit") === "team") {
+    const [zeilen, team] = await Promise.all([ladeLohnZeilen(ctx.workspaceId, recordId), ladeLohnTeam(ctx.workspaceId, recordId)]);
+    return success({ zeilen, team });
+  }
   return success(await ladeLohnZeilen(ctx.workspaceId, recordId));
 }
 

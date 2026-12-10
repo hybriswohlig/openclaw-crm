@@ -11,10 +11,12 @@ const m = vi.hoisted(() => ({
   erneut: vi.fn(),
   geprueft: vi.fn(),
   team: vi.fn(),
+  lohnTeam: vi.fn(),
 }));
 vi.mock("@/lib/api-utils", async (orig) => ({ ...(await orig<typeof import("@/lib/api-utils")>()), getAuthContext: async () => m.ctx }));
 vi.mock("@/lib/kalkulation-versionen-antwort", () => ({ dealImWorkspace: async () => m.imWs }));
 vi.mock("@/services/einsatz", () => ({ teamLohnSetzen: m.team }));
+vi.mock("./team", () => ({ ladeLohnTeam: m.lohnTeam }));
 vi.mock("@/services/lohn", async () => {
   class LohnFehler extends Error {
     constructor(readonly code: string) {
@@ -36,8 +38,8 @@ vi.mock("@/services/lohn", async () => {
 const { GET, POST } = await import("./route");
 const { LohnFehler } = (await import("@/services/lohn")) as unknown as { LohnFehler: new (c: string) => Error };
 const params = { params: Promise.resolve({ recordId: "d1" }) };
-const req = (method: string, body?: unknown) =>
-  new NextRequest("http://x/api/v1/deals/d1/lohn", { method, ...(body !== undefined ? { body: JSON.stringify(body) } : {}) });
+const req = (method: string, body?: unknown, query = "") =>
+  new NextRequest(`http://x/api/v1/deals/d1/lohn${query}`, { method, ...(body !== undefined ? { body: JSON.stringify(body) } : {}) });
 const pauschale = { art: "pauschale", betragCents: 12000 };
 
 describe("/api/v1/deals/[recordId]/lohn", () => {
@@ -51,6 +53,7 @@ describe("/api/v1/deals/[recordId]/lohn", () => {
     m.erneut.mockReset().mockResolvedValue({ gebucht: true });
     m.geprueft.mockReset().mockResolvedValue(true);
     m.team.mockReset().mockResolvedValue({ employeeId: "e1", istGefahren: true, lohnartOverride: null, pauschaleOverrideCents: null });
+    m.lohnTeam.mockReset().mockResolvedValue([{ employeeId: "e2", name: "Ben", istGefahren: false, lohnStorniert: false }]);
   });
 
   it("ohne Anmeldung 401", async () => {
@@ -64,6 +67,19 @@ describe("/api/v1/deals/[recordId]/lohn", () => {
     expect(r.status).toBe(200);
     expect((await r.json()).data).toEqual([{ id: "l1" }]);
     expect(m.zeilen).toHaveBeenCalledWith("w1", "d1");
+    expect(m.lohnTeam).not.toHaveBeenCalled();
+  });
+
+  it("GET ?mit=team liefert Zeilen und Team (auch Personen ohne Zeile)", async () => {
+    const r = await GET(req("GET", undefined, "?mit=team"), params);
+    expect(r.status).toBe(200);
+    expect((await r.json()).data).toEqual({
+      zeilen: [{ id: "l1" }],
+      team: [{ employeeId: "e2", name: "Ben", istGefahren: false, lohnStorniert: false }],
+    });
+    expect(m.lohnTeam).toHaveBeenCalledWith("w1", "d1");
+    m.imWs = false;
+    expect((await GET(req("GET", undefined, "?mit=team"), params)).status).toBe(404);
   });
 
   it("fremder Auftrag 404", async () => {
