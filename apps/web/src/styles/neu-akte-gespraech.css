@@ -795,3 +795,16 @@
   color: var(--ink-2);
   cursor: pointer;
 }
+
+/* Fotos getrennt nach Herkunft: vom Kunden, von uns gesendet, intern */
+[data-neu] .akte-foto-gruppe {
+  margin: 4px 0 8px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+[data-neu] .akte-foto-gruppe span {
+  margin-left: 4px;
+  color: var(--ink-2);
+  font-weight: 400;
+}

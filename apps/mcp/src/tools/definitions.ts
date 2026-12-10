@@ -409,15 +409,21 @@ export const TOOLS: ToolDef[] = [
   // ── Notes ─────────────────────────────────────────────────────────
   {
     name: "crm_list_notes",
-    description: "List all notes (paginated).",
+    description:
+      "List notes. With recordId (and slug, default deals): the updates of that one record, newest first, each with source (mensch, bot, system) and authorName. Without recordId: all notes of the workspace, paginated.",
     inputSchema: {
       type: "object",
-      properties: { ...pagination },
+      properties: {
+        recordId: { type: "string", description: "Only the notes of this record" },
+        slug: { type: "string", description: "Object slug of that record, default deals" },
+        ...pagination,
+      },
     },
   },
   {
     name: "crm_create_note",
-    description: "Create a note on a record.",
+    description:
+      "Create a note on a record. It shows up as an update in the lead's Updates panel, marked as written by a bot. authorName is the name shown there (e.g. \"Grok Bot\"); without it the name of the API key is used.",
     inputSchema: {
       type: "object",
       properties: {
@@ -425,6 +431,7 @@ export const TOOLS: ToolDef[] = [
         recordId: { type: "string" },
         title: { type: "string" },
         content: { type: "string" },
+        authorName: { type: "string", description: "Name shown on the update, e.g. Grok Bot" },
       },
       required: ["slug", "recordId", "content"],
     },

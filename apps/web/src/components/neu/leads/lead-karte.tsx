@@ -5,6 +5,7 @@ import Link from "next/link";
 import type { ReactNode } from "react";
 import { spaltenTon, type LeadKarte as Karte } from "@/lib/leads-board";
 import { KUERZEL_FARBEN } from "@/lib/dunkel-abschaltung";
+import { UpdatesBlase } from "./updates-anschluss";
 
 /**
  * Füllungen der Team-Kürzel nach Reihenfolge: dunkle Tinten, auf denen weiße
@@ -113,6 +114,7 @@ export function KarteInhalt({
         <span className="leads-fuss-ende">
           {karte.firma ? <i className="leads-firma" style={{ background: karte.firma.farbe }} title={karte.firma.name} aria-label={karte.firma.name} /> : null}
           {karte.aktivitaetText ? <span className="leads-aktivitaet">{karte.aktivitaetText}</span> : null}
+          <UpdatesBlase karte={karte} />
           {menue}
         </span>
       </div>

@@ -489,6 +489,8 @@ async function legeTeamEntwurf(input: {
     title: "Nachfass Team-Entwurf",
     content: notiz(text),
     createdBy: null,
+    source: "system",
+    authorName: "Nachfass",
   });
   input.summary.entwuerfe += 1;
 
@@ -621,6 +623,8 @@ async function legeEntwurf(input: {
     title: "Nachfass-Entwurf",
     content: notiz(`Entwurf ${regel} wartet auf Freigabe durch Dario oder Nuri.\n\n${text}`),
     createdBy: null,
+    source: "system",
+    authorName: "Nachfass",
   });
   await emitEvent({
     workspaceId: input.workspaceId,

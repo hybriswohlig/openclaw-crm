@@ -4,6 +4,7 @@ import Link from "next/link";
 import { GlassButton } from "@/components/glassyui/glass-button";
 import { LISTEN_SPALTEN, spaltenTon, type LeadKarte, type LeadsAnsicht, type LeadsListe as Liste, type ListenSpalte } from "@/lib/leads-board";
 import { akteUrl } from "./lead-karte";
+import { UpdatesBlase } from "./updates-anschluss";
 import { listenUnterzeile, sortSchluessel, zellenText } from "./leads-logik";
 import { SpaltenWahl } from "./spalten-wahl";
 
@@ -88,16 +89,19 @@ export function LeadsListe({
                 key={k.id}
                 className="leads-zeile"
                 onClick={(e) => {
-                  if ((e.target as HTMLElement).closest("a")) return;
+                  if ((e.target as HTMLElement).closest("a, button")) return;
                   onOeffnen(k);
                 }}
               >
                 {spalten.map((s) => (
                   <td key={s.key} data-rechts={RECHTS.has(s.key) || undefined} data-spalte={s.key}>
                     {s.key === "name" ? (
-                      <Link href={akteUrl(k.id)} className="leads-zeile-name">
-                        {k.name}
-                      </Link>
+                      <span className="leads-zeile-name-zelle">
+                        <Link href={akteUrl(k.id)} className="leads-zeile-name">
+                          {k.name}
+                        </Link>
+                        <UpdatesBlase karte={k} />
+                      </span>
                     ) : s.key === "stufe" ? (
                       <span className="leads-zeile-stufe">
                         <i className="leads-punkt" data-ton={spaltenTon(k.stufe.kategorie)} aria-hidden="true" />

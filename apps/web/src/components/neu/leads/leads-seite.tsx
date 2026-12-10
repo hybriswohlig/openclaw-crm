@@ -38,6 +38,7 @@ import { LeadsHandy } from "./leads-handy";
 import { LeadsKopf } from "./leads-kopf";
 import { LeadsLeiste } from "./leads-leiste";
 import { LeadsListe } from "./leads-liste";
+import { LeadsUpdates } from "./updates-anschluss";
 import {
   angezeigterModus,
   antwortFolge,
@@ -98,7 +99,16 @@ const FILTER_RUECKSETZEN: Partial<LeadsFilter> = { chip: null, firmaId: null, qu
  * (nur sichtbarer Tab, nicht während eines Zugs oder Dialogs). Züge laufen
  * über `ZugDialoge`; nichts wird optimistisch verschoben.
  */
+/** Die Leads-Seite samt Sprechblasen und Seitenpanel für Updates. */
 export function LeadsSeite() {
+  return (
+    <LeadsUpdates>
+      <LeadsSeiteInnen />
+    </LeadsUpdates>
+  );
+}
+
+function LeadsSeiteInnen() {
   const router = useRouter();
   const params = useSearchParams();
   const breit = useBreit();

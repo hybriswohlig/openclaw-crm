@@ -441,13 +441,20 @@ async function dispatch(client: CrmClient, name: string, args: Args): Promise<un
       });
 
     case "crm_list_notes":
+      if (args.recordId !== undefined && args.recordId !== null && str(args.recordId) !== "") {
+        const slug = args.slug ? str(args.slug) : "deals";
+        return client.request(
+          `/api/v1/objects/${encodeURIComponent(slug)}/records/${encodeURIComponent(str(args.recordId))}/notes`,
+          { query: { limit: num(args.limit) } }
+        );
+      }
       return client.request("/api/v1/notes", {
         query: { limit: num(args.limit), offset: num(args.offset) },
       });
     case "crm_create_note":
       return client.request(
         `/api/v1/objects/${encodeURIComponent(str(args.slug))}/records/${encodeURIComponent(str(args.recordId))}/notes`,
-        { method: "POST", body: { title: args.title, content: args.content } }
+        { method: "POST", body: { title: args.title, content: args.content, authorName: args.authorName } }
       );
     case "crm_update_note":
       return client.request(`/api/v1/notes/${encodeURIComponent(str(args.noteId))}`, {

@@ -35,6 +35,7 @@ import { InboxMitte, type KvAuftrag } from "./inbox-mitte";
 import { KontaktKarte } from "./kontakt-karte";
 import { KurzfassungSpalte } from "./kurzfassung-spalte";
 import { useLaneAktionen } from "./lane-aktionen";
+import { RechteSpalte } from "./rechte-spalte";
 
 /** Liste und offenes Gespräch alle 60 s still neu (Entscheidung 14). */
 const TAKT_MS = 60_000;
@@ -432,15 +433,20 @@ export function InboxSeite() {
             onErneut={() => schluessel && void gespraechLaden(schluessel, "oeffnen")}
           />
         </section>
-        <aside className="inbox-rechts" aria-label="Deal-Kurzfassung">
+        <aside className="inbox-rechts" aria-label="Deal, Updates, Verlauf und Dateien">
           {mitte.art === "fertig" && schluessel ? (
             mitte.kurz ? (
-              <KurzfassungSpalte
-                kurz={mitte.kurz}
-                inInfo={eintrag?.gruppe === "info"}
-                aktionen={aktionen}
-                onNachfass={(nachfass) => setMitte((m) => (m.art === "fertig" && m.kurz ? { ...m, kurz: { ...m.kurz, nachfass } } : m))}
-                onNeuLaden={neuLaden}
+              <RechteSpalte
+                dealId={mitte.kurz.dealId}
+                deal={
+                  <KurzfassungSpalte
+                    kurz={mitte.kurz}
+                    inInfo={eintrag?.gruppe === "info"}
+                    aktionen={aktionen}
+                    onNachfass={(nachfass) => setMitte((m) => (m.art === "fertig" && m.kurz ? { ...m, kurz: { ...m.kurz, nachfass } } : m))}
+                    onNeuLaden={neuLaden}
+                  />
+                }
               />
             ) : schluessel.art === "gespraech" ? (
               <KontaktKarte gespraechId={schluessel.id} eintrag={eintrag} gespraech={mitte.gespraech} aktionen={aktionen} />

@@ -254,19 +254,20 @@ export function registerCrmTools(server: McpServer, req?: Request): void {
   tool(
     server,
     "crm_list_notes",
-    "List notes.",
-    { limit: z.number().optional(), offset: z.number().optional() },
+    "List notes. With recordId (and slug, default deals): the updates of that one record, newest first, each with source (mensch, bot, system) and authorName. Without recordId: all notes of the workspace, paginated.",
+    { recordId: z.string().optional(), slug: z.string().optional(), limit: z.number().optional(), offset: z.number().optional() },
     req
   );
   tool(
     server,
     "crm_create_note",
-    "Create a note on a record.",
+    "Create a note on a record. It shows up as an update in the lead's Updates panel, marked as written by a bot. authorName is the name shown there (e.g. \"Grok Bot\"); without it the name of the API key is used.",
     {
       slug: z.string(),
       recordId: z.string(),
       title: z.string().optional(),
       content: z.string(),
+      authorName: z.string().max(80).optional(),
     },
     req
   );

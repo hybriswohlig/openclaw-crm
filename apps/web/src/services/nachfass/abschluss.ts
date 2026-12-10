@@ -138,6 +138,8 @@ export async function setzeDealVerloren(input: {
     title: "Nachfass",
     content: notiz(input.notizText),
     createdBy: null,
+    source: "system",
+    authorName: "Nachfass",
   });
   await emitEvent({
     workspaceId: input.workspaceId,
@@ -262,6 +264,8 @@ export async function nachfassNachVersand(input: NachfassVersand): Promise<void>
     title: regel === "b" ? "Nachfass Team" : "Nachfass gesendet",
     content: notiz(text.slice(0, 2000)),
     createdBy: null,
+    source: "system",
+    authorName: "Nachfass",
   });
   await emitEvent({
     workspaceId: input.workspaceId,

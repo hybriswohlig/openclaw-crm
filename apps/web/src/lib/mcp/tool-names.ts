@@ -380,7 +380,6 @@ export const LEGACY_DESCRIPTION_DRIFT = [
   "crm_list_records",
   "crm_query_records",
   "crm_get_record_related",
-  "crm_list_notes",
   "crm_update_note",
   "crm_list_lists",
   "crm_get_conversation",

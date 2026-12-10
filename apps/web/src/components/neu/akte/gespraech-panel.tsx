@@ -17,15 +17,17 @@ import { VerlaufNachladenButton } from "./verlauf-nachladen-button";
 import { inhouseVerlaufGespraechId } from "@/lib/gespraech";
 import { fensterZu } from "./gespraech-texte";
 import { GespraechVerlauf, KANAL_LABEL } from "./gespraech-verlauf";
-import { NotizenAnsicht } from "./notizen-ansicht";
+import { UpdatesAnsicht } from "@/components/neu/updates/updates-ansicht";
+import { VerlaufAnsicht } from "@/components/neu/updates/verlauf-ansicht";
 
-type Ansicht = "chat" | "fotos" | "dokumente" | "notizen";
+type Ansicht = "chat" | "fotos" | "dokumente" | "updates" | "verlauf";
 
 const ANSICHTEN: { wert: Ansicht; label: string }[] = [
   { wert: "chat", label: "Chat" },
   { wert: "fotos", label: "Fotos" },
   { wert: "dokumente", label: "Dokumente" },
-  { wert: "notizen", label: "Notizen" },
+  { wert: "updates", label: "Updates" },
+  { wert: "verlauf", label: "Verlauf" },
 ];
 
 const KANAL_REIHE: GespraechKanalArt[] = ["whatsapp", "email", "sms"];
@@ -65,7 +67,7 @@ export function textAnhaengen(alt: string, neu: string): string {
 /**
  * Das Gespräch-Panel der Akte (Spec 3.3): Kopf mit Kanal-Chips und
  * Ansichtswahl, dann Verlauf mit Entwurf-Karte und Eingabefeld, oder Fotos,
- * Dokumente, Notizen. Das Dock (Task 14) bekommt unten Platz. Nach jedem
+ * Dokumente, Updates, Verlauf. Das Dock (Task 14) bekommt unten Platz. Nach jedem
  * Senden oder Freigeben lädt `onNeuLaden` die Akte neu. `onVorlage` öffnet den
  * Vorlage-Dialog der Akte aus dem gesperrten Eingabefeld (Fenster zu).
  *
@@ -101,7 +103,7 @@ export function GespraechPanel({
   unterzeile?: string;
   /** Rechts im Kopf, etwa „Akte öffnen“ in der Inbox. */
   kopfRechts?: ReactNode;
-  /** Keine Umschaltung Chat, Fotos, Dokumente, Notizen. */
+  /** Keine Umschaltung Chat, Fotos, Dokumente, Updates, Verlauf. */
   ohneAnsichten?: boolean;
   /** Kein 84-px-Platz unten fürs Dock der Akte. */
   ohneDock?: boolean;
@@ -256,7 +258,8 @@ export function GespraechPanel({
       ) : null}
       {!chat && dealId && ansicht === "fotos" ? <FotosAnsicht dealId={dealId} /> : null}
       {!chat && dealId && ansicht === "dokumente" ? <DokumenteAnsicht dealId={dealId} kvVersionAktuell={kvVersionAktuell} /> : null}
-      {!chat && dealId && ansicht === "notizen" ? <NotizenAnsicht dealId={dealId} /> : null}
+      {!chat && dealId && ansicht === "updates" ? <UpdatesAnsicht dealId={dealId} /> : null}
+      {!chat && dealId && ansicht === "verlauf" ? <VerlaufAnsicht dealId={dealId} /> : null}
     </GlassPanel>
   );
 }

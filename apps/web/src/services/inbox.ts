@@ -23,7 +23,8 @@ import { neueAnfrageStufeId } from "./stufen-wahl";
 import { extractDealInsights } from "./deal-insights";
 import { applyDealInsights } from "./deal-insights-apply";
 import { excludeInternalPhotoMessages, findDealInternalPhoto, listDealInternalPhotos } from "./deal-photos";
-import { isInternalPhotoCarrier } from "@/lib/deal-photo-upload";
+import { isInternalPhotoCarrier, PORTAL_UPLOAD_PREFIX } from "@/lib/deal-photo-upload";
+import type { FotoHerkunft } from "@/lib/updates";
 import { isKontaktart } from "@/lib/kontaktart";
 
 // ─── Channel account management ───────────────────────────────────────────────
@@ -491,6 +492,17 @@ export async function getPersonMessages(workspaceId: string, conversationIds: st
 }
 
 /** List attachments (metadata only) linked to a CRM deal via its conversation. */
+/**
+ * Herkunft eines Anhangs: eingehend oder im Portal hochgeladen = vom Kunden,
+ * interner Träger = intern, sonst von uns gesendet. Fotoanalyse und Inventar
+ * lesen nur eingehende Bilder; ein zurückgeschicktes, markiertes Bild zählt nie doppelt.
+ */
+export function anhangHerkunft(direction: string, externalMessageId: string | null): FotoHerkunft {
+  if (isInternalPhotoCarrier(externalMessageId)) return "intern";
+  if (direction === "inbound" || (externalMessageId ?? "").startsWith(PORTAL_UPLOAD_PREFIX)) return "kunde";
+  return "wir";
+}
+
 export async function getAttachmentsForDeal(
   dealRecordId: string,
   workspaceId: string
@@ -505,6 +517,7 @@ export async function getAttachmentsForDeal(
       conversationId: inboxMessageAttachments.conversationId,
       messageId: inboxMessageAttachments.messageId,
       externalMessageId: inboxMessages.externalMessageId,
+      direction: inboxMessages.direction,
       crewFreigegebenAt: inboxMessageAttachments.crewFreigegebenAt,
       crewGesperrtAt: inboxMessageAttachments.crewGesperrtAt,
     })
@@ -521,8 +534,10 @@ export async function getAttachmentsForDeal(
   const internal = await listDealInternalPhotos(workspaceId, dealRecordId);
 
   const mapped = [
-    ...rows.map(({ externalMessageId, ...row }) => ({
+    ...rows.map(({ externalMessageId, direction, ...row }) => ({
       ...row,
+      // Updates-Panel: Bilder vom Kunden getrennt von dem, was wir geschickt haben.
+      herkunft: anhangHerkunft(direction, externalMessageId),
       // Agent JSON uploads stay on the deal and are not shown in the customer portal.
       customerVisible: !isInternalPhotoCarrier(externalMessageId),
       // Crew-Briefing: nur Chat-Anhänge lassen sich dort zeigen oder ausblenden.
@@ -537,6 +552,7 @@ export async function getAttachmentsForDeal(
       conversationId: "",
       messageId: "",
       customerVisible: false as const,
+      herkunft: "intern" as FotoHerkunft,
       crewFreigegebenAt: row.crewFreigegebenAt ?? null,
       crewGesperrtAt: null,
       briefingMoeglich: false as const,

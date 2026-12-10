@@ -10,6 +10,7 @@ import {
 import { tagKurz, uhrzeitKurz } from "@/lib/anzeige";
 import { usePortalZiel } from "@/components/neu/portal-ziel";
 import { toast } from "sonner";
+import type { FotoHerkunft } from "@/lib/updates";
 import { apiAufruf, jsonAufruf } from "./api";
 
 export interface Foto {
@@ -25,6 +26,8 @@ export interface Foto {
   briefing?: boolean;
   /** Crew-Portal: nur Chat-Fotos erscheinen im Briefing. */
   briefingMoeglich?: boolean;
+  /** Vom Kunden, von uns gesendet oder intern hochgeladen. */
+  herkunft?: FotoHerkunft;
 }
 
 /** Gleiche Liste wie die Crew-API (`CREW_FOTO_TYPEN`); HEIC und SVG nie. */
@@ -39,7 +42,15 @@ interface Anhang {
   crewFreigegebenAt?: string | null;
   crewGesperrtAt?: string | null;
   briefingMoeglich?: boolean;
+  herkunft?: FotoHerkunft;
 }
+
+/** Überschrift je Herkunft, in der Reihenfolge der Anzeige. */
+const GRUPPEN: { herkunft: FotoHerkunft; titel: string }[] = [
+  { herkunft: "kunde", titel: "Vom Kunden" },
+  { herkunft: "wir", titel: "Von uns gesendet · zählt nicht fürs Inventar" },
+  { herkunft: "intern", titel: "Intern hochgeladen" },
+];
 
 export function istBild(mime: string): boolean {
   return mime.toLowerCase().startsWith("image/");
@@ -117,6 +128,7 @@ export function FotosAnsicht({ dealId }: { dealId: string }) {
           crewMoeglich: CREW_FORMATE.has(a.mimeType.toLowerCase()),
           briefing: !a.crewGesperrtAt,
           briefingMoeglich: a.briefingMoeglich === true,
+          herkunft: a.herkunft ?? "kunde",
         }));
       setZustand({ art: "fertig", fotos });
     });
@@ -136,15 +148,23 @@ export function FotosAnsicht({ dealId }: { dealId: string }) {
       {zustand.art === "fertig" && zustand.fotos.length === 0 ? (
         <p className="akte-gespraech-leer">Noch keine Fotos.</p>
       ) : null}
-      {zustand.art === "fertig" && zustand.fotos.length > 0 ? (
+      {zustand.art === "fertig" && zustand.fotos.length > 0
+        ? GRUPPEN.map((g) => {
+            const liste = zustand.fotos.filter((f) => (f.herkunft ?? "kunde") === g.herkunft);
+            if (liste.length === 0) return null;
+            return (
+        <section key={g.herkunft} aria-label={g.titel}>
+        <h3 className="akte-foto-gruppe">
+          {g.titel} <span>{liste.length}</span>
+        </h3>
         <div className="akte-gespraech-raster">
-          {zustand.fotos.map((f, i) => (
+          {liste.map((f, i) => (
             <div key={f.id} className="akte-foto-kachel">
               <button
                 type="button"
                 className="akte-gespraech-foto"
                 onClick={() => setOffen(f)}
-                aria-label={`Foto ${i + 1} von ${zustand.fotos.length} öffnen: ${f.name}`}
+                aria-label={`Foto ${i + 1} von ${liste.length} öffnen: ${f.name}`}
               >
                 <img src={anhangUrl(f.id)} alt="" loading="lazy" />
               </button>
@@ -169,7 +189,10 @@ export function FotosAnsicht({ dealId }: { dealId: string }) {
             </div>
           ))}
         </div>
-      ) : null}
+        </section>
+            );
+          })
+        : null}
       <FotoVollbild foto={offen} onClose={() => setOffen(null)} />
     </div>
   );

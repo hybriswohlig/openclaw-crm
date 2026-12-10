@@ -12,6 +12,10 @@ export const notes = pgTable(
     title: text("title").notNull().default(""),
     content: jsonb("content"), // TipTap JSON format
     createdBy: text("created_by").references(() => users.id, { onDelete: "set null" }),
+    /** Wer geschrieben hat: Mensch (Sitzung), Bot (API-Schlüssel, MCP) oder System (Nachfass). */
+    source: text("source").notNull().default("mensch"),
+    /** Anzeigename bei Bot und System, etwa „Grok Bot“; bei Menschen null (Name kommt vom Nutzer). */
+    authorName: text("author_name"),
     createdAt: timestamp("created_at").notNull().defaultNow(),
     updatedAt: timestamp("updated_at").notNull().defaultNow(),
   },

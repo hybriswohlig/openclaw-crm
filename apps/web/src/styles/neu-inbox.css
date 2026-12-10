@@ -208,7 +208,7 @@
 
 [data-neu] .inbox-koerper {
   display: grid;
-  grid-template-columns: 340px minmax(0, 1fr) 300px;
+  grid-template-columns: 340px minmax(0, 1fr) 344px;
   gap: 14px;
   align-items: start;
 }
