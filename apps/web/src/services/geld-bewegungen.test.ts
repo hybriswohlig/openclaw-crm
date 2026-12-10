@@ -1,0 +1,231 @@
+import { describe, expect, it } from "vitest";
+import { bestandCents } from "@/lib/geldorte";
+import {
+  betragCentAus,
+  bewegungenAus,
+  type AusgabeRoh,
+  type AuszahlungRoh,
+  type UmbuchungRoh,
+  type ZahlungRoh,
+} from "./geld-bewegungen";
+
+const FIRMA = "firma-k";
+
+const zahlung: ZahlungRoh = {
+  id: "p1",
+  datum: "2026-12-03",
+  betrag: "450.00",
+  geldortId: "bank",
+  firmaId: FIRMA,
+  zahler: "Familie Meier",
+  dealId: "d1",
+  dealName: "Umzug Meier",
+  employeeId: null,
+  employeeName: null,
+  beleg: "K-E-2026-0001",
+};
+
+const storno: ZahlungRoh = {
+  ...zahlung,
+  id: "p2",
+  datum: "2026-12-04",
+  betrag: "-50.00",
+  geldortId: "bar",
+  zahler: null,
+  beleg: "K-E-2026-0002",
+};
+
+const ausgabe: AusgabeRoh = {
+  id: "e1",
+  datum: "2026-12-03",
+  betrag: "89.90",
+  geldortId: "bar",
+  firmaId: FIRMA,
+  beschreibung: null,
+  kategorie: "fuel",
+  dealId: "d1",
+  dealName: "Umzug Meier",
+  bezahltVonEmployeeId: null,
+  employeeName: null,
+  beleg: "K-A-2026-0007",
+};
+
+const auslage: AusgabeRoh = {
+  ...ausgabe,
+  id: "e2",
+  datum: "2026-12-01",
+  betrag: "12.00",
+  geldortId: null,
+  beschreibung: "Klebeband",
+  bezahltVonEmployeeId: "emp-ali",
+  employeeName: "Ali",
+  beleg: null,
+};
+
+const auszahlung: AuszahlungRoh = {
+  id: "l1",
+  datum: "2026-12-05",
+  betrag: "200.00",
+  geldortId: "bar",
+  firmaId: FIRMA,
+  employeeId: "emp-ali",
+  employeeName: "Ali",
+  dealId: null,
+  dealName: null,
+  sammelId: "s1",
+};
+
+const gegenzeile: AuszahlungRoh = { ...auszahlung, id: "l2", datum: "2026-12-06", betrag: "-200.00", sammelId: null };
+
+const altAuszahlung: AuszahlungRoh = { ...auszahlung, id: "l3", datum: "2026-11-20", geldortId: null, betrag: "30.00", sammelId: null };
+
+const umbuchung: UmbuchungRoh = {
+  id: "u1",
+  datum: "2026-12-03",
+  betragCents: 30000,
+  vonGeldortId: "bar",
+  nachGeldortId: "bank",
+  art: "einzahlung",
+  notiz: "Wochenkasse",
+  firmaId: FIRMA,
+};
+
+const ohneNotiz: UmbuchungRoh = { ...umbuchung, id: "u2", datum: "2026-12-02", art: "abgabe", notiz: null, betragCents: 1000, vonGeldortId: "person-ali", nachGeldortId: "bar" };
+
+function alle() {
+  return bewegungenAus({
+    zahlungen: [zahlung, storno],
+    ausgaben: [ausgabe, auslage],
+    auszahlungen: [auszahlung, gegenzeile, altAuszahlung],
+    umbuchungen: [umbuchung, ohneNotiz],
+  });
+}
+
+describe("betragCentAus", () => {
+  it("rechnet numeric-Strings mit Vorzeichen in Cent", () => {
+    expect(betragCentAus("450.00")).toBe(45000);
+    expect(betragCentAus("-50.00")).toBe(-5000);
+    expect(betragCentAus("89.9")).toBe(8990);
+    expect(betragCentAus("0.00")).toBe(0);
+  });
+  it("wirft bei Unsinn", () => {
+    expect(() => betragCentAus("abc")).toThrow();
+    expect(() => betragCentAus("1.234")).toThrow();
+  });
+});
+
+describe("bewegungenAus", () => {
+  it("Kundenzahlung: Einnahme in den Geldort, Text = Zahler", () => {
+    expect(alle().find((b) => b.id === "p1")).toEqual({
+      id: "p1",
+      art: "einnahme",
+      datum: "2026-12-03",
+      betragCents: 45000,
+      vonGeldortId: null,
+      nachGeldortId: "bank",
+      firmaId: FIRMA,
+      text: "Familie Meier",
+      dealId: "d1",
+      dealName: "Umzug Meier",
+      employeeId: null,
+      employeeName: null,
+      beleg: "K-E-2026-0001",
+      sammelId: null,
+    });
+  });
+
+  it("Storno-Zahlung: −50,00 € wird 5000 Cent aus dem Geldort, Text Kundenzahlung", () => {
+    const b = alle().find((x) => x.id === "p2")!;
+    expect(b.art).toBe("einnahme");
+    expect(b.betragCents).toBe(5000);
+    expect(b.vonGeldortId).toBe("bar");
+    expect(b.nachGeldortId).toBeNull();
+    expect(b.text).toBe("Kundenzahlung");
+  });
+
+  it("Ausgabe: aus dem Geldort, Text = Kategorie, wenn keine Beschreibung", () => {
+    const b = alle().find((x) => x.id === "e1")!;
+    expect(b).toMatchObject({
+      art: "ausgabe",
+      betragCents: 8990,
+      vonGeldortId: "bar",
+      nachGeldortId: null,
+      text: "Kraftstoff",
+      beleg: "K-A-2026-0007",
+      employeeId: null,
+    });
+  });
+
+  it("Auslage ohne Geldort: bleibt in der Liste, Person gesetzt", () => {
+    const b = alle().find((x) => x.id === "e2")!;
+    expect(b).toMatchObject({
+      art: "ausgabe",
+      betragCents: 1200,
+      vonGeldortId: null,
+      nachGeldortId: null,
+      text: "Klebeband (privat ausgelegt von Ali)",
+      employeeId: "emp-ali",
+      employeeName: "Ali",
+    });
+  });
+
+  it("Auszahlung: aus dem Geldort, Text Auszahlung an Name, Sammel-ID bleibt", () => {
+    expect(alle().find((x) => x.id === "l1")).toMatchObject({
+      art: "auszahlung",
+      betragCents: 20000,
+      vonGeldortId: "bar",
+      nachGeldortId: null,
+      text: "Auszahlung an Ali",
+      employeeId: "emp-ali",
+      sammelId: "s1",
+      beleg: null,
+    });
+  });
+
+  it("negative Gegenzeile einer Auszahlung: Richtung gedreht", () => {
+    expect(alle().find((x) => x.id === "l2")).toMatchObject({
+      art: "auszahlung",
+      betragCents: 20000,
+      vonGeldortId: null,
+      nachGeldortId: "bar",
+    });
+  });
+
+  it("Zeile ohne Geldort: Text sagt Geldort unbekannt", () => {
+    expect(alle().find((x) => x.id === "l3")).toMatchObject({
+      betragCents: 3000,
+      vonGeldortId: null,
+      nachGeldortId: null,
+      text: "Auszahlung an Ali (Geldort unbekannt)",
+    });
+  });
+
+  it("Umbuchung: unverändert, Text = Art plus Notiz", () => {
+    const [u1, u2] = ["u1", "u2"].map((id) => alle().find((x) => x.id === id)!);
+    expect(u1).toMatchObject({
+      art: "umbuchung",
+      betragCents: 30000,
+      vonGeldortId: "bar",
+      nachGeldortId: "bank",
+      firmaId: FIRMA,
+      text: "Einzahlung: Wochenkasse",
+      dealId: null,
+      employeeId: null,
+    });
+    expect(u2.text).toBe("Bargeldabgabe");
+    expect(u2.vonGeldortId).toBe("person-ali");
+  });
+
+  it("sortiert nach Datum absteigend, dann id", () => {
+    expect(alle().map((b) => b.id)).toEqual(["l2", "l1", "p2", "e1", "p1", "u1", "u2", "e2", "l3"]);
+  });
+
+  it("Bewegungen taugen als Geldflüsse; Zeilen ohne Geldort zählen nicht", () => {
+    const b = alle();
+    const start = { startbestandCents: 0, startDatum: "2026-01-01" };
+    // Bar: −50 Storno, −89,90 Ausgabe, −200 Auszahlung, +200 Gegenzeile, −300 Einzahlung, +10 Abgabe
+    expect(bestandCents({ id: "bar", ...start }, b)).toBe(-5000 - 8990 - 20000 + 20000 - 30000 + 1000);
+    // Bank: +450 Zahlung, +300 Einzahlung
+    expect(bestandCents({ id: "bank", ...start }, b)).toBe(45000 + 30000);
+  });
+});
