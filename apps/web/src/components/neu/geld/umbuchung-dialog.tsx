@@ -1,0 +1,211 @@
+"use client";
+
+import "@/styles/neu-akte-dock.css";
+import "@/styles/neu-geld.css";
+
+import { useRef, useState } from "react";
+import { toast } from "sonner";
+import { GlassButton } from "@/components/glassyui/glass-button";
+import {
+  GlassDialog,
+  GlassDialogContent,
+  GlassDialogDescription,
+  GlassDialogTitle,
+} from "@/components/glassyui/glass-dialog";
+import { euroText } from "@/lib/anzeige";
+import { berlinDateString } from "@/lib/berlin-date";
+import { eurosToCents } from "@/lib/work-ui";
+import { umbuchungBuchen, useGeldStamm, type GeldStamm } from "./geld-api";
+import { OrtAuswahl, StammHinweis } from "./geld-felder";
+import { UMBUCHUNG_HILFE, UMBUCHUNG_WAHL, umbuchungVorbelegung, type UmbuchungWahl } from "./geld-logik";
+
+const AUSSEN = "außerhalb (Einlage oder Entnahme)";
+
+/**
+ * Umbuchung zwischen Geldorten (P1a, Task 10): Art, von, nach, Betrag,
+ * Datum, Notiz. Die Art belegt von und nach vor (Abhebung: Bank → Barkasse
+ * der Firma im Filter). Eine leere Seite heißt „außerhalb“ (Einlage,
+ * Entnahme). Schreibt über `POST /api/v1/geld/umbuchung`; Fehler der Route
+ * bleiben im Dialog.
+ */
+export function UmbuchungDialog({
+  firma,
+  stamm,
+  portalZiel,
+  onFertig,
+  onSchliessen,
+}: {
+  firma?: string;
+  stamm?: GeldStamm;
+  portalZiel?: HTMLElement;
+  onFertig: () => void;
+  onSchliessen: () => void;
+}) {
+  const zustand = useGeldStamm(stamm);
+  const [beschaeftigt, setBeschaeftigt] = useState(false);
+  return (
+    <GlassDialog open onOpenChange={(o) => !o && !beschaeftigt && onSchliessen()}>
+      <GlassDialogContent container={portalZiel} closeLabel="Schließen" className="gs-dialog">
+        <GlassDialogTitle className="akte-dialog-titel">Umbuchung</GlassDialogTitle>
+        <GlassDialogDescription className="akte-dialog-text">Geld wandert von einem Geldort zum anderen.</GlassDialogDescription>
+        {zustand.art === "fertig" ? (
+          <Formular
+            stamm={zustand.stamm}
+            firma={firma ?? null}
+            beschaeftigt={beschaeftigt}
+            setBeschaeftigt={setBeschaeftigt}
+            onFertig={onFertig}
+            onSchliessen={onSchliessen}
+          />
+        ) : (
+          <StammHinweis zustand={zustand} />
+        )}
+      </GlassDialogContent>
+    </GlassDialog>
+  );
+}
+
+function Formular({
+  stamm,
+  firma,
+  beschaeftigt,
+  setBeschaeftigt,
+  onFertig,
+  onSchliessen,
+}: {
+  stamm: GeldStamm;
+  firma: string | null;
+  beschaeftigt: boolean;
+  setBeschaeftigt: (b: boolean) => void;
+  onFertig: () => void;
+  onSchliessen: () => void;
+}) {
+  const [art, setArt] = useState<UmbuchungWahl>("abhebung");
+  const start = umbuchungVorbelegung("abhebung", stamm.orte, firma);
+  const [vonId, setVonId] = useState(start.vonId);
+  const [nachId, setNachId] = useState(start.nachId);
+  const [betrag, setBetrag] = useState("");
+  const [datum, setDatum] = useState(() => berlinDateString());
+  const [notiz, setNotiz] = useState("");
+  const [fehler, setFehler] = useState<string | null>(null);
+  const laeuft = useRef(false);
+
+  const ort = (id: string) => stamm.orte.find((o) => o.id === id) ?? null;
+  const betragCents = eurosToCents(betrag);
+
+  function artWaehlen(a: UmbuchungWahl) {
+    setArt(a);
+    const v = umbuchungVorbelegung(a, stamm.orte, firma);
+    setVonId(v.vonId);
+    setNachId(v.nachId);
+    setFehler(null);
+  }
+
+  async function speichern(e: React.FormEvent) {
+    e.preventDefault();
+    if (laeuft.current) return;
+    if (betragCents === null || betragCents <= 0) return setFehler("Bitte einen Betrag größer 0 eingeben, etwa 500,00.");
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(datum)) return setFehler("Bitte ein Datum wählen.");
+    if (!vonId && !nachId) return setFehler("Wähl mindestens einen Geldort, von oder nach.");
+    if (vonId && vonId === nachId) return setFehler("Von und nach müssen verschiedene Geldorte sein.");
+    if (art === "firmenausgleich") {
+      const a = ort(vonId);
+      const b = ort(nachId);
+      if (!a || !b) return setFehler("Für den Ausgleich brauchst du beide Geldorte.");
+      if (a.firmaId === b.firmaId) return setFehler("Ein Ausgleich geht nur zwischen Geldorten verschiedener Firmen.");
+    }
+    setFehler(null);
+    laeuft.current = true;
+    setBeschaeftigt(true);
+    const r = await umbuchungBuchen({
+      art,
+      datum,
+      betragCents,
+      vonGeldortId: vonId || null,
+      nachGeldortId: nachId || null,
+      notiz: notiz.trim() || null,
+    });
+    laeuft.current = false;
+    setBeschaeftigt(false);
+    if (!r.ok) return setFehler(r.message);
+    toast.success("Umbuchung gebucht.");
+    onFertig();
+  }
+
+  const von = ort(vonId);
+  const nach = ort(nachId);
+  const vorschau =
+    betragCents !== null && betragCents > 0 && (von || nach)
+      ? `${euroText(betragCents)} von ${von?.name ?? "außerhalb"} nach ${nach?.name ?? "außerhalb"}`
+      : null;
+
+  return (
+    <form onSubmit={(e) => void speichern(e)} noValidate>
+      <label className="akte-dialog-feld">
+        Art
+        <select className="lg-input" value={art} onChange={(e) => artWaehlen(e.target.value as UmbuchungWahl)} disabled={beschaeftigt}>
+          {UMBUCHUNG_WAHL.map((a) => (
+            <option key={a.art} value={a.art}>
+              {a.text}
+            </option>
+          ))}
+        </select>
+        <span className="akte-dialog-hilfe">{UMBUCHUNG_HILFE[art]}</span>
+      </label>
+      <div className="akte-dialog-zeile">
+        <label className="akte-dialog-feld">
+          Von
+          <OrtAuswahl orte={stamm.orte} firmen={stamm.firmen} wert={vonId} onWert={setVonId} leer={AUSSEN} disabled={beschaeftigt} />
+        </label>
+        <label className="akte-dialog-feld">
+          Nach
+          <OrtAuswahl orte={stamm.orte} firmen={stamm.firmen} wert={nachId} onWert={setNachId} leer={AUSSEN} disabled={beschaeftigt} />
+        </label>
+      </div>
+      <div className="akte-dialog-zeile">
+        <label className="akte-dialog-feld">
+          Betrag in Euro
+          <input
+            className="lg-input"
+            type="text"
+            inputMode="decimal"
+            value={betrag}
+            onChange={(e) => setBetrag(e.target.value)}
+            placeholder="0,00"
+            autoComplete="off"
+            disabled={beschaeftigt}
+          />
+        </label>
+        <label className="akte-dialog-feld">
+          Datum
+          <input className="lg-input" type="date" value={datum} onChange={(e) => setDatum(e.target.value)} disabled={beschaeftigt} required />
+        </label>
+      </div>
+      <label className="akte-dialog-feld">
+        Notiz
+        <textarea
+          className="lg-input lg-textarea"
+          rows={2}
+          value={notiz}
+          onChange={(e) => setNotiz(e.target.value)}
+          placeholder={art === "sonstiges" ? "Worum geht es?" : "Optional"}
+          disabled={beschaeftigt}
+        />
+      </label>
+      {vorschau ? <p className="akte-dialog-info">{vorschau}</p> : null}
+      {fehler ? (
+        <p className="akte-dialog-fehler" role="alert">
+          {fehler}
+        </p>
+      ) : null}
+      <div className="akte-dialog-knoepfe">
+        <GlassButton type="button" variant="ghost" onClick={onSchliessen} disabled={beschaeftigt}>
+          Abbrechen
+        </GlassButton>
+        <GlassButton type="submit" disabled={beschaeftigt} aria-busy={beschaeftigt || undefined}>
+          {beschaeftigt ? "Bucht …" : "Buchen"}
+        </GlassButton>
+      </div>
+    </form>
+  );
+}

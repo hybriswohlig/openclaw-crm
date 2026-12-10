@@ -26,7 +26,7 @@ const HEUTE: NavEintrag = { href: "/app/heute", label: "Heute", icon: "heute", z
 const LEADS: NavEintrag = { href: "/app/leads", label: "Leads", icon: "leads", zaehler: "leads" };
 const PLAN: NavEintrag = { href: "/app/plan", label: "Plan", icon: "plan" };
 const INBOX: NavEintrag = { href: "/app/inbox", label: "Inbox", icon: "inbox", zaehler: "inbox" };
-const KASSE: NavEintrag = { href: "/app/kasse", label: "Kasse", icon: "kasse", zaehler: "kasse" };
+const KASSE: NavEintrag = { href: "/app/kasse", label: "Geld", icon: "kasse", zaehler: "kasse" };
 
 export const NAV: ReadonlyArray<{ titel: "Arbeit" | "Mehr"; eintraege: readonly NavEintrag[] }> = [
   { titel: "Arbeit", eintraege: [HEUTE, LEADS, PLAN, INBOX, KASSE] },

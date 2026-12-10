@@ -11,11 +11,11 @@ import { apiAufruf } from "./akte/api";
 const MINDESTLAENGE = 2;
 
 /**
- * Suche auf dem Platzhalter /app/leads, bis das Board kommt (Entscheidung 1):
- * `GET /api/v1/search?q=`, nur Treffer des Objekts `deals`, Link auf die Akte.
+ * Deal-Suche über `GET /api/v1/search?q=` mit 250 ms Verzögerung, nur Treffer
+ * des Objekts `deals`. `treffer` ist null, solange nicht gesucht wird.
+ * Auch für die Auftragswahl im Ausgabe-Dialog der Seite Geld.
  */
-export function LeadSuche() {
-  const [frage, setFrage] = useState("");
+export function useDealSuche(frage: string): { laedt: boolean; fehler: string | null; treffer: SearchResult[] | null } {
   const [laedt, setLaedt] = useState(false);
   const [fehler, setFehler] = useState<string | null>(null);
   const [treffer, setTreffer] = useState<SearchResult[] | null>(null);
@@ -49,6 +49,17 @@ export function LeadSuche() {
       abbruch.abort();
     };
   }, [frage]);
+
+  return { laedt, fehler, treffer };
+}
+
+/**
+ * Suche auf dem Platzhalter /app/leads, bis das Board kommt (Entscheidung 1):
+ * Treffer aus `useDealSuche`, Link auf die Akte.
+ */
+export function LeadSuche() {
+  const [frage, setFrage] = useState("");
+  const { laedt, fehler, treffer } = useDealSuche(frage);
 
   return (
     <GlassPanel variant="panel" className="akte-suche">

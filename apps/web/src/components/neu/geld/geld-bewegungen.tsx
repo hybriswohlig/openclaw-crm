@@ -1,0 +1,466 @@
+"use client";
+
+import Link from "next/link";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { toast } from "sonner";
+import { GlassButton } from "@/components/glassyui/glass-button";
+import {
+  GlassDialog,
+  GlassDialogContent,
+  GlassDialogDescription,
+  GlassDialogTitle,
+} from "@/components/glassyui/glass-dialog";
+import { GlassPanel } from "@/components/glassyui/glass-panel";
+import { euroText, tagKurz } from "@/lib/anzeige";
+import { berlinDateString } from "@/lib/berlin-date";
+import type { Bewegung } from "@/lib/geldorte";
+import {
+  alleOrteLaden,
+  bewegungenLaden,
+  gruppeLaden,
+  umbuchungStornieren,
+  type AuszahlungGruppe,
+  type GeldortRoh,
+  type PersonKurz,
+} from "./geld-api";
+import {
+  ART_FILTER,
+  ART_TEXT,
+  betragText,
+  gruppiereSammel,
+  istAufklappbar,
+  ortText,
+  richtung,
+  summen,
+  tageZurueck,
+  textOhneOrtHinweis,
+} from "./geld-logik";
+
+type Liste = { art: "laden" } | { art: "fehler"; meldung: string } | { art: "fertig"; bewegungen: Bewegung[] };
+type Auf = { art: "laden" } | { art: "fehler"; meldung: string } | { art: "fertig"; gruppe: AuszahlungGruppe };
+
+const STANDARD_TAGE = 30;
+
+/** Umbuchungen lassen sich stornieren, Storno-Zeilen selbst nicht. */
+function istStornierbar(b: Bewegung): boolean {
+  return b.art === "umbuchung" && !/^Storno\b/.test(b.text);
+}
+
+/**
+ * Reiter „Bewegungen“: Filterzeile (Geldort, Art, Zeitraum, Person; Firma aus
+ * dem Kopf), Summen rein und raus, darunter die Liste mit Datum, Art, Text,
+ * Geldort (Umbuchung „von → nach“) und Betrag mit Vorzeichen aus Sicht des
+ * gefilterten Geldorts. Sammelauszahlungen stehen als eine Zeile; Auszahlungen
+ * klappen auf und laden ihre Zuordnung, Umbuchungen bieten „Stornieren“.
+ * Zeitraum anfangs die letzten 30 Tage. `stand` zählt hoch, wenn auf der Seite
+ * gebucht wurde: dann lädt die Liste still neu.
+ */
+export function GeldBewegungen({
+  firma,
+  geldort,
+  onGeldort,
+  personen,
+  stand,
+  portalZiel,
+  onGeaendert,
+}: {
+  firma: string | null;
+  geldort: string | null;
+  onGeldort: (id: string | null) => void;
+  personen: PersonKurz[];
+  stand: number;
+  portalZiel: HTMLElement | undefined;
+  /** Nach einem Storno: Bestände neu laden. */
+  onGeaendert: () => void;
+}) {
+  const id = useId();
+  const startVon = useMemo(() => tageZurueck(berlinDateString(), STANDARD_TAGE), []);
+  const [art, setArt] = useState("");
+  const [von, setVon] = useState(startVon);
+  const [bis, setBis] = useState("");
+  const [person, setPerson] = useState("");
+  const [liste, setListe] = useState<Liste>({ art: "laden" });
+  const [orte, setOrte] = useState<GeldortRoh[]>([]);
+  const [auf, setAuf] = useState<Record<string, Auf>>({});
+  const [storno, setStorno] = useState<Bewegung | null>(null);
+  const lauf = useRef(0);
+
+  // Alle Geldorte (auch stillgelegte) für Namen und Filter; ein Fehler lässt nur die Namen weg.
+  useEffect(() => {
+    let aktiv = true;
+    void alleOrteLaden().then((r) => {
+      if (aktiv && r.ok && Array.isArray(r.data)) setOrte(r.data);
+    });
+    return () => {
+      aktiv = false;
+    };
+  }, [stand]);
+
+  const datumOk = (!von || /^\d{4}-\d{2}-\d{2}$/.test(von)) && (!bis || /^\d{4}-\d{2}-\d{2}$/.test(bis));
+  const zeitraumFehler = datumOk && von && bis && von > bis ? "„Von“ liegt nach „bis“." : null;
+
+  const laden = useCallback(
+    async (still: boolean) => {
+      if (!datumOk || zeitraumFehler) return;
+      const dieser = ++lauf.current;
+      if (!still) setListe({ art: "laden" });
+      const r = await bewegungenLaden({ firma, geldort, art, von, bis, person: person || null });
+      if (dieser !== lauf.current) return;
+      if (r.ok) {
+        setListe({ art: "fertig", bewegungen: r.data });
+        setAuf({});
+      } else if (still) toast.error("Bewegungen konnten nicht neu geladen werden.", { description: r.message });
+      else setListe({ art: "fehler", meldung: r.message });
+    },
+    [firma, geldort, art, von, bis, person, datumOk, zeitraumFehler],
+  );
+
+  useEffect(() => {
+    void laden(false);
+  }, [laden]);
+
+  // Nach einer Buchung auf der Seite still nachladen (der erste Lauf kommt aus dem Effekt oben).
+  const letzterStand = useRef(stand);
+  useEffect(() => {
+    if (stand === letzterStand.current) return;
+    letzterStand.current = stand;
+    void laden(true);
+  }, [stand, laden]);
+
+  const zeilen = useMemo(() => (liste.art === "fertig" ? gruppiereSammel(liste.bewegungen) : []), [liste]);
+  const s = useMemo(() => summen(zeilen, geldort), [zeilen, geldort]);
+  const ortNamen = useMemo(() => orte.map((o) => ({ id: o.id, name: o.name })), [orte]);
+  const filterOrte = useMemo(
+    () => [...orte].filter((o) => !firma || o.operatingCompanyId === firma || o.id === geldort).sort((a, b) => Number(b.aktiv) - Number(a.aktiv) || a.name.localeCompare(b.name, "de")),
+    [orte, firma, geldort],
+  );
+  const gefiltert = !!(geldort || art || person || bis || von !== startVon);
+
+  function zuruecksetzen() {
+    onGeldort(null);
+    setArt("");
+    setPerson("");
+    setVon(startVon);
+    setBis("");
+  }
+
+  async function zuordnungLaden(b: Bewegung) {
+    setAuf((a) => ({ ...a, [b.id]: { art: "laden" } }));
+    const r = await gruppeLaden(b.id);
+    // Inzwischen zugeklappt oder neu geladen: nichts setzen.
+    setAuf((a) => (a[b.id] ? { ...a, [b.id]: r.ok ? { art: "fertig", gruppe: r.data } : { art: "fehler", meldung: r.message } } : a));
+  }
+
+  function aufklappen(b: Bewegung) {
+    if (auf[b.id]) {
+      setAuf(({ [b.id]: _weg, ...rest }) => rest);
+      return;
+    }
+    // Umbuchung: nichts zu laden, nur „Stornieren“ zeigen.
+    if (!istAufklappbar(b)) {
+      setAuf((a) => ({ ...a, [b.id]: { art: "fertig", gruppe: { sammelId: null, empfaenger: null, teile: [] } } }));
+      return;
+    }
+    void zuordnungLaden(b);
+  }
+
+  const hatPersonen = personen.length > 0;
+
+  return (
+    <GlassPanel variant="panel" className="gs-panel" aria-busy={liste.art === "laden" || undefined}>
+      <div className="gs-filter" role="group" aria-label="Filter">
+        <label className="gs-filter-feld">
+          Geldort
+          <select className="lg-input" value={geldort ?? ""} onChange={(e) => onGeldort(e.target.value || null)}>
+            <option value="">Alle Geldorte</option>
+            {filterOrte.map((o) => (
+              <option key={o.id} value={o.id}>
+                {o.aktiv ? o.name : `${o.name} (stillgelegt)`}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="gs-filter-feld" data-schmal="">
+          Art
+          <select className="lg-input" value={art} onChange={(e) => setArt(e.target.value)}>
+            <option value="">Alle Arten</option>
+            {ART_FILTER.map((a) => (
+              <option key={a.wert} value={a.wert}>
+                {a.text}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="gs-filter-feld" data-schmal="">
+          Von
+          <input className="lg-input" type="date" value={von} max={bis || undefined} onChange={(e) => setVon(e.target.value)} />
+        </label>
+        <label className="gs-filter-feld" data-schmal="">
+          Bis
+          <input className="lg-input" type="date" value={bis} min={von || undefined} onChange={(e) => setBis(e.target.value)} />
+        </label>
+        {hatPersonen ? (
+          <label className="gs-filter-feld">
+            Person
+            <select className="lg-input" value={person} onChange={(e) => setPerson(e.target.value)}>
+              <option value="">Alle Personen</option>
+              {personen.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.aktiv ? p.name : `${p.name} (nicht aktiv)`}
+                </option>
+              ))}
+            </select>
+          </label>
+        ) : null}
+        {gefiltert ? (
+          <GlassButton size="sm" variant="ghost" onClick={zuruecksetzen}>
+            Zurücksetzen
+          </GlassButton>
+        ) : null}
+      </div>
+
+      {zeitraumFehler ? (
+        <p className="akte-dialog-fehler" role="alert">
+          {zeitraumFehler}
+        </p>
+      ) : null}
+
+      {liste.art === "laden" ? (
+        <div className="gs-zeilen" aria-label="Bewegungen werden geladen">
+          {Array.from({ length: 6 }, (_, i) => (
+            <span key={i} className="lg-skeleton gs-skelett-zeile" />
+          ))}
+        </div>
+      ) : null}
+
+      {liste.art === "fehler" ? (
+        <div className="gs-hinweis" role="alert">
+          <p>Bewegungen konnten nicht geladen werden. {liste.meldung}</p>
+          <GlassButton size="sm" onClick={() => void laden(false)}>
+            Erneut versuchen
+          </GlassButton>
+        </div>
+      ) : null}
+
+      {liste.art === "fertig" ? (
+        zeilen.length === 0 ? (
+          <p className="gs-leer">
+            {gefiltert
+              ? "Keine Bewegungen für diesen Filter. Wähl einen längeren Zeitraum oder setz den Filter zurück."
+              : "In den letzten 30 Tagen gab es keine Bewegung. Buch oben eine Ausgabe, Umbuchung oder Auszahlung."}
+          </p>
+        ) : (
+          <>
+            <p className="gs-summen" aria-live="polite">
+              <span>
+                {zeilen.length === 1 ? "1 Bewegung" : `${zeilen.length} Bewegungen`}
+              </span>
+              <span>
+                rein <b>{euroText(s.reinCents)}</b>
+              </span>
+              <span>
+                raus <b>{euroText(s.rausCents)}</b>
+              </span>
+            </p>
+            <div className="gs-zeilen-kopf" aria-hidden="true">
+              <span>Datum</span>
+              <span>Art</span>
+              <span>Text</span>
+              <span>Geldort</span>
+              <span>Betrag</span>
+              <span />
+            </div>
+            <ul className="gs-zeilen" aria-label="Bewegungen">
+              {zeilen.map((b) => {
+                const ort = ortText(b, ortNamen);
+                const zustand = auf[b.id];
+                const kannAuf = istAufklappbar(b) || istStornierbar(b);
+                const detailsId = `${id}-details-${b.id}`;
+                return (
+                  <li key={b.id} className="gs-zeile">
+                    <span className="gs-zeile-tag">{tagKurz(b.datum)}</span>
+                    <span className="gs-zeile-art">{ART_TEXT[b.art]}</span>
+                    <span className="gs-zeile-text">
+                      <span className="gs-zeile-haupt">{textOhneOrtHinweis(b.text)}</span>
+                      {b.dealId || b.beleg ? (
+                        <span className="gs-zeile-meta">
+                          {b.dealId ? <Link href={`/app/leads/${b.dealId}`}>{b.dealName ?? "Auftrag"}</Link> : null}
+                          {b.dealId && b.beleg ? " · " : null}
+                          {b.beleg ? `Beleg ${b.beleg}` : null}
+                        </span>
+                      ) : null}
+                    </span>
+                    <span className="gs-zeile-ort" data-unbekannt={ort === "Geldort unbekannt" || undefined}>
+                      {ort}
+                    </span>
+                    <span className="gs-zeile-betrag" data-richtung={richtung(b, geldort)}>
+                      {betragText(b, geldort)}
+                    </span>
+                    {kannAuf ? (
+                      <button
+                        type="button"
+                        className="gs-auf"
+                        aria-expanded={!!zustand}
+                        aria-controls={zustand ? detailsId : undefined}
+                        aria-label={zustand ? "Zuklappen" : b.art === "umbuchung" ? "Mehr zur Umbuchung" : "Zuordnung zeigen"}
+                        onClick={() => aufklappen(b)}
+                      >
+                        <svg viewBox="0 0 16 16" aria-hidden="true">
+                          <path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+                        </svg>
+                      </button>
+                    ) : (
+                      <span className="gs-auf-platz" />
+                    )}
+                    {zustand ? (
+                      <div className="gs-details" id={detailsId}>
+                        {b.art === "umbuchung" ? (
+                          <UmbuchungDetails b={b} onStornieren={() => setStorno(b)} />
+                        ) : (
+                          <AuszahlungDetails zustand={zustand} onNochmal={() => void zuordnungLaden(b)} />
+                        )}
+                      </div>
+                    ) : null}
+                  </li>
+                );
+              })}
+            </ul>
+          </>
+        )
+      ) : null}
+
+      {storno ? (
+        <StornoFrage
+          b={storno}
+          ortText={ortText(storno, ortNamen)}
+          portalZiel={portalZiel}
+          onSchliessen={() => setStorno(null)}
+          onFertig={() => {
+            setStorno(null);
+            onGeaendert();
+            void laden(true);
+          }}
+        />
+      ) : null}
+    </GlassPanel>
+  );
+}
+
+function UmbuchungDetails({ b, onStornieren }: { b: Bewegung; onStornieren: () => void }) {
+  if (!istStornierbar(b)) return <p>Diese Zeile ist ein Storno und lässt sich nicht stornieren.</p>;
+  return (
+    <div className="gs-details-zeile">
+      <span>Falsch gebucht? Ein Storno bucht den Betrag zurück.</span>
+      <GlassButton type="button" size="sm" variant="ghost" onClick={onStornieren}>
+        Stornieren
+      </GlassButton>
+    </div>
+  );
+}
+
+function AuszahlungDetails({ zustand, onNochmal }: { zustand: Auf; onNochmal: () => void }) {
+  if (zustand.art === "laden") return <span className="lg-skeleton gs-skelett-zeile" aria-label="Zuordnung wird geladen" />;
+  if (zustand.art === "fehler") {
+    return (
+      <p role="alert">
+        Zuordnung konnte nicht geladen werden. {zustand.meldung}{" "}
+        <button type="button" className="gs-link-knopf" onClick={onNochmal}>
+          Erneut versuchen
+        </button>
+      </p>
+    );
+  }
+  const g = zustand.gruppe;
+  return (
+    <>
+      {g.empfaenger ? <p>Entgegengenommen von {g.empfaenger.name ?? "einem Mitarbeiter"}.</p> : null}
+      {g.teile.map((t) => (
+        <div key={t.ledgerId} className="gs-teil">
+          <div className="gs-teil-kopf">
+            <span>{t.employeeName ?? "Mitarbeiter"}</span>
+            <span>{euroText(t.betragCents)}</span>
+          </div>
+          {t.zuordnungen.map((z) => (
+            <div key={z.forderungId} className="gs-teil-zeile">
+              <span>
+                {z.text}
+                {z.dealId ? (
+                  <>
+                    {" · "}
+                    <Link href={`/app/leads/${z.dealId}`}>Auftrag</Link>
+                  </>
+                ) : null}
+              </span>
+              <span>{euroText(z.betragCents)}</span>
+            </div>
+          ))}
+          {t.vorschussCents > 0 ? (
+            <div className="gs-teil-zeile" data-vorschuss="">
+              <span>Vorschuss, wird mit dem nächsten Lohn verrechnet</span>
+              <span>{euroText(t.vorschussCents)}</span>
+            </div>
+          ) : null}
+          {t.zuordnungen.length === 0 && t.vorschussCents === 0 ? (
+            <div className="gs-teil-zeile">
+              <span>Keine Zuordnung, Altbuchung</span>
+              <span />
+            </div>
+          ) : null}
+        </div>
+      ))}
+    </>
+  );
+}
+
+/** Rückfrage vor dem Storno einer Umbuchung; Fehler bleiben im Dialog. */
+function StornoFrage({
+  b,
+  ortText: ort,
+  portalZiel,
+  onSchliessen,
+  onFertig,
+}: {
+  b: Bewegung;
+  ortText: string;
+  portalZiel: HTMLElement | undefined;
+  onSchliessen: () => void;
+  onFertig: () => void;
+}) {
+  const [laeuft, setLaeuft] = useState(false);
+  const [fehler, setFehler] = useState<string | null>(null);
+
+  async function bestaetigen() {
+    if (laeuft) return;
+    setLaeuft(true);
+    setFehler(null);
+    const r = await umbuchungStornieren(b.id);
+    setLaeuft(false);
+    if (!r.ok) return setFehler(r.message);
+    toast.success("Umbuchung storniert.");
+    onFertig();
+  }
+
+  return (
+    <GlassDialog open onOpenChange={(o) => !o && !laeuft && onSchliessen()}>
+      <GlassDialogContent container={portalZiel} closeLabel="Schließen" className="gs-dialog">
+        <GlassDialogTitle className="akte-dialog-titel">Umbuchung stornieren?</GlassDialogTitle>
+        <GlassDialogDescription className="akte-dialog-text">
+          {euroText(b.betragCents)} · {ort} · {tagKurz(b.datum)}. Es entsteht eine Gegenbuchung, die Bestände gehen zurück.
+        </GlassDialogDescription>
+        {fehler ? (
+          <p className="akte-dialog-fehler" role="alert">
+            {fehler}
+          </p>
+        ) : null}
+        <div className="akte-dialog-knoepfe">
+          <GlassButton type="button" variant="ghost" onClick={onSchliessen} disabled={laeuft}>
+            Abbrechen
+          </GlassButton>
+          <GlassButton type="button" onClick={() => void bestaetigen()} disabled={laeuft} aria-busy={laeuft || undefined}>
+            {laeuft ? "Storniert …" : "Stornieren"}
+          </GlassButton>
+        </div>
+      </GlassDialogContent>
+    </GlassDialog>
+  );
+}

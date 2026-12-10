@@ -3,7 +3,7 @@
 import "@/styles/neu-kasse.css";
 
 import Link from "next/link";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { GlassButton } from "@/components/glassyui/glass-button";
 import {
@@ -11,6 +11,7 @@ import {
   GlassSegmentedControlItem,
 } from "@/components/glassyui/glass-segmented-control";
 import { apiAufruf } from "@/components/neu/akte/api";
+import { GeldKontext } from "@/components/neu/geld/geld-kontext";
 import { RechnungFluss } from "@/components/neu/akte/rechnung-fluss";
 import { ZahlungDialog } from "@/components/neu/akte/zahlung-dialog";
 import { seitentitel } from "@/components/neu/nav-config";
@@ -54,12 +55,16 @@ function zahlungFuerDialog(
  * (Kunde meldet bezahlt, durchgeführt ohne Rechnung, offener Rest, Anzahlung
  * fehlt), Kacheln nur als Summe je Schlange, Firmenfilter im Kopf. Zeilen
  * öffnen die bestehenden Dialoge: Zahlung erfassen (mit den Meldungen oben),
- * Rechnung erstellen (Rechnungsschritt, dann Dokument). Ausgaben,
- * Gesellschaften und Privatbewegungen bleiben auf der alten Finanzseite.
+ * Rechnung erstellen (Rechnungsschritt, dann Dokument). Gesellschaften und
+ * Privatbewegungen bleiben auf der alten Finanzseite.
+ * Als Reiter „Kundengeld“ der Seite Geld (`GeldKontext`) kommt die Firma aus
+ * deren Kopf, und die Kasse zeigt keinen eigenen Kopf.
  */
 export function KasseSeite() {
   const portalZiel = usePortalZiel();
-  const [firma, setFirma] = useState<string>("alle");
+  const geld = useContext(GeldKontext);
+  const [eigeneFirma, setFirma] = useState<string>("alle");
+  const firma = geld?.firma ?? eigeneFirma;
   const [zustand, setZustand] = useState<Zustand>({ art: "laden" });
   const [offen, setOffen] = useState<Offen | null>(null);
   const [laeuft, setLaeuft] = useState<string | null>(null);
@@ -118,30 +123,32 @@ export function KasseSeite() {
 
   return (
     <div className="kasse">
-      <header className="neu-kopf kasse-kopf">
-        <div>
-          <h1>{seitentitel("/app/kasse")}</h1>
-          <p className="neu-kopf-zweite">{zweite}</p>
-        </div>
-        {firmen.length > 1 ? (
-          <div className="kasse-firmen">
-            <GlassSegmentedControl
-              value={firma}
-              onValueChange={(v) => setFirma(v)}
-              aria-label="Firma"
-            >
-              <GlassSegmentedControlItem value="alle">
-                Alle
-              </GlassSegmentedControlItem>
-              {firmen.map((f) => (
-                <GlassSegmentedControlItem key={f.id} value={f.id}>
-                  {f.name.trim().split(/\s+/)[0]}
-                </GlassSegmentedControlItem>
-              ))}
-            </GlassSegmentedControl>
+      {geld ? null : (
+        <header className="neu-kopf kasse-kopf">
+          <div>
+            <h1>{seitentitel("/app/kasse")}</h1>
+            <p className="neu-kopf-zweite">{zweite}</p>
           </div>
-        ) : null}
-      </header>
+          {firmen.length > 1 ? (
+            <div className="kasse-firmen">
+              <GlassSegmentedControl
+                value={firma}
+                onValueChange={(v) => setFirma(v)}
+                aria-label="Firma"
+              >
+                <GlassSegmentedControlItem value="alle">
+                  Alle
+                </GlassSegmentedControlItem>
+                {firmen.map((f) => (
+                  <GlassSegmentedControlItem key={f.id} value={f.id}>
+                    {f.name.trim().split(/\s+/)[0]}
+                  </GlassSegmentedControlItem>
+                ))}
+              </GlassSegmentedControl>
+            </div>
+          ) : null}
+        </header>
+      )}
 
       {zustand.art === "laden" ? (
         <div
@@ -192,7 +199,7 @@ export function KasseSeite() {
             ))}
           </div>
           <p className="kasse-fuss">
-            Ausgaben, Gesellschaften und Privatbewegungen:{" "}
+            Gesellschaften und Privatbewegungen:{" "}
             <Link href={mitAlt("/financial")}>alte Finanzseite</Link>
           </p>
         </>

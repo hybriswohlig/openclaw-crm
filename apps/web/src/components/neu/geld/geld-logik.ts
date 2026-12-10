@@ -1,0 +1,364 @@
+/**
+ * Reine Anzeige-Logik der Seite Geld (P1a, Task 10): Richtung und Vorzeichen
+ * einer Bewegung, Sammelauszahlungen als eine Zeile, Geldort-Text, Bestände
+ * je Firma, Vorbelegung der Umbuchung und die Zuordnung im Bezahlen-Dialog.
+ * Deutsch, Du, keine Gedankenstriche.
+ */
+import { euroText } from "@/lib/anzeige";
+import type { Bewegung, BewegungArt, GeldortAnsicht, GeldortArt, UmbuchungArt } from "@/lib/geldorte";
+import { eurosToCents } from "@/lib/work-ui";
+
+// ─── Reiter und Filter ────────────────────────────────────────────────────────
+
+export const GELD_REITER = ["uebersicht", "bewegungen", "kundengeld"] as const;
+export type GeldReiter = (typeof GELD_REITER)[number];
+
+export const REITER_TITEL: Record<GeldReiter, string> = {
+  uebersicht: "Übersicht",
+  bewegungen: "Bewegungen",
+  kundengeld: "Kundengeld",
+};
+
+export function reiterAus(wert: string | null): GeldReiter {
+  return (GELD_REITER as readonly string[]).includes(wert ?? "") ? (wert as GeldReiter) : "uebersicht";
+}
+
+export const ART_TEXT: Record<BewegungArt, string> = {
+  einnahme: "Einnahme",
+  ausgabe: "Ausgabe",
+  auszahlung: "Auszahlung",
+  umbuchung: "Umbuchung",
+};
+
+/** Auswahl „Art“ im Filter, Mehrzahl. */
+export const ART_FILTER: { wert: BewegungArt; text: string }[] = [
+  { wert: "einnahme", text: "Einnahmen" },
+  { wert: "ausgabe", text: "Ausgaben" },
+  { wert: "auszahlung", text: "Auszahlungen" },
+  { wert: "umbuchung", text: "Umbuchungen" },
+];
+
+export interface BewegungFilter {
+  firma: string | null;
+  geldort: string | null;
+  art: string;
+  von: string;
+  bis: string;
+  person: string | null;
+}
+
+/** Query für `GET /api/v1/geld/bewegungen`, leere Filter fallen weg. */
+export function bewegungenSuche(f: BewegungFilter): string {
+  const q = new URLSearchParams();
+  const paare: [string, string | null][] = [
+    ["firma", f.firma],
+    ["geldort", f.geldort],
+    ["art", f.art],
+    ["von", f.von],
+    ["bis", f.bis],
+    ["person", f.person],
+  ];
+  for (const [k, v] of paare) if (v) q.set(k, v);
+  return q.toString();
+}
+
+/** Kalendertag `tage` vor `tag` (beides JJJJ-MM-TT). */
+export function tageZurueck(tag: string, tage: number): string {
+  const d = new Date(`${tag}T12:00:00Z`);
+  d.setUTCDate(d.getUTCDate() - tage);
+  return d.toISOString().slice(0, 10);
+}
+
+// ─── Richtung und Betrag ──────────────────────────────────────────────────────
+
+export type Richtung = "rein" | "raus" | "intern";
+
+/**
+ * Sicht auf eine Bewegung: mit Geldortfilter aus Sicht dieses Orts, sonst
+ * nach den gesetzten Orten (nur nach: rein, nur von: raus, beide: intern).
+ * Ohne Geldort entscheidet die Art (Einnahme rein, sonst raus).
+ */
+export function richtung(b: Bewegung, geldortFilter: string | null): Richtung {
+  if (geldortFilter) {
+    if (b.nachGeldortId === geldortFilter) return "rein";
+    if (b.vonGeldortId === geldortFilter) return "raus";
+  }
+  if (b.vonGeldortId && b.nachGeldortId) return "intern";
+  if (b.nachGeldortId) return "rein";
+  if (b.vonGeldortId) return "raus";
+  return b.art === "einnahme" ? "rein" : "raus";
+}
+
+/** Einnahme +, Ausgabe und Auszahlung −, Umbuchung je nach Filter (zwischen zwei Orten ohne Filter +). */
+export function betragMitVorzeichen(b: Bewegung, geldortFilter: string | null): number {
+  return richtung(b, geldortFilter) === "raus" ? -b.betragCents : b.betragCents;
+}
+
+/** „+100 €“, „−12,50 €“, intern ohne Vorzeichen. */
+export function betragText(b: Bewegung, geldortFilter: string | null): string {
+  const r = richtung(b, geldortFilter);
+  const zahl = euroText(b.betragCents);
+  return r === "rein" ? `+${zahl}` : r === "raus" ? `−${zahl}` : zahl;
+}
+
+/** Summe rein und raus der Liste; Umbuchungen zwischen zwei Orten zählen nicht. */
+export function summen(liste: readonly Bewegung[], geldortFilter: string | null): { reinCents: number; rausCents: number } {
+  let reinCents = 0;
+  let rausCents = 0;
+  for (const b of liste) {
+    const r = richtung(b, geldortFilter);
+    if (r === "rein") reinCents += b.betragCents;
+    else if (r === "raus") rausCents += b.betragCents;
+  }
+  return { reinCents, rausCents };
+}
+
+// ─── Sammelauszahlung ─────────────────────────────────────────────────────────
+
+/**
+ * Zeilen mit gleicher `sammelId` werden eine Zeile an der Stelle der ersten:
+ * id der ersten Zeile (damit lädt die Route die ganze Gruppe), Betrag als
+ * Summe mit Richtung (Gegenzeilen mindern), Namen zusammen. Eine Gruppe mit
+ * nur einer Zeile bleibt unverändert.
+ */
+export function gruppiereSammel(liste: readonly Bewegung[]): Bewegung[] {
+  const gruppen = new Map<string, Bewegung[]>();
+  for (const b of liste) {
+    if (!b.sammelId) continue;
+    const g = gruppen.get(b.sammelId);
+    if (g) g.push(b);
+    else gruppen.set(b.sammelId, [b]);
+  }
+  const out: Bewegung[] = [];
+  for (const b of liste) {
+    const g = b.sammelId ? gruppen.get(b.sammelId) : undefined;
+    if (!g || g.length < 2) {
+      out.push(b);
+      continue;
+    }
+    if (g[0] !== b) continue;
+    const ort = g.find((x) => x.vonGeldortId)?.vonGeldortId ?? g.find((x) => x.nachGeldortId)?.nachGeldortId ?? null;
+    // Auszahlung fließt aus dem Ort: raus positiv gezählt, Gegenzeilen (nach) abgezogen.
+    const raus = g.reduce((s, x) => s + (x.vonGeldortId || !x.nachGeldortId ? x.betragCents : -x.betragCents), 0);
+    const namen = [...new Set(g.map((x) => x.employeeName?.trim()).filter((n): n is string => !!n))];
+    out.push({
+      ...b,
+      betragCents: Math.abs(raus),
+      vonGeldortId: raus >= 0 ? ort : null,
+      nachGeldortId: raus >= 0 ? null : ort,
+      employeeId: null,
+      employeeName: namen.join(", ") || null,
+      dealId: null,
+      dealName: null,
+      text: namen.length > 0 ? `Sammelauszahlung an ${namen.join(", ")}` : "Sammelauszahlung",
+    });
+  }
+  return out;
+}
+
+/** Aufklappbar: Auszahlungen (auch gesammelte) laden ihre Zuordnung. */
+export function istAufklappbar(b: Bewegung): boolean {
+  return b.art === "auszahlung" || !!b.sammelId;
+}
+
+// ─── Geldort-Text ─────────────────────────────────────────────────────────────
+
+const ORT_UNBEKANNT = "Geldort unbekannt";
+
+/**
+ * Spalte „Geldort“: Name des Orts, bei Umbuchung „von → nach“ (fehlende Seite
+ * „außerhalb“). Ohne Ort „Geldort unbekannt“, privat ausgelegte Ausgabe
+ * „privat ausgelegt“.
+ */
+export function ortText(b: Bewegung, orte: readonly { id: string; name: string }[]): string {
+  const name = (id: string | null) => (id ? orte.find((o) => o.id === id)?.name ?? null : null);
+  if (b.art === "umbuchung") {
+    const seite = (id: string | null) => (id ? name(id) ?? ORT_UNBEKANNT : "außerhalb");
+    return `${seite(b.vonGeldortId)} → ${seite(b.nachGeldortId)}`;
+  }
+  const id = b.vonGeldortId ?? b.nachGeldortId;
+  if (!id) return b.art === "ausgabe" && b.employeeId ? "privat ausgelegt" : ORT_UNBEKANNT;
+  return name(id) ?? ORT_UNBEKANNT;
+}
+
+/** Den Zusatz „(Geldort unbekannt)“ der Route entfernen, die Spalte Geldort sagt es schon. */
+export function textOhneOrtHinweis(text: string): string {
+  return text.replace(/\s*\(Geldort unbekannt\)$/, "");
+}
+
+// ─── Übersicht ────────────────────────────────────────────────────────────────
+
+export type Ton = "gold" | "rose" | null;
+
+/** Bestand einer Karte: negativer Inhaber-Ort heißt „Firma schuldet dir X“. */
+export function bestandAnzeige(o: { art: GeldortArt; bestandCents: number }): { text: string; ton: Ton } {
+  if (o.bestandCents < 0) {
+    const betrag = euroText(-o.bestandCents);
+    return o.art === "inhaber" ? { text: `Firma schuldet dir ${betrag}`, ton: "gold" } : { text: `−${betrag}`, ton: "rose" };
+  }
+  return { text: euroText(o.bestandCents), ton: null };
+}
+
+export interface FirmaGruppe {
+  firmaId: string;
+  firmaName: string;
+  orte: GeldortAnsicht[];
+  /** Geld der Firma: alle Orte außer Inhaber privat. */
+  summeCents: number;
+}
+
+/** Je Firma (Reihenfolge der Firmenliste) die Geldorte; Firmen ohne Ort fallen weg. */
+export function orteNachFirma(
+  orte: readonly GeldortAnsicht[],
+  firmen: readonly { id: string; name: string }[],
+  firmaFilter: string | null,
+): FirmaGruppe[] {
+  const reihe = [...firmen];
+  for (const o of orte) if (!reihe.some((f) => f.id === o.firmaId)) reihe.push({ id: o.firmaId, name: o.firmaName });
+  const out: FirmaGruppe[] = [];
+  for (const f of reihe) {
+    if (firmaFilter && f.id !== firmaFilter) continue;
+    const eigene = orte.filter((o) => o.firmaId === f.id);
+    if (eigene.length === 0) continue;
+    out.push({
+      firmaId: f.id,
+      firmaName: f.name,
+      orte: eigene,
+      summeCents: eigene.filter((o) => o.art !== "inhaber").reduce((s, o) => s + o.bestandCents, 0),
+    });
+  }
+  return out;
+}
+
+/** Kurzname im Firmenfilter: erstes Wort („Kottke“). */
+export function firmaKurz(name: string): string {
+  return name.trim().split(/\s+/)[0] || name;
+}
+
+// ─── Umbuchung ────────────────────────────────────────────────────────────────
+
+export type UmbuchungWahl = Exclude<UmbuchungArt, "storno">;
+
+export const UMBUCHUNG_WAHL: { art: UmbuchungWahl; text: string }[] = [
+  { art: "abhebung", text: "Abhebung" },
+  { art: "einzahlung", text: "Einzahlung" },
+  { art: "abgabe", text: "Bargeldabgabe" },
+  { art: "inhaber", text: "Rückzahlung an Inhaber" },
+  { art: "firmenausgleich", text: "Ausgleich zwischen den Firmen" },
+  { art: "sonstiges", text: "Sonstiges" },
+];
+
+/** Kurz erklärt, was die Art bedeutet. */
+export const UMBUCHUNG_HILFE: Record<UmbuchungWahl, string> = {
+  abhebung: "Geld vom Konto holen und in die Kasse legen.",
+  einzahlung: "Bargeld aus der Kasse aufs Konto bringen.",
+  abgabe: "Ein Mitarbeiter gibt kassiertes Bargeld in der Kasse ab.",
+  inhaber: "Die Firma zahlt dir zurück, was du privat ausgelegt hast.",
+  firmenausgleich: "Geld wandert von einer Firma zur anderen.",
+  sonstiges: "Alles andere. Schreib kurz in die Notiz, worum es geht.",
+};
+
+/**
+ * Von und nach je Art (leer = nicht vorbelegt). `firmaId` ist die Firma im
+ * Filter; ohne sie die erste Firma, die einen passenden Ort hat.
+ * Abhebung Bank → Barkasse, Einzahlung Barkasse → Bank, Bargeldabgabe Person →
+ * Barkasse, Rückzahlung Bank → Inhaber, Ausgleich Bank → Bank der anderen Firma.
+ */
+export function umbuchungVorbelegung(
+  art: UmbuchungWahl,
+  orte: readonly Pick<GeldortAnsicht, "id" | "firmaId" | "art">[],
+  firmaId: string | null,
+): { vonId: string; nachId: string } {
+  const plan: Partial<Record<UmbuchungWahl, [GeldortArt, GeldortArt]>> = {
+    abhebung: ["bank", "bar"],
+    einzahlung: ["bar", "bank"],
+    abgabe: ["person", "bar"],
+    inhaber: ["bank", "inhaber"],
+    firmenausgleich: ["bank", "bank"],
+  };
+  const p = plan[art];
+  if (!p) return { vonId: "", nachId: "" };
+  const firma = firmaId ?? orte.find((o) => o.art === p[0])?.firmaId ?? orte[0]?.firmaId ?? null;
+  const finde = (a: GeldortArt, f: (id: string) => boolean) => orte.find((o) => o.art === a && f(o.firmaId))?.id ?? "";
+  const vonId = finde(p[0], (f) => f === firma);
+  const nachId = art === "firmenausgleich" ? finde(p[1], (f) => f !== firma) : finde(p[1], (f) => f === firma);
+  return { vonId, nachId };
+}
+
+// ─── Bezahlen ─────────────────────────────────────────────────────────────────
+
+export function vorschussHinweis(cents: number): string {
+  return `${euroText(cents)} bleiben als Vorschuss stehen und werden mit dem nächsten Lohn verrechnet.`;
+}
+
+export interface ZuordnungZeile {
+  forderungId: string;
+  offenCents: number;
+  /** Eingabe in Euro, leer = 0. */
+  eingabe: string;
+}
+
+/**
+ * Eingaben der Zuordnungsliste prüfen (wie der Dienst): jede lesbar, nicht
+ * über dem offenen Betrag, zusammen nicht über der Auszahlung. Nullbeträge
+ * fallen weg; der Rest ist Vorschuss.
+ */
+export function zuordnungAusEingabe(
+  betragCents: number,
+  zeilen: readonly ZuordnungZeile[],
+): { ok: true; zuordnungen: { forderungId: string; betragCents: number }[]; vorschussCents: number } | { ok: false; fehler: string } {
+  const zuordnungen: { forderungId: string; betragCents: number }[] = [];
+  let summe = 0;
+  for (const z of zeilen) {
+    if (z.eingabe.trim() === "") continue;
+    const c = eurosToCents(z.eingabe);
+    if (c === null || c < 0) return { ok: false, fehler: "Ein Betrag in der Zuordnung ist nicht lesbar, etwa 120,00." };
+    if (c === 0) continue;
+    if (c > z.offenCents) return { ok: false, fehler: "Eine Zuordnung ist höher als der offene Betrag." };
+    zuordnungen.push({ forderungId: z.forderungId, betragCents: c });
+    summe += c;
+  }
+  if (summe > betragCents) return { ok: false, fehler: "Die Zuordnungen sind zusammen höher als die Auszahlung." };
+  return { ok: true, zuordnungen, vorschussCents: betragCents - summe };
+}
+
+/** Summe der lesbaren Beträge (Sammelauszahlung). */
+export function sammelSumme(eingaben: readonly string[]): number {
+  return eingaben.reduce((s, e) => {
+    const c = eurosToCents(e);
+    return c !== null && c > 0 ? s + c : s;
+  }, 0);
+}
+
+/**
+ * Teile einer Sammelauszahlung aus den Zeilen: ganz leere Zeilen fallen weg,
+ * jede andere braucht Person und Betrag über 0, keine Person doppelt.
+ */
+export function teileAusEingabe(
+  zeilen: readonly { personId: string; betrag: string }[],
+): { ok: true; teile: { employeeId: string; betragCents: number }[] } | { ok: false; fehler: string } {
+  const teile: { employeeId: string; betragCents: number }[] = [];
+  for (const z of zeilen) {
+    if (!z.personId && z.betrag.trim() === "") continue;
+    const c = eurosToCents(z.betrag);
+    if (!z.personId || c === null || c <= 0) return { ok: false, fehler: "Jede Zeile braucht eine Person und einen Betrag über 0." };
+    if (teile.some((t) => t.employeeId === z.personId)) return { ok: false, fehler: "Jede Person darf nur einmal vorkommen." };
+    teile.push({ employeeId: z.personId, betragCents: c });
+  }
+  if (teile.length === 0) return { ok: false, fehler: "Trag mindestens eine Person mit Betrag ein." };
+  return { ok: true, teile };
+}
+
+/** Vorauswahl Geldort: erster aktiver Ort der Firma in der Reihenfolge der Arten, sonst der erste der Firma. */
+export function ortVorauswahl(
+  orte: readonly Pick<GeldortAnsicht, "id" | "firmaId" | "art">[],
+  firmaId: string | null,
+  arten: readonly GeldortArt[],
+): string {
+  const eigene = firmaId ? orte.filter((o) => o.firmaId === firmaId) : [...orte];
+  for (const a of arten) {
+    const o = eigene.find((x) => x.art === a);
+    if (o) return o.id;
+  }
+  return eigene[0]?.id ?? "";
+}

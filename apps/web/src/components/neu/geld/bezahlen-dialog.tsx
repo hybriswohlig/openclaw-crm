@@ -1,0 +1,491 @@
+"use client";
+
+import "@/styles/neu-akte-dock.css";
+import "@/styles/neu-geld.css";
+
+import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { toast } from "sonner";
+import { GlassButton } from "@/components/glassyui/glass-button";
+import {
+  GlassDialog,
+  GlassDialogContent,
+  GlassDialogDescription,
+  GlassDialogTitle,
+} from "@/components/glassyui/glass-dialog";
+import { GlassSegmentedControl, GlassSegmentedControlItem } from "@/components/glassyui/glass-segmented-control";
+import { euroText, tagKurz } from "@/lib/anzeige";
+import { berlinDateString } from "@/lib/berlin-date";
+import { centsToEuroInputValue, eurosToCents } from "@/lib/work-ui";
+import { einzelnBezahlen, sammelBezahlen, useGeldStamm, vorschlagLaden, type GeldStamm, type Vorschlag } from "./geld-api";
+import { FirmaAuswahl, OrtAuswahl, PersonAuswahl, StammHinweis } from "./geld-felder";
+import { ortVorauswahl, sammelSumme, teileAusEingabe, vorschussHinweis, zuordnungAusEingabe } from "./geld-logik";
+
+type Modus = "einzeln" | "sammel";
+type VorschlagZustand = { art: "aus" } | { art: "laden" } | { art: "fehler"; meldung: string } | ({ art: "fertig" } & Vorschlag);
+
+const TEILE_MAX = 50;
+/** Geldort-Vorauswahl beim Bezahlen: Barkasse, dann Bank. */
+const ORT_ARTEN = ["bar", "bank"] as const;
+
+/**
+ * Mitarbeiter bezahlen (P1a, Task 10; auch von der Seite Mitarbeiter, Task 11).
+ * „Eine Person“: Person, Firma, Betrag, Datum, Geldort; lädt die offenen
+ * Forderungen samt Vorschlag (älteste zuerst) und zeigt die Zuordnung mit
+ * änderbaren Beträgen, darunter „davon Vorschuss“. „Einer erhält für
+ * mehrere“: Empfänger, Firma, Geldort, Datum und Zeilen Person plus Betrag
+ * mit Summe; jede Person bekommt ihre eigene, automatisch verteilte
+ * Auszahlung. Schreibt über `POST /api/v1/geld/auszahlung`. `stamm` fehlt,
+ * wenn der Dialog von woanders kommt: dann lädt er Firmen, Geldorte und
+ * Personen selbst.
+ */
+export function BezahlenDialog({
+  person,
+  firma,
+  stamm,
+  portalZiel,
+  onFertig,
+  onSchliessen,
+}: {
+  person?: string;
+  firma?: string;
+  stamm?: GeldStamm;
+  portalZiel?: HTMLElement;
+  onFertig: () => void;
+  onSchliessen: () => void;
+}) {
+  const zustand = useGeldStamm(stamm);
+  const [beschaeftigt, setBeschaeftigt] = useState(false);
+  return (
+    <GlassDialog open onOpenChange={(o) => !o && !beschaeftigt && onSchliessen()}>
+      <GlassDialogContent container={portalZiel} closeLabel="Schließen" className="gs-dialog gs-dialog-breit">
+        <GlassDialogTitle className="akte-dialog-titel">Mitarbeiter bezahlen</GlassDialogTitle>
+        {zustand.art === "fertig" ? (
+          <Formular
+            stamm={zustand.stamm}
+            person={person}
+            firma={firma}
+            beschaeftigt={beschaeftigt}
+            setBeschaeftigt={setBeschaeftigt}
+            onFertig={onFertig}
+            onSchliessen={onSchliessen}
+          />
+        ) : (
+          <>
+            <GlassDialogDescription className="akte-dialog-text">Lohn, Spritgeld und Auslagen auszahlen.</GlassDialogDescription>
+            <StammHinweis zustand={zustand} />
+          </>
+        )}
+      </GlassDialogContent>
+    </GlassDialog>
+  );
+}
+
+function Formular({
+  stamm,
+  person,
+  firma,
+  beschaeftigt,
+  setBeschaeftigt,
+  onFertig,
+  onSchliessen,
+}: {
+  stamm: GeldStamm;
+  person?: string;
+  firma?: string;
+  beschaeftigt: boolean;
+  setBeschaeftigt: (b: boolean) => void;
+  onFertig: () => void;
+  onSchliessen: () => void;
+}) {
+  const id = useId();
+  const [modus, setModus] = useState<Modus>("einzeln");
+  const [datum, setDatum] = useState(() => berlinDateString());
+  const [firmaId, setFirmaId] = useState(() => firma ?? (stamm.firmen.length === 1 ? stamm.firmen[0].id : ""));
+  const [geldortId, setGeldortId] = useState("");
+  const [ortBearbeitet, setOrtBearbeitet] = useState(false);
+  const [notiz, setNotiz] = useState("");
+  const [fehler, setFehler] = useState<string | null>(null);
+
+  // Eine Person
+  const [personId, setPersonId] = useState(person ?? "");
+  const [betrag, setBetrag] = useState("");
+  const [vorschlag, setVorschlag] = useState<VorschlagZustand>({ art: "aus" });
+  const [eingaben, setEingaben] = useState<Record<string, string>>({});
+  const [bearbeitet, setBearbeitet] = useState(false);
+
+  // Mehrere
+  const [empfaengerId, setEmpfaengerId] = useState(person ?? "");
+  const naechsterKey = useRef(2);
+  const [zeilen, setZeilen] = useState(() => [
+    { key: 0, personId: person ?? "", betrag: "" },
+    { key: 1, personId: "", betrag: "" },
+  ]);
+
+  const firmaName = stamm.firmen.find((f) => f.id === firmaId)?.name ?? "der Firma";
+  const betragCents = useMemo(() => {
+    const c = eurosToCents(betrag);
+    return c !== null && c > 0 ? c : null;
+  }, [betrag]);
+
+  // Geldort folgt der Firma, bis er von Hand gewählt wurde.
+  useEffect(() => {
+    if (!ortBearbeitet) setGeldortId(ortVorauswahl(stamm.orte, firmaId || null, ORT_ARTEN));
+  }, [stamm.orte, firmaId, ortBearbeitet]);
+
+  // Offene Forderungen und Vorschlag laden (verzögert, damit nicht jede Ziffer fragt).
+  useEffect(() => {
+    if (modus !== "einzeln" || !personId || !firmaId) {
+      setVorschlag({ art: "aus" });
+      return;
+    }
+    const abbruch = new AbortController();
+    const t = window.setTimeout(async () => {
+      setVorschlag((v) => (v.art === "fertig" ? v : { art: "laden" }));
+      const r = await vorschlagLaden(personId, firmaId, betragCents, abbruch.signal);
+      if (abbruch.signal.aborted) return;
+      setVorschlag(r.ok ? { art: "fertig", ...r.data } : { art: "fehler", meldung: r.message });
+    }, 300);
+    return () => {
+      window.clearTimeout(t);
+      abbruch.abort();
+    };
+  }, [modus, personId, firmaId, betragCents]);
+
+  // Eingaben aus dem Vorschlag, solange niemand sie geändert hat.
+  useEffect(() => {
+    if (vorschlag.art !== "fertig" || bearbeitet) return;
+    const aus = new Map((vorschlag.verteilung?.zuordnungen ?? []).map((z) => [z.forderungId, z.betragCents]));
+    setEingaben(Object.fromEntries(vorschlag.forderungen.map((f) => [f.id, aus.has(f.id) ? centsToEuroInputValue(aus.get(f.id)) : ""])));
+  }, [vorschlag, bearbeitet]);
+
+  const forderungen = vorschlag.art === "fertig" ? vorschlag.forderungen : [];
+  const offenSumme = forderungen.reduce((s, f) => s + f.offenCents, 0);
+  const zuordnung =
+    betragCents !== null
+      ? zuordnungAusEingabe(
+          betragCents,
+          forderungen.map((f) => ({ forderungId: f.id, offenCents: f.offenCents, eingabe: eingaben[f.id] ?? "" })),
+        )
+      : null;
+  const summeMehrere = sammelSumme(zeilen.map((z) => z.betrag));
+  const knopfBetrag = modus === "einzeln" ? (betragCents ?? 0) : summeMehrere;
+
+  function neuePersonOderFirma() {
+    setBearbeitet(false);
+    setEingaben({});
+    setVorschlag({ art: "aus" });
+  }
+
+  // Gegen Doppelklick: der Zustand kommt erst mit dem nächsten Rendern an.
+  const laeuft = useRef(false);
+
+  async function speichern(e: React.FormEvent) {
+    e.preventDefault();
+    if (laeuft.current) return;
+    if (!firmaId) return setFehler("Bitte wähle eine Firma.");
+    if (!geldortId) return setFehler("Bitte wähle, woher das Geld kommt.");
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(datum)) return setFehler("Bitte ein Datum wählen.");
+    const notizText = notiz.trim() || null;
+
+    if (modus === "einzeln") {
+      if (!personId) return setFehler("Bitte wähle eine Person.");
+      if (betragCents === null) return setFehler("Bitte einen Betrag größer 0 eingeben, etwa 250,00.");
+      if (bearbeitet && zuordnung && !zuordnung.ok) return setFehler(zuordnung.fehler);
+      setFehler(null);
+      laeuft.current = true;
+      setBeschaeftigt(true);
+      const r = await einzelnBezahlen({
+        employeeId: personId,
+        firmaId,
+        betragCents,
+        datum,
+        geldortId,
+        notiz: notizText,
+        // Unverändert: der Server verteilt wie im Vorschlag (älteste zuerst).
+        ...(bearbeitet && zuordnung?.ok ? { zuordnungen: zuordnung.zuordnungen } : {}),
+      });
+      laeuft.current = false;
+      setBeschaeftigt(false);
+      if (!r.ok) return setFehler(r.message);
+      toast.success(
+        r.data.vorschussCents > 0 ? `Auszahlung gebucht, ${euroText(r.data.vorschussCents)} stehen als Vorschuss.` : "Auszahlung gebucht.",
+      );
+      onFertig();
+      return;
+    }
+
+    if (!empfaengerId) return setFehler("Bitte wähle, wer das Geld entgegennimmt.");
+    const t = teileAusEingabe(zeilen);
+    if (!t.ok) return setFehler(t.fehler);
+    setFehler(null);
+    laeuft.current = true;
+    setBeschaeftigt(true);
+    const r = await sammelBezahlen({ empfaengerEmployeeId: empfaengerId, firmaId, datum, geldortId, notiz: notizText, teile: t.teile });
+    laeuft.current = false;
+    setBeschaeftigt(false);
+    if (!r.ok) return setFehler(r.message);
+    toast.success(t.teile.length === 1 ? "Auszahlung gebucht." : `Sammelauszahlung für ${t.teile.length} Personen gebucht.`);
+    onFertig();
+  }
+
+  const kopfFelder = (
+    <>
+      <div className="akte-dialog-zeile">
+        <label className="akte-dialog-feld">
+          Firma
+          <FirmaAuswahl
+            firmen={stamm.firmen}
+            wert={firmaId}
+            onWert={(v) => {
+              setFirmaId(v);
+              neuePersonOderFirma();
+            }}
+            disabled={beschaeftigt}
+          />
+        </label>
+        <label className="akte-dialog-feld">
+          Datum
+          <input className="lg-input" type="date" value={datum} onChange={(e) => setDatum(e.target.value)} disabled={beschaeftigt} required />
+        </label>
+      </div>
+      <label className="akte-dialog-feld">
+        Woher kommt das Geld?
+        <OrtAuswahl
+          orte={stamm.orte}
+          firmen={stamm.firmen}
+          wert={geldortId}
+          onWert={(v) => {
+            setOrtBearbeitet(true);
+            setGeldortId(v);
+          }}
+          leer="Bitte wählen"
+          disabled={beschaeftigt}
+        />
+      </label>
+    </>
+  );
+
+  return (
+    <>
+      <GlassDialogDescription className="akte-dialog-text">
+        {modus === "einzeln"
+          ? "Die Auszahlung wird auf offene Löhne, Spritgeld und Auslagen verteilt, älteste zuerst."
+          : "Einer nimmt das Geld für mehrere entgegen. Jede Person bekommt ihre eigene Auszahlung."}
+      </GlassDialogDescription>
+
+      <div className="gs-modus">
+        <GlassSegmentedControl
+          value={modus}
+          onValueChange={(v) => {
+            setModus(v as Modus);
+            setFehler(null);
+          }}
+          disabled={beschaeftigt}
+          aria-label="Wer bekommt das Geld"
+        >
+          <GlassSegmentedControlItem value="einzeln">Eine Person</GlassSegmentedControlItem>
+          <GlassSegmentedControlItem value="sammel">Einer erhält für mehrere</GlassSegmentedControlItem>
+        </GlassSegmentedControl>
+      </div>
+
+      <form onSubmit={(e) => void speichern(e)} noValidate>
+        {modus === "einzeln" ? (
+          <>
+            <div className="akte-dialog-zeile">
+              <label className="akte-dialog-feld">
+                Person
+                <PersonAuswahl
+                  personen={stamm.personen}
+                  wert={personId}
+                  onWert={(v) => {
+                    setPersonId(v);
+                    neuePersonOderFirma();
+                  }}
+                  disabled={beschaeftigt}
+                />
+              </label>
+              <label className="akte-dialog-feld">
+                Betrag in Euro
+                <input
+                  className="lg-input"
+                  type="text"
+                  inputMode="decimal"
+                  value={betrag}
+                  onChange={(e) => setBetrag(e.target.value)}
+                  placeholder="0,00"
+                  autoComplete="off"
+                  disabled={beschaeftigt}
+                />
+              </label>
+            </div>
+            {kopfFelder}
+
+            {vorschlag.art === "laden" ? (
+              <div aria-busy="true" aria-label="Offene Beträge werden geladen">
+                <span className="lg-skeleton gs-skelett-dialog" />
+                <span className="lg-skeleton gs-skelett-dialog" />
+              </div>
+            ) : null}
+            {vorschlag.art === "fehler" ? (
+              <p className="akte-dialog-fehler" role="alert">
+                Offene Beträge konnten nicht geladen werden. {vorschlag.meldung}
+              </p>
+            ) : null}
+            {vorschlag.art === "fertig" ? (
+              forderungen.length === 0 ? (
+                <p className="akte-dialog-info">
+                  Bei {firmaName} ist für diese Person nichts offen. Der ganze Betrag wird ein Vorschuss und mit dem nächsten Lohn verrechnet.
+                </p>
+              ) : (
+                <section aria-labelledby={`${id}-offen`}>
+                  <h3 className="gs-liste-titel" id={`${id}-offen`}>
+                    Offen bei {firmaName}
+                    <span>{euroText(offenSumme)}</span>
+                  </h3>
+                  <ul className="gs-forderungen">
+                    {forderungen.map((f) => (
+                      <li key={f.id} className="gs-forderung">
+                        <label className="gs-forderung-text" htmlFor={`${id}-f-${f.id}`}>
+                          {f.text}
+                          <span>
+                            {tagKurz(f.datum)} · offen {euroText(f.offenCents)}
+                          </span>
+                        </label>
+                        <input
+                          id={`${id}-f-${f.id}`}
+                          className="lg-input"
+                          type="text"
+                          inputMode="decimal"
+                          placeholder="0,00"
+                          autoComplete="off"
+                          value={eingaben[f.id] ?? ""}
+                          onChange={(e) => {
+                            setBearbeitet(true);
+                            setEingaben((x) => ({ ...x, [f.id]: e.target.value }));
+                          }}
+                          disabled={beschaeftigt}
+                        />
+                      </li>
+                    ))}
+                  </ul>
+                  <div className="gs-summe-zeile">
+                    <span>
+                      {zuordnung?.ok ? (
+                        <>
+                          davon Vorschuss: <b>{euroText(zuordnung.vorschussCents)}</b>
+                        </>
+                      ) : betragCents === null ? (
+                        "Trag oben den Betrag ein, dann verteilt sich die Auszahlung."
+                      ) : null}
+                    </span>
+                    <span className="gs-aktionen">
+                      {betragCents === null && offenSumme > 0 ? (
+                        <GlassButton type="button" size="sm" variant="ghost" onClick={() => setBetrag(centsToEuroInputValue(offenSumme))} disabled={beschaeftigt}>
+                          Alles Offene bezahlen
+                        </GlassButton>
+                      ) : null}
+                      {bearbeitet ? (
+                        <GlassButton type="button" size="sm" variant="ghost" onClick={() => setBearbeitet(false)} disabled={beschaeftigt}>
+                          Vorschlag übernehmen
+                        </GlassButton>
+                      ) : null}
+                    </span>
+                  </div>
+                  {bearbeitet && zuordnung && !zuordnung.ok ? (
+                    <p className="akte-dialog-fehler" role="alert">
+                      {zuordnung.fehler}
+                    </p>
+                  ) : null}
+                  {zuordnung?.ok && zuordnung.vorschussCents > 0 ? (
+                    <p className="gs-vorschuss" role="status">
+                      {vorschussHinweis(zuordnung.vorschussCents)}
+                    </p>
+                  ) : null}
+                </section>
+              )
+            ) : null}
+          </>
+        ) : (
+          <>
+            <label className="akte-dialog-feld">
+              Wer nimmt das Geld entgegen?
+              <PersonAuswahl personen={stamm.personen} wert={empfaengerId} onWert={setEmpfaengerId} disabled={beschaeftigt} />
+            </label>
+            {kopfFelder}
+            <h3 className="gs-liste-titel" id={`${id}-fuer`}>
+              Für wen
+              <span>zusammen {euroText(summeMehrere)}</span>
+            </h3>
+            <ul className="gs-teile gs-eng" aria-labelledby={`${id}-fuer`}>
+              {zeilen.map((z, i) => (
+                <li key={z.key} className="gs-teil-eingabe">
+                  <PersonAuswahl
+                    personen={stamm.personen}
+                    wert={z.personId}
+                    onWert={(v) => setZeilen((alle) => alle.map((x) => (x.key === z.key ? { ...x, personId: v } : x)))}
+                    ohne={zeilen.filter((x) => x.key !== z.key).map((x) => x.personId)}
+                    ariaLabel={`Person ${i + 1}`}
+                    disabled={beschaeftigt}
+                  />
+                  <input
+                    className="lg-input"
+                    type="text"
+                    inputMode="decimal"
+                    placeholder="0,00"
+                    autoComplete="off"
+                    aria-label={`Betrag ${i + 1} in Euro`}
+                    value={z.betrag}
+                    onChange={(e) => setZeilen((alle) => alle.map((x) => (x.key === z.key ? { ...x, betrag: e.target.value } : x)))}
+                    disabled={beschaeftigt}
+                  />
+                  <button
+                    type="button"
+                    className="gs-weg"
+                    aria-label={`Zeile ${i + 1} entfernen`}
+                    disabled={beschaeftigt || zeilen.length < 2}
+                    onClick={() => setZeilen((alle) => alle.filter((x) => x.key !== z.key))}
+                  >
+                    <svg viewBox="0 0 16 16" aria-hidden="true">
+                      <path d="M4 4l8 8m0-8l-8 8" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+                    </svg>
+                  </button>
+                </li>
+              ))}
+            </ul>
+            <div className="gs-summe-zeile">
+              <span>Verteilt wird je Person auf ihre offenen Beträge, der Rest wird Vorschuss.</span>
+              <GlassButton
+                type="button"
+                size="sm"
+                variant="ghost"
+                disabled={beschaeftigt || zeilen.length >= TEILE_MAX}
+                onClick={() => setZeilen((alle) => [...alle, { key: naechsterKey.current++, personId: "", betrag: "" }])}
+              >
+                Person hinzufügen
+              </GlassButton>
+            </div>
+          </>
+        )}
+
+        <label className="akte-dialog-feld">
+          Notiz
+          <textarea className="lg-input lg-textarea" rows={2} value={notiz} onChange={(e) => setNotiz(e.target.value)} placeholder="Optional" disabled={beschaeftigt} />
+        </label>
+
+        {fehler ? (
+          <p className="akte-dialog-fehler" role="alert">
+            {fehler}
+          </p>
+        ) : null}
+        <div className="akte-dialog-knoepfe">
+          <GlassButton type="button" variant="ghost" onClick={onSchliessen} disabled={beschaeftigt}>
+            Abbrechen
+          </GlassButton>
+          <GlassButton type="submit" disabled={beschaeftigt} aria-busy={beschaeftigt || undefined}>
+            {beschaeftigt ? "Bucht …" : knopfBetrag > 0 ? `${euroText(knopfBetrag)} auszahlen` : "Auszahlen"}
+          </GlassButton>
+        </div>
+      </form>
+    </>
+  );
+}
