@@ -29,6 +29,9 @@ import {
   ortVorauswahl,
   sammelSumme,
   teileAusEingabe,
+  VORRANG_BEZAHLT_TEXT,
+  vorrangOffen,
+  vorrangVerteilung,
   vorschussHinweis,
   zuordnungAusEingabe,
   type Bearbeitung,
@@ -70,12 +73,21 @@ const ORT_ARTEN = ["bar", "bank"] as const;
  * einmal neu. Schreibt über `POST /api/v1/geld/auszahlung`. `stamm` fehlt,
  * wenn der Dialog von woanders kommt: dann lädt er Firmen, Geldorte und
  * Personen selbst.
+ *
+ * Aus der Akte kommen zusätzlich `betragCents` (Betrag vorbelegt) und
+ * `forderungIds` (Lohn und Spritgeld dieses Auftrags): solange Person und
+ * Firma die vorgegebenen sind, geht der Vorschlag zuerst auf diese
+ * Forderungen und nur der Rest älteste zuerst (`vorrangVerteilung`). Er gilt
+ * als angezeigter Vorschlag, geht also ausdrücklich mit und bleibt änderbar.
+ * Ist keine davon mehr offen, gilt der normale Vorschlag mit Hinweis.
  */
 export function BezahlenDialog({
   person,
   firma,
   stamm,
   portalZiel,
+  betragCents,
+  forderungIds,
   onFertig,
   onSchliessen,
 }: {
@@ -83,6 +95,10 @@ export function BezahlenDialog({
   firma?: string;
   stamm?: GeldStamm;
   portalZiel?: HTMLElement;
+  /** Betrag vorbelegen (Cent), etwa der offene Rest der Person an einem Auftrag. */
+  betragCents?: number;
+  /** Diese Forderungen zuerst bedienen, in dieser Reihenfolge (Akte: Lohn und Spritgeld des Auftrags). */
+  forderungIds?: string[];
   onFertig: () => void;
   onSchliessen: () => void;
 }) {
@@ -97,6 +113,8 @@ export function BezahlenDialog({
             stamm={zustand.stamm}
             person={person}
             firma={firma}
+            betragVorgabe={betragCents}
+            vorrangIds={forderungIds}
             beschaeftigt={beschaeftigt}
             setBeschaeftigt={setBeschaeftigt}
             onFertig={onFertig}
@@ -117,6 +135,8 @@ function Formular({
   stamm,
   person,
   firma,
+  betragVorgabe,
+  vorrangIds,
   beschaeftigt,
   setBeschaeftigt,
   onFertig,
@@ -125,6 +145,8 @@ function Formular({
   stamm: GeldStamm;
   person?: string;
   firma?: string;
+  betragVorgabe?: number;
+  vorrangIds?: string[];
   beschaeftigt: boolean;
   setBeschaeftigt: (b: boolean) => void;
   onFertig: () => void;
@@ -141,7 +163,11 @@ function Formular({
 
   // Eine Person
   const [personId, setPersonId] = useState(person ?? "");
-  const [betrag, setBetrag] = useState("");
+  const [betrag, setBetrag] = useState(() =>
+    betragVorgabe !== undefined && Number.isInteger(betragVorgabe) && betragVorgabe > 0 ? centsToEuroInputValue(betragVorgabe) : "",
+  );
+  /** Aus der Akte: die Forderungen des Auftrags sind nicht mehr offen, es gilt der normale Vorschlag. */
+  const [vorrangBezahlt, setVorrangBezahlt] = useState(false);
   const [vorschlag, setVorschlag] = useState<VorschlagZustand>({ art: "aus" });
   const [bearbeitung, setBearbeitung] = useState<Bearbeitung>(OHNE_BEARBEITUNG);
   const [ohneZuordnung, setOhneZuordnung] = useState(false);
@@ -184,7 +210,14 @@ function Formular({
       const r = await vorschlagLaden(personId, firmaId, betragCents, abbruch.signal);
       if (abbruch.signal.aborted) return;
       if (r.ok) {
-        setVorschlag({ art: "fertig", fuer, ...r.data });
+        // Aus der Akte: zuerst die Forderungen dieses Auftrags, nur der Rest älteste zuerst.
+        const ids = vorrangIds ?? [];
+        const vorrangGilt = ids.length > 0 && personId === person && firmaId === firma;
+        const offen = vorrangGilt && vorrangOffen(r.data.forderungen, ids);
+        const vorrang = offen && betragCents !== null ? vorrangVerteilung(betragCents, r.data.forderungen, ids) : null;
+        const daten = vorrang ? { ...r.data, verteilung: vorrang } : r.data;
+        setVorrangBezahlt(vorrangGilt && !offen);
+        setVorschlag({ art: "fertig", fuer, ...daten });
         // Das Häkchen gilt nur für einen gescheiterten Ladeversuch.
         setOhneZuordnung(false);
         setNachAblehnung((n) =>
@@ -192,7 +225,7 @@ function Formular({
         );
         // Nur der Betrag kann sich seit der letzten Bearbeitung geändert haben
         // (Person, Firma und Modus setzen sie zurück): passende Eingaben bleiben.
-        setBearbeitung((alt) => bearbeitungNachVorschlag(alt, betragCents, r.data));
+        setBearbeitung((alt) => bearbeitungNachVorschlag(alt, betragCents, daten));
       } else {
         setVorschlag({ art: "fehler", meldung: r.message, fuer });
         setNachAblehnung((n) => (n?.art === "wartet" ? null : n));
@@ -202,9 +235,14 @@ function Formular({
       window.clearTimeout(t);
       abbruch.abort();
     };
+    // `person`, `firma` und `vorrangIds` sind Vorgaben beim Öffnen und ändern sich im offenen Dialog nicht.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [modus, personId, firmaId, betragCents, neuVersuch]);
 
   const forderungen = vorschlag.art === "fertig" ? vorschlag.forderungen : [];
+  // Der Vorrang der Akte gilt gerade (Person und Firma wie vorgegeben, eine Forderung davon offen).
+  const mitVorrang =
+    modus === "einzeln" && !!vorrangIds?.length && personId === person && firmaId === firma && vorrangOffen(forderungen, vorrangIds);
   const offenSumme = forderungen.reduce((s, f) => s + f.offenCents, 0);
   const zuordnung =
     betragCents !== null
@@ -239,6 +277,7 @@ function Formular({
   /** Neue Person, Firma oder neuer Modus: eigene Eingaben und Häkchen gelten nicht mehr. */
   function neuePersonOderFirma() {
     setBearbeitung(OHNE_BEARBEITUNG);
+    setVorrangBezahlt(false);
     setOhneZuordnung(false);
     setNachAblehnung(null);
     setVorschlag({ art: "aus" });
@@ -362,9 +401,11 @@ function Formular({
   return (
     <>
       <GlassDialogDescription className="akte-dialog-text">
-        {modus === "einzeln"
-          ? "Die Auszahlung wird auf offene Löhne, Spritgeld und Auslagen verteilt, älteste zuerst."
-          : "Einer nimmt das Geld für mehrere entgegen. Jede Person bekommt ihre eigene Auszahlung."}
+        {modus !== "einzeln"
+          ? "Einer nimmt das Geld für mehrere entgegen. Jede Person bekommt ihre eigene Auszahlung."
+          : mitVorrang
+            ? "Die Auszahlung geht zuerst auf Lohn und Spritgeld dieses Auftrags, der Rest auf andere offene Beträge, älteste zuerst."
+            : "Die Auszahlung wird auf offene Löhne, Spritgeld und Auslagen verteilt, älteste zuerst."}
       </GlassDialogDescription>
 
       <div className="gs-modus">
@@ -441,6 +482,11 @@ function Formular({
                   </p>
                 ) : null}
               </>
+            ) : null}
+            {vorschlag.art === "fertig" && vorrangBezahlt ? (
+              <p className="akte-dialog-info" role="status">
+                {VORRANG_BEZAHLT_TEXT}
+              </p>
             ) : null}
             {vorschlag.art === "fertig" && nachAblehnung?.art === "neu" ? (
               <p className="akte-dialog-info" role="status">
@@ -583,7 +629,15 @@ function Formular({
 
         <label className="akte-dialog-feld">
           Notiz
-          <textarea className="lg-input lg-textarea" rows={2} value={notiz} onChange={(e) => setNotiz(e.target.value)} placeholder="Optional" disabled={beschaeftigt} />
+          <textarea
+            className="lg-input lg-textarea"
+            rows={2}
+            maxLength={500}
+            value={notiz}
+            onChange={(e) => setNotiz(e.target.value)}
+            placeholder="Optional"
+            disabled={beschaeftigt}
+          />
         </label>
 
         {fehler ? (
@@ -606,7 +660,7 @@ function Formular({
             aria-busy={beschaeftigt || undefined}
             aria-describedby={grundZeigen ? `${id}-grund` : gesperrt && vorschlag.art === "fehler" ? `${id}-ladefehler` : undefined}
           >
-            {beschaeftigt ? "Bucht …" : knopfBetrag > 0 ? `${euroText(knopfBetrag)} auszahlen` : "Auszahlen"}
+            {beschaeftigt ? "Wird gebucht …" : knopfBetrag > 0 ? `${euroText(knopfBetrag)} auszahlen` : "Auszahlen"}
           </GlassButton>
         </div>
       </form>

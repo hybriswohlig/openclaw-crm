@@ -1,7 +1,15 @@
 import { describe, expect, it } from "vitest";
 import type { Bewegung, GeldortAnsicht } from "@/lib/geldorte";
 import {
+  auszahlungStornoText,
   bestandAnzeige,
+  bewegungText,
+  kontoAuszahlungStornierbar,
+  teilStornierbar,
+  umbuchungHilfe,
+  VORRANG_BEZAHLT_TEXT,
+  vorrangOffen,
+  vorrangVerteilung,
   betragMitVorzeichen,
   betragText,
   bewegungenSuche,
@@ -189,6 +197,18 @@ describe("gruppiereSammel", () => {
     expect(istAufklappbar(g[0])).toBe(true);
   });
 
+  it("ganz storniert: Marke storniert, Summe 0 ohne Vorzeichen; teilweise storniert: keine Marke", () => {
+    const a1 = b({ id: "a1", art: "auszahlung", vonGeldortId: "bar", nachGeldortId: null, betragCents: 20000, sammelId: "s", employeeName: "Ali", storniert: true });
+    const a2 = b({ id: "a2", art: "auszahlung", vonGeldortId: "bar", nachGeldortId: null, betragCents: 15000, sammelId: "s", employeeName: "Bekir" });
+    const g1 = b({ id: "g1", art: "auszahlung", vonGeldortId: null, nachGeldortId: "bar", betragCents: 20000, sammelId: "s", employeeName: "Ali", umkehr: true });
+    const teil = gruppiereSammel([a1, a2, g1]);
+    expect(teil[0]).toMatchObject({ id: "a1", betragCents: 15000, storniert: false });
+    const g2 = b({ id: "g2", art: "auszahlung", vonGeldortId: null, nachGeldortId: "bar", betragCents: 15000, sammelId: "s", employeeName: "Bekir", umkehr: true });
+    const ganz = gruppiereSammel([a1, { ...a2, storniert: true }, g1, g2]);
+    expect(ganz[0]).toMatchObject({ betragCents: 0, storniert: true, umkehr: false });
+    expect(betragText(ganz[0], null)).toBe("0 €");
+  });
+
   it("lässt Zeilen ohne sammelId und einzelne Sammelzeilen unverändert", () => {
     const einzeln = b({ id: "a1", art: "auszahlung", sammelId: "s", text: "Auszahlung an Ali" });
     expect(gruppiereSammel([b(), einzeln])).toEqual([b(), einzeln]);
@@ -259,13 +279,16 @@ describe("ortText und textOhneOrtHinweis", () => {
 });
 
 describe("bestandAnzeige", () => {
-  it("Inhaber im Minus: Firma schuldet dir", () => {
-    expect(bestandAnzeige({ art: "inhaber", bestandCents: -45000 })).toEqual({ text: "Firma schuldet dir 450 €", ton: "gold" });
+  it("Inhaber im Minus: Firma schuldet dem Geldort, neutral mit Namen", () => {
+    expect(bestandAnzeige({ art: "inhaber", bestandCents: -45000, name: "Dario privat" })).toEqual({
+      text: "Firma schuldet Dario privat 450 €",
+      ton: "gold",
+    });
   });
   it("sonst Betrag, im Minus rot", () => {
-    expect(bestandAnzeige({ art: "bar", bestandCents: 123456 })).toEqual({ text: "1.234,56 €", ton: null });
-    expect(bestandAnzeige({ art: "bank", bestandCents: -500 })).toEqual({ text: "−5 €", ton: "rose" });
-    expect(bestandAnzeige({ art: "inhaber", bestandCents: 0 })).toEqual({ text: "0 €", ton: null });
+    expect(bestandAnzeige({ art: "bar", bestandCents: 123456, name: "Barkasse" })).toEqual({ text: "1.234,56 €", ton: null });
+    expect(bestandAnzeige({ art: "bank", bestandCents: -500, name: "Bank" })).toEqual({ text: "−5 €", ton: "rose" });
+    expect(bestandAnzeige({ art: "inhaber", bestandCents: 0, name: "Dario privat" })).toEqual({ text: "0 €", ton: null });
   });
 });
 
@@ -578,5 +601,120 @@ describe("offeneGeaendert (nach abgelehnter Auszahlung)", () => {
 
   it("Satz ohne Gedankenstrich", () => {
     expect(NEU_GELADEN_TEXT).toBe("Die offenen Beträge haben sich geändert. Bitte prüf die Verteilung noch einmal.");
+  });
+});
+
+describe("vorrangVerteilung (Bezahlen aus der Akte)", () => {
+  // Älteste zuerst: a1 (Oktober, anderer Auftrag), dann l1 und s1 (dieser Auftrag), dann a2.
+  const f = [
+    { id: "a1", datum: "2026-10-01", offenCents: 5000 },
+    { id: "l1", datum: "2026-12-01", offenCents: 12000 },
+    { id: "s1", datum: "2026-12-01", offenCents: 1500 },
+    { id: "a2", datum: "2026-12-05", offenCents: 3000 },
+  ];
+
+  it("vorgegebene ganz offen: genau ihr Betrag landet auf ihnen, nichts beim älteren Auftrag", () => {
+    expect(vorrangVerteilung(13500, f, ["l1", "s1"])).toEqual({
+      zuordnungen: [
+        { forderungId: "l1", betragCents: 12000 },
+        { forderungId: "s1", betragCents: 1500 },
+      ],
+      vorschussCents: 0,
+    });
+  });
+
+  it("vorgegebene teils offen: gedeckelt auf den offenen Rest, der Rest älteste zuerst", () => {
+    const teil = f.map((x) => (x.id === "l1" ? { ...x, offenCents: 4000 } : x));
+    expect(vorrangVerteilung(13500, teil, ["l1", "s1"])).toEqual({
+      zuordnungen: [
+        { forderungId: "l1", betragCents: 4000 },
+        { forderungId: "s1", betragCents: 1500 },
+        { forderungId: "a1", betragCents: 5000 },
+        { forderungId: "a2", betragCents: 3000 },
+      ],
+      vorschussCents: 0,
+    });
+  });
+
+  it("eine vorgegebene fehlt (schon bezahlt): die andere zuerst", () => {
+    const ohne = f.filter((x) => x.id !== "l1");
+    expect(vorrangVerteilung(1500, ohne, ["l1", "s1"])).toEqual({ zuordnungen: [{ forderungId: "s1", betragCents: 1500 }], vorschussCents: 0 });
+  });
+
+  it("Betrag größer als die vorgegebenen: Rest älteste zuerst, dann Vorschuss", () => {
+    expect(vorrangVerteilung(25000, f, ["l1", "s1"])).toEqual({
+      zuordnungen: [
+        { forderungId: "l1", betragCents: 12000 },
+        { forderungId: "s1", betragCents: 1500 },
+        { forderungId: "a1", betragCents: 5000 },
+        { forderungId: "a2", betragCents: 3000 },
+      ],
+      vorschussCents: 3500,
+    });
+  });
+
+  it("Betrag kleiner: zuerst die erste vorgegebene", () => {
+    expect(vorrangVerteilung(8000, f, ["l1", "s1"])).toEqual({ zuordnungen: [{ forderungId: "l1", betragCents: 8000 }], vorschussCents: 0 });
+  });
+
+  it("keine vorgegebene mehr offen: null, es gilt der normale Vorschlag", () => {
+    const bezahlt = f.filter((x) => x.id !== "l1" && x.id !== "s1");
+    expect(vorrangVerteilung(5000, bezahlt, ["l1", "s1"])).toBeNull();
+    expect(vorrangOffen(bezahlt, ["l1", "s1"])).toBe(false);
+    expect(vorrangOffen(f, ["l1"])).toBe(true);
+    expect(vorrangOffen(f, [])).toBe(false);
+    expect(VORRANG_BEZAHLT_TEXT).toBe("Die Löhne dieses Auftrags sind schon bezahlt.");
+  });
+
+  it("doppelte Vorgabe zählt einmal", () => {
+    expect(vorrangVerteilung(20000, [f[1]], ["l1", "l1"])).toEqual({ zuordnungen: [{ forderungId: "l1", betragCents: 12000 }], vorschussCents: 8000 });
+  });
+});
+
+describe("Storno einer Auszahlung", () => {
+  it("Teil stornierbar: nicht storniert, keine Altbuchung, keine Gegenzeile", () => {
+    expect(teilStornierbar({ altbuchung: false, betragCents: 12000 }, false)).toBe(true);
+    expect(teilStornierbar({ altbuchung: false, betragCents: 12000, storniert: false }, false)).toBe(true);
+    expect(teilStornierbar({ altbuchung: false, betragCents: 12000, storniert: true }, false)).toBe(false);
+    expect(teilStornierbar({ altbuchung: true, betragCents: 12000 }, false)).toBe(false);
+    expect(teilStornierbar({ altbuchung: false, betragCents: -12000 }, false)).toBe(false);
+    expect(teilStornierbar({ altbuchung: false, betragCents: 12000 }, true)).toBe(false);
+  });
+
+  it("im Konto: nur Auszahlungen aus dem neuen Ablauf", () => {
+    const z = { kind: "payment", quelle: "auszahlung" as string | null, storniert: false, gegenzeile: false };
+    expect(kontoAuszahlungStornierbar(z)).toBe(true);
+    expect(kontoAuszahlungStornierbar({ ...z, quelle: "vorschuss" })).toBe(true);
+    expect(kontoAuszahlungStornierbar({ ...z, quelle: null })).toBe(false);
+    expect(kontoAuszahlungStornierbar({ ...z, quelle: "uebertrag" })).toBe(false);
+    expect(kontoAuszahlungStornierbar({ ...z, storniert: true })).toBe(false);
+    expect(kontoAuszahlungStornierbar({ ...z, gegenzeile: true })).toBe(false);
+    expect(kontoAuszahlungStornierbar({ ...z, kind: "earning", quelle: "lohn" })).toBe(false);
+  });
+
+  it("Rückfrage, einzeln und gesammelt", () => {
+    expect(auszahlungStornoText("Ben", 12000, null)).toBe(
+      "Die Auszahlung über 120 € an Ben wird storniert. Die Löhne stehen danach wieder als offen da.",
+    );
+    expect(auszahlungStornoText("Ben", 12000, { anzahl: 3, summeCents: 30000 })).toBe(
+      "Die Auszahlung über 120 € an Ben wird storniert. Die Löhne stehen danach wieder als offen da. Sie gehört zu einer Sammelauszahlung über 300 € für 3 Personen.",
+    );
+  });
+});
+
+describe("bewegungText", () => {
+  it("Gegenzeile mit „Storno: “, sonst unverändert", () => {
+    expect(bewegungText({ text: "Auszahlung an Ben", umkehr: true })).toBe("Storno: Auszahlung an Ben");
+    expect(bewegungText({ text: "Auszahlung an Ben", umkehr: false })).toBe("Auszahlung an Ben");
+    expect(bewegungText({ text: "Storno: Kundenzahlung", umkehr: true })).toBe("Storno: Kundenzahlung");
+    expect(bewegungText({ text: "Kundenzahlung (Geldort unbekannt)", umkehr: true })).toBe("Storno: Kundenzahlung");
+  });
+});
+
+describe("umbuchungHilfe", () => {
+  it("Rückzahlung mit dem Namen des Ziels, neutral", () => {
+    expect(umbuchungHilfe("inhaber", "Dario privat")).toBe("Rückzahlung an Dario privat: Die Firma zahlt zurück, was privat ausgelegt wurde.");
+    expect(umbuchungHilfe("inhaber", null)).toBe("Die Firma zahlt zurück, was privat ausgelegt wurde.");
+    expect(umbuchungHilfe("abhebung", "Barkasse")).toBe("Geld vom Konto holen und in die Kasse legen.");
   });
 });

@@ -176,8 +176,16 @@ export function AkteSeite({ dealId }: { dealId: string }) {
   /** Vorlagen nur über direkt verknüpfte WABA-Gespräche (Entscheidung 10). */
   const wabaKanaele = gespraech.kanaele.filter((k) => k.istWaba && k.direkt);
   const vorlageOeffnen = wabaKanaele.length > 0 ? () => setDialog({ art: "vorlage" }) : undefined;
-  /** Kosten laden neu, wenn Stufe (Lohnlauf bei „Durchgeführt“) oder Zahlungen (Erlös) sich ändern. */
-  const kostenStand = [akte.kopf.stufe.id ?? "", akte.zahlung.restCent ?? "", ...akte.zahlung.zahlungen.map((z) => z.id)].join("|");
+  /**
+   * Kosten laden neu, wenn Stufe (Lohnlauf bei „Durchgeführt“), Zahlungen (Erlös)
+   * oder das bestätigte Team (Personen im Lohn) sich ändern.
+   */
+  const kostenStand = [
+    akte.kopf.stufe.id ?? "",
+    akte.zahlung.restCent ?? "",
+    ...akte.zahlung.zahlungen.map((z) => z.id),
+    `team:${akte.kopf.team.map((t) => t.name).join(",")}`,
+  ].join("|");
 
   return (
     <div className="akte">

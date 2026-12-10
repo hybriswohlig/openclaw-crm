@@ -7,6 +7,7 @@
 import { euroText } from "@/lib/anzeige";
 import type { Bewegung, BewegungArt, GeldortAnsicht, GeldortArt, UmbuchungArt } from "@/lib/geldorte";
 import { centsToEuroInputValue, eurosToCents } from "@/lib/work-ui";
+import { verteile, type Verteilung } from "@/lib/zuordnung";
 
 // ─── Reiter und Filter ────────────────────────────────────────────────────────
 
@@ -104,10 +105,11 @@ export function betragMitVorzeichen(b: Bewegung, geldortFilter: string | null): 
   return richtung(b, geldortFilter) === "raus" ? -b.betragCents : b.betragCents;
 }
 
-/** „+100 €“, „−12,50 €“, intern ohne Vorzeichen. */
+/** „+100 €“, „−12,50 €“, intern und 0 (ganz stornierte Sammelauszahlung) ohne Vorzeichen. */
 export function betragText(b: Bewegung, geldortFilter: string | null): string {
   const r = richtung(b, geldortFilter);
   const zahl = euroText(b.betragCents);
+  if (b.betragCents === 0) return zahl;
   return r === "rein" ? `+${zahl}` : r === "raus" ? `−${zahl}` : zahl;
 }
 
@@ -129,8 +131,10 @@ export function summen(liste: readonly Bewegung[], geldortFilter: string | null)
  * Zeilen mit gleicher `sammelId` werden eine Zeile an der Stelle der ersten:
  * id der ersten Zeile, die keine Gegenzeile ist (damit lädt die Route die
  * ganze Gruppe; für Gegenzeilen antwortet sie 404), Betrag als Summe mit
- * Richtung (Gegenzeilen mindern, auch ohne Geldort), Namen zusammen. Eine
- * Gruppe mit nur einer Zeile bleibt unverändert.
+ * Richtung (Gegenzeilen mindern, auch ohne Geldort), Namen zusammen,
+ * `storniert`, wenn jede Zeile, die keine Gegenzeile ist, storniert ist (die
+ * Gegenzeilen eines Stornos tragen dieselbe `sammelId`). Eine Gruppe mit nur
+ * einer Zeile bleibt unverändert.
  */
 export function gruppiereSammel(liste: readonly Bewegung[]): Bewegung[] {
   const gruppen = new Map<string, Bewegung[]>();
@@ -152,6 +156,7 @@ export function gruppiereSammel(liste: readonly Bewegung[]): Bewegung[] {
     // Auszahlung fließt aus dem Ort: raus positiv gezählt, Gegenzeilen (umkehr) abgezogen.
     const raus = g.reduce((s, x) => s + (richtung(x, null) === "raus" ? x.betragCents : -x.betragCents), 0);
     const namen = [...new Set(g.map((x) => x.employeeName?.trim()).filter((n): n is string => !!n))];
+    const originale = g.filter((x) => !x.umkehr);
     out.push({
       ...b,
       id: (g.find((x) => !x.umkehr) ?? b).id,
@@ -159,6 +164,7 @@ export function gruppiereSammel(liste: readonly Bewegung[]): Bewegung[] {
       vonGeldortId: raus >= 0 ? ort : null,
       nachGeldortId: raus >= 0 ? null : ort,
       umkehr: raus < 0,
+      storniert: originale.length > 0 && originale.every((x) => !!x.storniert),
       employeeId: null,
       employeeName: namen.join(", ") || null,
       dealId: null,
@@ -186,6 +192,35 @@ export function istStornierbar(b: Bewegung): boolean {
   return b.art === "umbuchung" && !!b.umbuchungArt && b.umbuchungArt !== "storno" && !b.storniert;
 }
 
+/**
+ * „Auszahlung stornieren“ für einen Teil einer Auszahlung (Bewegungen,
+ * aufgeklappt): nicht schon storniert (Teil oder ganze Zeile), keine
+ * Altbuchung, keine Gegenzeile (Betrag über 0).
+ */
+export function teilStornierbar(
+  t: { altbuchung: boolean; betragCents: number; storniert?: boolean },
+  zeileStorniert: boolean,
+): boolean {
+  return !zeileStorniert && !t.storniert && !t.altbuchung && t.betragCents > 0;
+}
+
+/** Konto einer Person: Auszahlung aus dem neuen Ablauf (`quelle` auszahlung oder vorschuss), nicht storniert, keine Gegenzeile. */
+export function kontoAuszahlungStornierbar(z: {
+  kind: string;
+  quelle: string | null;
+  storniert: boolean;
+  gegenzeile: boolean;
+}): boolean {
+  return z.kind === "payment" && (z.quelle === "auszahlung" || z.quelle === "vorschuss") && !z.storniert && !z.gegenzeile;
+}
+
+/** Rückfrage vor dem Storno einer Auszahlung; bei einer Sammelauszahlung mit Summe und Anzahl. */
+export function auszahlungStornoText(name: string, betragCents: number, sammel: { anzahl: number; summeCents: number } | null): string {
+  const satz = `Die Auszahlung über ${euroText(betragCents)} an ${name} wird storniert. Die Löhne stehen danach wieder als offen da.`;
+  if (!sammel || sammel.anzahl < 2) return satz;
+  return `${satz} Sie gehört zu einer Sammelauszahlung über ${euroText(sammel.summeCents)} für ${sammel.anzahl} Personen.`;
+}
+
 // ─── Geldort-Text ─────────────────────────────────────────────────────────────
 
 const ORT_UNBEKANNT = "Geldort unbekannt";
@@ -211,15 +246,28 @@ export function textOhneOrtHinweis(text: string): string {
   return text.replace(/\s*\(Geldort unbekannt\)$/, "");
 }
 
+/**
+ * Text einer Zeile in „Bewegungen“: eine Zeile, die eine andere zurückbucht
+ * (`umkehr`, etwa die Gegenzeile einer stornierten Auszahlung), beginnt mit
+ * „Storno: “, außer der Text sagt es schon. Ohne Ort-Hinweis.
+ */
+export function bewegungText(b: Pick<Bewegung, "text" | "umkehr">): string {
+  const t = textOhneOrtHinweis(b.text);
+  return b.umkehr && !/^storno\b/i.test(t) ? `Storno: ${t}` : t;
+}
+
 // ─── Übersicht ────────────────────────────────────────────────────────────────
 
 export type Ton = "gold" | "rose" | null;
 
-/** Bestand einer Karte: negativer Inhaber-Ort heißt „Firma schuldet dir X“. */
-export function bestandAnzeige(o: { art: GeldortArt; bestandCents: number }): { text: string; ton: Ton } {
+/**
+ * Bestand einer Karte: negativer Inhaber-Ort heißt „Firma schuldet Dario
+ * privat 450 €“ (mit dem Namen des Geldorts, das Büro liest mit).
+ */
+export function bestandAnzeige(o: { art: GeldortArt; bestandCents: number; name: string }): { text: string; ton: Ton } {
   if (o.bestandCents < 0) {
     const betrag = euroText(-o.bestandCents);
-    return o.art === "inhaber" ? { text: `Firma schuldet dir ${betrag}`, ton: "gold" } : { text: `−${betrag}`, ton: "rose" };
+    return o.art === "inhaber" ? { text: `Firma schuldet ${o.name} ${betrag}`, ton: "gold" } : { text: `−${betrag}`, ton: "rose" };
   }
   return { text: euroText(o.bestandCents), ton: null };
 }
@@ -278,10 +326,16 @@ export const UMBUCHUNG_HILFE: Record<UmbuchungWahl, string> = {
   abhebung: "Geld vom Konto holen und in die Kasse legen.",
   einzahlung: "Bargeld aus der Kasse aufs Konto bringen.",
   abgabe: "Ein Mitarbeiter gibt kassiertes Bargeld in der Kasse ab.",
-  inhaber: "Die Firma zahlt dir zurück, was du privat ausgelegt hast.",
+  inhaber: "Die Firma zahlt zurück, was privat ausgelegt wurde.",
   firmenausgleich: "Geld wandert von einer Firma zur anderen.",
   sonstiges: "Alles andere. Schreib kurz in die Notiz, worum es geht.",
 };
+
+/** Hilfe unter der Art; bei der Rückzahlung mit dem Namen des Ziel-Geldorts („Rückzahlung an Dario privat: …“). */
+export function umbuchungHilfe(art: UmbuchungWahl, nachName: string | null): string {
+  if (art === "inhaber" && nachName) return `Rückzahlung an ${nachName}: Die Firma zahlt zurück, was privat ausgelegt wurde.`;
+  return UMBUCHUNG_HILFE[art];
+}
 
 /**
  * Von und nach je Art (leer = nicht vorbelegt). `firmaId` ist die Firma im
@@ -388,6 +442,48 @@ export function bearbeitungNachVorschlag(
     if (z.ok) return alt;
   }
   return { werte: eingabenAusVorschlag(v), bearbeitet: false };
+}
+
+/** Hinweis, wenn „Bezahlen“ aus der Akte kommt, die Forderungen dieses Auftrags aber nicht mehr offen sind. */
+export const VORRANG_BEZAHLT_TEXT = "Die Löhne dieses Auftrags sind schon bezahlt.";
+
+/** Ist mindestens eine der vorgegebenen Forderungen noch offen? */
+export function vorrangOffen(forderungen: readonly { id: string; offenCents: number }[], vorrangIds: readonly string[]): boolean {
+  return vorrangIds.some((id) => forderungen.some((f) => f.id === id && f.offenCents > 0));
+}
+
+/**
+ * Verteilung für „Bezahlen“ aus der Akte: der Betrag geht zuerst auf die
+ * vorgegebenen Forderungen (in ihrer Reihenfolge, je höchstens der offene
+ * Betrag), nur der Rest wie sonst älteste zuerst auf die übrigen offenen
+ * Forderungen, was dann noch bleibt, ist Vorschuss. Unbekannte oder nicht mehr
+ * offene vorgegebene Forderungen fallen weg. null, wenn keine vorgegebene
+ * mehr offen ist (dann gilt der normale Vorschlag).
+ */
+export function vorrangVerteilung(
+  betragCents: number,
+  forderungen: readonly { id: string; datum: string; offenCents: number }[],
+  vorrangIds: readonly string[],
+): Verteilung | null {
+  if (!vorrangOffen(forderungen, vorrangIds)) return null;
+  const zuordnungen: { forderungId: string; betragCents: number }[] = [];
+  let rest = Math.max(0, betragCents);
+  const genommen = new Set<string>();
+  for (const id of vorrangIds) {
+    if (genommen.has(id)) continue;
+    const f = forderungen.find((x) => x.id === id && x.offenCents > 0);
+    if (!f) continue;
+    genommen.add(id);
+    const c = Math.min(rest, f.offenCents);
+    if (c <= 0) continue;
+    zuordnungen.push({ forderungId: f.id, betragCents: c });
+    rest -= c;
+  }
+  const uebrige = verteile(
+    rest,
+    forderungen.filter((f) => !genommen.has(f.id) && f.offenCents > 0),
+  );
+  return { zuordnungen: [...zuordnungen, ...uebrige.zuordnungen], vorschussCents: uebrige.vorschussCents };
 }
 
 /** Stand des Vorschlags im Bezahlen-Dialog. */

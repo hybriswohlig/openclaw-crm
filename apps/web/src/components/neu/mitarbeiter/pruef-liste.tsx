@@ -3,16 +3,8 @@
 import Link from "next/link";
 import { useState } from "react";
 import { GlassPanel } from "@/components/glassyui/glass-panel";
+import { pruefGrundText } from "@/components/neu/akte/kosten-logik";
 import type { LohnPruefung } from "@/services/lohn";
-
-export const PRUEF_GRUND_TEXT: Record<LohnPruefung["grund"], string> = {
-  KEINE_ZEITEN: "Keine Zeiten",
-  KEIN_SATZ: "Kein Satz hinterlegt",
-  ABWEICHUNG: "Zeiten weichen stark vom Plan ab",
-  NEUE_ZEITEN: "Neue Zeiten nach der Buchung",
-  STORNIERT: "Lohn wurde storniert",
-  NICHT_GEBUCHT: "Lohn noch nicht gebucht",
-};
 
 /** So viele Einträge sofort, der Rest auf Knopfdruck. */
 const ERSTE = 5;
@@ -41,7 +33,7 @@ export function PruefListe({ eintraege }: { eintraege: LohnPruefung[] }) {
             <Link href={`/app/leads/${e.dealId}`} className="ma-pruef-auftrag">
               {e.dealName}
             </Link>
-            <span className="ma-pruef-grund">{PRUEF_GRUND_TEXT[e.grund]}</span>
+            <span className="ma-pruef-grund">{pruefGrundText(e.grund)}</span>
           </li>
         ))}
       </ul>

@@ -18,12 +18,25 @@ export interface TeamPerson {
   lohnStorniert: boolean;
   /** Hat eine stornierte und keine aktive Spritgeldzeile (ältere Antworten ohne Feld: false). */
   spritgeldStorniert?: boolean;
+  /** Lohn dieses Auftrags steht als Altbuchung (vor den Geldorten) im Konto (fehlt: false). */
+  altbuchung?: boolean;
 }
 
-/** Antwort von `GET /api/v1/deals/[id]/lohn?mit=team`. */
+/** Lohnzeile dieses Auftrags, auf die alte Art gebucht (vor den Geldorten); nur Anzeige. */
+export interface AltLohn {
+  id: string;
+  employeeId: string;
+  employeeName: string;
+  betragCents: number;
+  datum: string;
+  text: string;
+}
+
+/** Antwort von `GET /api/v1/deals/[id]/lohn?mit=team` (`alt` fehlt bei älteren Antworten: leer). */
 export interface LohnDaten {
   zeilen: LohnZeile[];
   team: TeamPerson[];
+  alt?: AltLohn[];
 }
 
 /** Was der Fuß aus `GET /api/v1/deals/[id]/profit` braucht (Euro als Zahl). */
@@ -77,19 +90,30 @@ export function standText(z: Pick<LohnZeile, "offenCents" | "bezahlt">): string 
   return `${tag} ${weg}aus ${letzte.geldortName}`;
 }
 
-const GRUND_TEXT: Record<LohnPruefung["grund"], string> = {
+/** Gründe der Prüfliste und des Buchungslaufs; KEINE_FIRMA und ALTBUCHUNG kommen mit der Fixwelle 2 dazu. */
+export type PruefGrund = LohnPruefung["grund"] | "KEINE_FIRMA" | "ALTBUCHUNG";
+
+/** Eintrag der Prüfliste oder eines Buchungslaufs, mit den neuen Gründen. */
+export type PruefEintrag = Omit<LohnPruefung, "grund"> & { grund: PruefGrund };
+
+export const ALTBUCHUNG_TEXT = "Lohn als Altbuchung erfasst";
+
+/** Die eine Quelle der Grundtexte (Akte und Liste „Zu prüfen“). */
+export const PRUEF_GRUND_TEXT: Record<PruefGrund, string> = {
   KEINE_ZEITEN: "Keine Zeiten",
   KEIN_SATZ: "Kein Satz hinterlegt",
   ABWEICHUNG: "Zeiten weichen stark vom Plan ab",
   NEUE_ZEITEN: "Neue Zeiten nach der Buchung",
   STORNIERT: "Lohn wurde storniert",
   NICHT_GEBUCHT: "Lohn noch nicht gebucht",
+  KEINE_FIRMA: "Auftrag hat keine Firma",
+  ALTBUCHUNG: ALTBUCHUNG_TEXT,
 };
 
 /** Grund aus `pruefen` oder der Prüfliste als Text; null ohne Grund. */
 export function pruefGrundText(grund: string | null): string | null {
   if (!grund) return null;
-  return GRUND_TEXT[grund as LohnPruefung["grund"]] ?? "Bitte prüfen";
+  return PRUEF_GRUND_TEXT[grund as PruefGrund] ?? "Bitte prüfen";
 }
 
 export interface KostenPerson {
@@ -100,8 +124,10 @@ export interface KostenPerson {
   istGefahren: boolean;
   lohn: LohnZeile | null;
   sprit: LohnZeile | null;
-  /** Grund ohne aktive Lohnzeile (letzter Lauf oder Knopf, Prüfliste, Storno); null ohne. */
+  /** Grund ohne aktive Lohnzeile (letzter Lauf oder Knopf, Prüfliste, Storno); null ohne oder bei Altbuchung. */
   grund: string | null;
+  /** Ohne aktive Lohnzeile, aber der Lohn steht als Altbuchung im Konto: kein Knopf, nie ein zweites Mal buchen. */
+  altbuchung: boolean;
   /** Knopf je Person ohne aktive Lohnzeile, beide rufen `erneut`; null ohne Knopf. */
   knopf: LohnKnopf;
   /** Dauerhafter Hinweis zum Spritgeld (gebucht ohne Fahrer, oder storniert trotz Fahrer); null ohne. */
@@ -118,13 +144,17 @@ export const LOHN_KNOPF_TEXT: Record<Exclude<LohnKnopf, null>, string> = {
 };
 
 /**
- * Welcher Knopf je Person: nur bestätigt im Team und ohne aktive Lohnzeile.
- * Nach Storno „Erneut buchen“. Sonst „Lohn buchen“ (Grund egal: kein Satz,
- * keine Zeiten, nicht gebucht oder neu im Team), außer der Kopfknopf „Lohn
- * jetzt buchen“ steht da: dann gibt es noch gar keine Zeile, und der bucht alle.
+ * Welcher Knopf je Person: nur bestätigt im Team, ohne aktive Lohnzeile und
+ * ohne Altbuchung (die würde sonst doppelt gebucht). Nach Storno „Erneut
+ * buchen“. Sonst „Lohn buchen“ (Grund egal: kein Satz, keine Zeiten, nicht
+ * gebucht oder neu im Team), außer der Kopfknopf „Lohn jetzt buchen“ steht
+ * da: dann gibt es noch gar keine Zeile, und der bucht alle.
  */
-export function lohnKnopfAus(p: { imTeam: boolean; hatLohn: boolean; storniert: boolean }, kopfKnopf: boolean): LohnKnopf {
-  if (!p.imTeam || p.hatLohn) return null;
+export function lohnKnopfAus(
+  p: { imTeam: boolean; hatLohn: boolean; storniert: boolean; altbuchung?: boolean },
+  kopfKnopf: boolean
+): LohnKnopf {
+  if (!p.imTeam || p.hatLohn || p.altbuchung) return null;
   if (p.storniert) return "erneut";
   return kopfKnopf ? null : "buchen";
 }
@@ -132,12 +162,22 @@ export function lohnKnopfAus(p: { imTeam: boolean; hatLohn: boolean; storniert: 
 export const SPRIT_OHNE_FAHRER_TEXT = "Spritgeld gebucht, obwohl nicht als Fahrer markiert";
 export const SPRIT_STORNIERT_TEXT = "Spritgeld wurde storniert und wird nicht automatisch neu gebucht.";
 
+/** Gründe von `erneut` mit `gebucht: false`, die danach bei der Person stehen. */
+export type ErneutGrund = "KEINE_ZEITEN" | "KEIN_SATZ" | "KEINE_FIRMA" | "ALTBUCHUNG";
+
 /** Antwort `gebucht: false` von `erneut` als Text; SCHON_GEBUCHT lädt nur neu. */
-export const ERNEUT_GRUND_TEXT: Record<"KEINE_ZEITEN" | "KEIN_SATZ" | "SCHON_GEBUCHT", string> = {
+export const ERNEUT_GRUND_TEXT: Record<ErneutGrund | "SCHON_GEBUCHT", string> = {
   KEINE_ZEITEN: "Keine Zeiten",
   KEIN_SATZ: "Kein Satz hinterlegt",
+  KEINE_FIRMA: PRUEF_GRUND_TEXT.KEINE_FIRMA,
+  ALTBUCHUNG: ALTBUCHUNG_TEXT,
   SCHON_GEBUCHT: "Lohn ist schon gebucht",
 };
+
+/** Grund aus `erneut`, der bei der Person stehen bleibt; null für SCHON_GEBUCHT und Unbekanntes. */
+export function erneutGrund(grund: string | undefined): ErneutGrund | null {
+  return grund === "KEINE_ZEITEN" || grund === "KEIN_SATZ" || grund === "KEINE_FIRMA" || grund === "ALTBUCHUNG" ? grund : null;
+}
 
 /**
  * Toast nach `erneut` mit `gebucht: true`: „Lohn für Ben gebucht.“, mit
@@ -147,6 +187,36 @@ export const ERNEUT_GRUND_TEXT: Record<"KEINE_ZEITEN" | "KEIN_SATZ" | "SCHON_GEB
 export function personGebuchtText(name: string, erneut: boolean, spritgeld: boolean): string {
   const was = spritgeld ? "Lohn und Spritgeld" : "Lohn";
   return `${was} für ${name} ${erneut ? "neu gebucht" : "gebucht"}.`;
+}
+
+/** Eintrag aus `gebuchtFuer` der Antwort von `buchen` (fehlt bei älteren Antworten). */
+export interface GebuchtFuer {
+  employeeId: string;
+  employeeName: string;
+  spritgeld: boolean;
+}
+
+/**
+ * Toast nach „ist gefahren“ an, wenn der Buchungslauf lief: was für diese
+ * Person gebucht wurde („Spritgeld für Ben gebucht.“) und, wenn der Lauf
+ * nebenbei andere gebucht hat, „Außerdem Lohn gebucht für: Ali, Cem.“. null
+ * ohne `gebuchtFuer` (ältere Antwort) oder wenn nichts gebucht wurde.
+ */
+export function gefahrenText(employeeId: string, name: string, gebuchtFuer: readonly GebuchtFuer[] | undefined): string | null {
+  if (!gebuchtFuer) return null;
+  const eigen = gebuchtFuer.find((g) => g.employeeId === employeeId);
+  const andere = [...new Set(gebuchtFuer.filter((g) => g.employeeId !== employeeId).map((g) => g.employeeName.trim() || "Ohne Namen"))];
+  const teile: string[] = [];
+  if (eigen) teile.push(`${eigen.spritgeld ? "Spritgeld" : "Lohn"} für ${name} gebucht.`);
+  if (andere.length > 0) teile.push(`Außerdem Lohn gebucht für: ${andere.join(", ")}.`);
+  return teile.length > 0 ? teile.join(" ") : null;
+}
+
+/** Was bei einer Person ohne aktive Lohnzeile steht: Grund (gold), Altbuchung oder „Noch kein Lohn gebucht“. */
+export function ohneLohnAnzeige(p: Pick<KostenPerson, "grund" | "altbuchung">): { text: string; ton: "gold" | null } {
+  if (p.altbuchung) return { text: ALTBUCHUNG_TEXT, ton: null };
+  if (p.grund) return { text: p.grund, ton: "gold" };
+  return { text: "Noch kein Lohn gebucht", ton: null };
 }
 
 /**
@@ -159,14 +229,14 @@ export function personenAus(
   dealId: string,
   zeilen: LohnZeile[],
   team: TeamPerson[],
-  pruefliste: LohnPruefung[],
-  lauf: LohnPruefung[] = []
+  pruefliste: readonly PruefEintrag[],
+  lauf: readonly PruefEintrag[] = []
 ): KostenPerson[] {
   const ids = [...team.map((t) => t.employeeId)];
   for (const z of zeilen) if (!ids.includes(z.employeeId)) ids.push(z.employeeId);
 
   const kopfKnopf = buchenKnopfZeigen(team, zeilen);
-  const grundAus = (liste: LohnPruefung[], employeeId: string) =>
+  const grundAus = (liste: readonly PruefEintrag[], employeeId: string): string | null =>
     liste.find((p) => p.dealId === dealId && p.employeeId === employeeId && p.ledgerId === null)?.grund ?? null;
 
   return ids.map((employeeId) => {
@@ -176,6 +246,8 @@ export function personenAus(
     const sprit = eigene.find((z) => z.quelle === "spritgeld") ?? null;
     const storniert = !lohn && !!t?.lohnStorniert;
     const grund = lohn ? null : (grundAus(lauf, employeeId) ?? grundAus(pruefliste, employeeId) ?? (storniert ? "STORNIERT" : null));
+    // Altbuchung aus dem Team oder als Grund aus Lauf und Prüfliste: nie ein zweites Mal buchen.
+    const altbuchung = !lohn && (!!t?.altbuchung || grund === "ALTBUCHUNG");
     const istGefahren = t?.istGefahren ?? false;
     const spritHinweis = !t
       ? null
@@ -191,17 +263,33 @@ export function personenAus(
       istGefahren,
       lohn,
       sprit,
-      grund: pruefGrundText(grund),
-      knopf: lohnKnopfAus({ imTeam: !!t, hatLohn: !!lohn, storniert }, kopfKnopf),
+      grund: altbuchung ? null : pruefGrundText(grund),
+      altbuchung,
+      knopf: lohnKnopfAus({ imTeam: !!t, hatLohn: !!lohn, storniert, altbuchung }, kopfKnopf),
       spritHinweis,
       offenCents: eigene.reduce((s, z) => s + Math.max(0, z.offenCents), 0),
     };
   });
 }
 
-/** „Lohn jetzt buchen“: Team da, noch keine Zeile, und nicht alle bewusst storniert. */
-export function buchenKnopfZeigen(team: TeamPerson[], zeilen: LohnZeile[]): boolean {
-  return team.length > 0 && zeilen.length === 0 && team.some((t) => !t.lohnStorniert);
+/** Lohn der Person an diesem Auftrag ist erfasst: aktive Lohnzeile, Altbuchung oder bewusst storniert. */
+export function lohnGedeckt(t: TeamPerson, zeilen: readonly LohnZeile[]): boolean {
+  return t.lohnStorniert || !!t.altbuchung || zeilen.some((z) => z.employeeId === t.employeeId && z.quelle === "lohn");
+}
+
+/**
+ * „Lohn jetzt buchen“ (der Lauf über den ganzen Auftrag): nur solange es noch
+ * gar keine neue Zeile gibt (danach hat jede Person ihren eigenen Knopf) und
+ * mindestens eine Person im Team weder Lohnzeile noch Altbuchung noch Storno
+ * hat. Sind alle so erfasst, fehlt der Knopf.
+ */
+export function buchenKnopfZeigen(team: readonly TeamPerson[], zeilen: readonly LohnZeile[]): boolean {
+  return zeilen.length === 0 && team.some((t) => !lohnGedeckt(t, zeilen));
+}
+
+/** Summe der Lohnzeilen und Altbuchungen des Auftrags (so zählt auch der Fuß die Kosten). */
+export function lohnSummeCents(zeilen: readonly LohnZeile[], alt: readonly AltLohn[]): number {
+  return zeilen.reduce((s, z) => s + z.betragCents, 0) + alt.reduce((s, a) => s + a.betragCents, 0);
 }
 
 const GANZ = /^\d{1,4}$/;

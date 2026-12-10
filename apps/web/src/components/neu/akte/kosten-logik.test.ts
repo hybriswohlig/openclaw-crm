@@ -1,15 +1,22 @@
 import { describe, expect, it } from "vitest";
 import type { LohnPruefung, LohnZeile } from "@/services/lohn";
 import {
+  ALTBUCHUNG_TEXT,
   basisText,
   buchenKnopfZeigen,
   dauerText,
   ERNEUT_GRUND_TEXT,
+  erneutGrund,
   fussAus,
+  gefahrenText,
+  lohnGedeckt,
   lohnKnopfAus,
+  lohnSummeCents,
   minutenAus,
+  ohneLohnAnzeige,
   personenAus,
   personGebuchtText,
+  PRUEF_GRUND_TEXT,
   pruefGrundText,
   SPRIT_OHNE_FAHRER_TEXT,
   SPRIT_STORNIERT_TEXT,
@@ -133,6 +140,15 @@ describe("pruefGrundText", () => {
     expect(pruefGrundText("NEUE_ZEITEN")).toBe("Neue Zeiten nach der Buchung");
     expect(pruefGrundText("STORNIERT")).toBe("Lohn wurde storniert");
     expect(pruefGrundText("NICHT_GEBUCHT")).toBe("Lohn noch nicht gebucht");
+    expect(pruefGrundText("KEINE_FIRMA")).toBe("Auftrag hat keine Firma");
+    expect(pruefGrundText("ALTBUCHUNG")).toBe("Lohn als Altbuchung erfasst");
+  });
+
+  it("eine Quelle für alle Grundtexte, ohne Gedankenstrich", () => {
+    expect(Object.keys(PRUEF_GRUND_TEXT).sort()).toEqual(
+      ["ABWEICHUNG", "ALTBUCHUNG", "KEIN_SATZ", "KEINE_FIRMA", "KEINE_ZEITEN", "NEUE_ZEITEN", "NICHT_GEBUCHT", "STORNIERT"].sort()
+    );
+    for (const t of Object.values(PRUEF_GRUND_TEXT)) expect(t).not.toMatch(/[–—]/);
   });
 
   it("Unbekanntes und leer", () => {
@@ -240,7 +256,7 @@ describe("personenAus", () => {
 });
 
 describe("lohnKnopfAus", () => {
-  const p = (teil: Partial<{ imTeam: boolean; hatLohn: boolean; storniert: boolean }> = {}) => ({
+  const p = (teil: Partial<{ imTeam: boolean; hatLohn: boolean; storniert: boolean; altbuchung: boolean }> = {}) => ({
     imTeam: true,
     hatLohn: false,
     storniert: false,
@@ -268,7 +284,27 @@ describe("lohnKnopfAus", () => {
   });
 
   it("Texte der Antwort ohne Buchung", () => {
-    expect(ERNEUT_GRUND_TEXT).toEqual({ KEINE_ZEITEN: "Keine Zeiten", KEIN_SATZ: "Kein Satz hinterlegt", SCHON_GEBUCHT: "Lohn ist schon gebucht" });
+    expect(ERNEUT_GRUND_TEXT).toEqual({
+      KEINE_ZEITEN: "Keine Zeiten",
+      KEIN_SATZ: "Kein Satz hinterlegt",
+      KEINE_FIRMA: "Auftrag hat keine Firma",
+      ALTBUCHUNG: "Lohn als Altbuchung erfasst",
+      SCHON_GEBUCHT: "Lohn ist schon gebucht",
+    });
+  });
+
+  it("Altbuchung: kein Knopf, auch nach Storno und ohne Kopfknopf", () => {
+    expect(lohnKnopfAus(p({ altbuchung: true }), false)).toBeNull();
+    expect(lohnKnopfAus(p({ altbuchung: true, storniert: true }), false)).toBeNull();
+  });
+
+  it("Grund aus „erneut“, der bei der Person bleibt", () => {
+    expect(erneutGrund("KEINE_ZEITEN")).toBe("KEINE_ZEITEN");
+    expect(erneutGrund("KEIN_SATZ")).toBe("KEIN_SATZ");
+    expect(erneutGrund("KEINE_FIRMA")).toBe("KEINE_FIRMA");
+    expect(erneutGrund("ALTBUCHUNG")).toBe("ALTBUCHUNG");
+    expect(erneutGrund("SCHON_GEBUCHT")).toBeNull();
+    expect(erneutGrund(undefined)).toBeNull();
   });
 });
 
@@ -291,6 +327,94 @@ describe("buchenKnopfZeigen", () => {
   it("nicht, wenn alle storniert sind", () => {
     expect(buchenKnopfZeigen([person({ lohnStorniert: true })], [])).toBe(false);
     expect(buchenKnopfZeigen([person({ lohnStorniert: true }), person({ employeeId: "e2" })], [])).toBe(true);
+  });
+
+  it("alle als Altbuchung erfasst: kein Kopfknopf (sonst doppelter Lohn)", () => {
+    expect(buchenKnopfZeigen([person({ altbuchung: true }), person({ employeeId: "e2", altbuchung: true })], [])).toBe(false);
+  });
+
+  it("Altbuchung und Storno decken zusammen alle: kein Kopfknopf", () => {
+    expect(buchenKnopfZeigen([person({ altbuchung: true }), person({ employeeId: "e2", lohnStorniert: true })], [])).toBe(false);
+  });
+
+  it("gemischt: eine Person ohne alles bekommt den Kopfknopf", () => {
+    expect(buchenKnopfZeigen([person({ altbuchung: true }), person({ employeeId: "e2" })], [])).toBe(true);
+  });
+});
+
+describe("lohnGedeckt", () => {
+  it("aktive Lohnzeile, Altbuchung, storniert: gedeckt; ohne alles nicht", () => {
+    expect(lohnGedeckt(person(), [zeile()])).toBe(true);
+    expect(lohnGedeckt(person({ altbuchung: true }), [])).toBe(true);
+    expect(lohnGedeckt(person({ lohnStorniert: true }), [])).toBe(true);
+    expect(lohnGedeckt(person(), [])).toBe(false);
+  });
+
+  it("Spritgeld allein oder Zeile einer anderen Person deckt den Lohn nicht", () => {
+    expect(lohnGedeckt(person(), [zeile({ quelle: "spritgeld" })])).toBe(false);
+    expect(lohnGedeckt(person(), [zeile({ employeeId: "e2" })])).toBe(false);
+  });
+});
+
+describe("Altbuchung in der Akte", () => {
+  it("Person mit Altbuchung: Text statt „Noch kein Lohn gebucht“, kein Knopf", () => {
+    const p = personenAus("d1", [], [person({ altbuchung: true }), person({ employeeId: "e2", name: "Ben" })], []);
+    expect(p[0]).toMatchObject({ altbuchung: true, knopf: null, grund: null });
+    expect(ohneLohnAnzeige(p[0])).toEqual({ text: ALTBUCHUNG_TEXT, ton: null });
+    // Ben hat nichts: der Kopfknopf bucht ihn, kein eigener Knopf.
+    expect(p[1]).toMatchObject({ altbuchung: false, knopf: null });
+    expect(ohneLohnAnzeige(p[1])).toEqual({ text: "Noch kein Lohn gebucht", ton: null });
+  });
+
+  it("Altbuchung schlägt den Grund NICHT_GEBUCHT aus der Prüfliste und Storno", () => {
+    const pruef: LohnPruefung = { dealId: "d1", dealName: "A", employeeId: "e1", employeeName: "Ali", grund: "NICHT_GEBUCHT", ledgerId: null };
+    const p = personenAus("d1", [zeile({ employeeId: "e9" })], [person({ altbuchung: true, lohnStorniert: true })], [pruef]);
+    expect(p[0]).toMatchObject({ altbuchung: true, knopf: null, grund: null });
+  });
+
+  it("ALTBUCHUNG als Grund aus Lauf oder „erneut“ wirkt wie das Feld am Team", () => {
+    const p = personenAus("d1", [zeile({ employeeId: "e9" })], [person()], [], [
+      { dealId: "d1", dealName: "A", employeeId: "e1", employeeName: "Ali", grund: "ALTBUCHUNG", ledgerId: null },
+    ]);
+    expect(p[0]).toMatchObject({ altbuchung: true, knopf: null });
+  });
+
+  it("aktive Lohnzeile: keine Altbuchungsanzeige, auch wenn das Feld gesetzt ist", () => {
+    const p = personenAus("d1", [zeile()], [person({ altbuchung: true })], []);
+    expect(p[0]).toMatchObject({ altbuchung: false, knopf: null });
+  });
+
+  it("Grundtexte und Storno je Person", () => {
+    expect(ohneLohnAnzeige({ grund: "Kein Satz hinterlegt", altbuchung: false })).toEqual({ text: "Kein Satz hinterlegt", ton: "gold" });
+    const p = personenAus("d1", [zeile({ employeeId: "e9" })], [person({ lohnStorniert: true })], []);
+    expect(p[0]).toMatchObject({ knopf: "erneut", grund: "Lohn wurde storniert" });
+  });
+
+  it("Summe Lohn zählt Altbuchungen mit (wie der Fuß)", () => {
+    expect(lohnSummeCents([zeile({ betragCents: 12000 })], [{ id: "a1", employeeId: "e2", employeeName: "Ben", betragCents: 9000, datum: "2026-10-01", text: "Lohn" }])).toBe(21000);
+    expect(lohnSummeCents([], [])).toBe(0);
+  });
+});
+
+describe("gefahrenText", () => {
+  it("ohne Liste (ältere Antwort) oder ohne Buchung: kein Text", () => {
+    expect(gefahrenText("e1", "Ali", undefined)).toBeNull();
+    expect(gefahrenText("e1", "Ali", [])).toBeNull();
+  });
+
+  it("Spritgeld für die Person", () => {
+    expect(gefahrenText("e1", "Ali", [{ employeeId: "e1", employeeName: "Ali", spritgeld: true }])).toBe("Spritgeld für Ali gebucht.");
+  });
+
+  it("nebenbei andere gebucht: in einem Text", () => {
+    expect(
+      gefahrenText("e1", "Ali", [
+        { employeeId: "e1", employeeName: "Ali", spritgeld: true },
+        { employeeId: "e2", employeeName: "Ben", spritgeld: false },
+        { employeeId: "e3", employeeName: "Cem", spritgeld: true },
+      ])
+    ).toBe("Spritgeld für Ali gebucht. Außerdem Lohn gebucht für: Ben, Cem.");
+    expect(gefahrenText("e1", "Ali", [{ employeeId: "e2", employeeName: "Ben", spritgeld: false }])).toBe("Außerdem Lohn gebucht für: Ben.");
   });
 });
 

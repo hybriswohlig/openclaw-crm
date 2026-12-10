@@ -17,16 +17,22 @@ import {
   basisText,
   buchenKnopfZeigen,
   ERNEUT_GRUND_TEXT,
+  erneutGrund,
   fussAus,
+  gefahrenText,
   LOHN_KNOPF_TEXT,
+  lohnSummeCents,
+  ohneLohnAnzeige,
   personenAus,
   personGebuchtText,
   pruefGrundText,
   SPRIT_OHNE_FAHRER_TEXT,
   standText,
+  type GebuchtFuer,
   type KostenPerson,
   type LohnDaten,
   type ProfitKurz,
+  type PruefEintrag,
 } from "./kosten-logik";
 import { LohnKorrekturDialog } from "./lohn-korrektur-dialog";
 
@@ -53,7 +59,8 @@ type Zustand = { art: "laden" } | { art: "fehler"; meldung: string } | ({ art: "
 type Offen =
   | { art: "korrektur"; zeile: LohnZeile; name: string }
   | { art: "ausgabe" }
-  | { art: "bezahlen"; employeeId: string };
+  /** Betrag und Forderungen dieses Auftrags, damit die Auszahlung hier landet und nicht beim ältesten Auftrag. */
+  | { art: "bezahlen"; employeeId: string; betragCents: number; forderungIds: string[] };
 
 const KATEGORIE = new Map(EXPENSE_CATEGORIES.map((k) => [k.value, k.label]));
 const ausgabeCent = (betrag: string) => Math.round(Number(betrag) * 100) || 0;
@@ -65,7 +72,10 @@ const LEER_TEXT = "Noch keine Kosten. Lohn kommt mit „Durchgeführt“, Ausgab
  * bestätigter Person mit Rechenbasis, Stand und Markierung „zu prüfen“,
  * Schalter „ist gefahren“, „Stunden ändern“ (Korrekturdialog), „Lohn jetzt
  * buchen“ ohne jede Zeile, je Person ohne Lohnzeile „Lohn buchen“ bzw. nach
- * Storno „Erneut buchen“, „Geprüft, passt“, „Bezahlen“ bei offenem Rest.
+ * Storno „Erneut buchen“, „Geprüft, passt“, „Bezahlen“ bei offenem Rest
+ * (Betrag und Forderungen dieses Auftrags vorbelegt). Lohn, der vor den
+ * Geldorten auf die alte Art gebucht wurde, steht als eigene Zeile
+ * „Altbuchung“ da; diese Personen bekommen keinen Buchen-Knopf.
  * Darunter die Ausgaben des Auftrags mit Knopf „Ausgabe“ und im Fuß Erlös,
  * Kosten, Marge (`getProfitSummary`).
  *
@@ -98,7 +108,7 @@ export function KostenPanel({
   const [zustand, setZustand] = useState<Zustand>({ art: "laden" });
   const [offen, setOffen] = useState<Offen | null>(null);
   /** Gründe aus dem letzten Buchungslauf oder Knopf je Person dieser Sitzung (gelten für jede Stufe). */
-  const [lauf, setLauf] = useState<LohnPruefung[]>([]);
+  const [lauf, setLauf] = useState<PruefEintrag[]>([]);
   /** Schlüssel des Knopfs, der gerade läuft. */
   const [beschaeftigt, setBeschaeftigt] = useState<string | null>(null);
   const laeuft = useRef(false);
@@ -172,7 +182,7 @@ export function KostenPanel({
     return null;
   }
 
-  type Lauf = { gebucht: number; uebersprungen: LohnPruefung[] };
+  type Lauf = { gebucht: number; uebersprungen: PruefEintrag[]; gebuchtFuer?: GebuchtFuer[] };
 
   const lohnJetztBuchen = () =>
     ablauf("buchen", async () => {
@@ -191,7 +201,12 @@ export function KostenPanel({
       // Spritgeld bucht nur ein Buchungslauf. Vor dem ersten Lauf (noch keine Zeile) kommt es mit dem Lohn.
       if (wert && hatZeilen) {
         const d = await lohnPost<Lauf>({ aktion: "buchen" });
-        if (d) setLauf(d.uebersprungen);
+        if (d) {
+          setLauf(d.uebersprungen);
+          // Der Lauf gilt dem ganzen Auftrag: sagen, für wen er gebucht hat (ältere Antwort ohne Liste: still wie bisher).
+          const text = gefahrenText(p.employeeId, p.name, d.gebuchtFuer);
+          if (text) toast.success(text);
+        }
       }
       if (!wert && p.sprit) toast.message("Spritgeld bleibt gebucht.", { description: "Zum Streichen: Betrag ändern und dort stornieren." });
       await nachAenderung();
@@ -200,15 +215,16 @@ export function KostenPanel({
   /** „Lohn buchen“ und „Erneut buchen“ je Person, beide über `erneut`. Grund ohne Buchung steht danach bei der Person. */
   const personBuchen = (p: KostenPerson) =>
     ablauf(`erneut:${p.employeeId}`, async () => {
-      type Antwort = { gebucht: boolean; spritgeld?: boolean; grund?: "KEINE_ZEITEN" | "KEIN_SATZ" | "SCHON_GEBUCHT" };
+      type Antwort = { gebucht: boolean; spritgeld?: boolean; grund?: string };
       const d = await lohnPost<Antwort>({ aktion: "erneut", employeeId: p.employeeId });
       if (!d) return;
-      const ohne = (liste: LohnPruefung[]) => liste.filter((x) => x.employeeId !== p.employeeId);
+      const ohne = (liste: PruefEintrag[]) => liste.filter((x) => x.employeeId !== p.employeeId);
+      const grund = d.gebucht ? null : erneutGrund(d.grund);
       if (d.gebucht) {
         setLauf(ohne);
         toast.success(personGebuchtText(p.name, p.knopf === "erneut", d.spritgeld === true));
-      } else if (d.grund === "KEINE_ZEITEN" || d.grund === "KEIN_SATZ") {
-        const grund = d.grund;
+      } else if (grund) {
+        // Auch ALTBUCHUNG: dann verschwindet der Knopf, der Lohn steht schon im Konto.
         setLauf((l) => [...ohne(l), { dealId, dealName, employeeId: p.employeeId, employeeName: p.name, grund, ledgerId: null }]);
         toast.message(`${p.name}: ${ERNEUT_GRUND_TEXT[grund]}.`);
       } else {
@@ -261,16 +277,18 @@ export function KostenPanel({
   }
 
   const { lohn, ausgaben, profit, pruefliste } = zustand;
-  const leer = lohn.team.length === 0 && lohn.zeilen.length === 0 && ausgaben.length === 0;
+  // Altbuchungen (vor den Geldorten gebucht); ältere Antworten ohne Feld: keine.
+  const alt = Array.isArray(lohn.alt) ? lohn.alt : [];
+  const leer = lohn.team.length === 0 && lohn.zeilen.length === 0 && alt.length === 0 && ausgaben.length === 0;
   if (leer && !auftrag) return null;
 
   const personen = personenAus(dealId, lohn.zeilen, lohn.team, pruefliste, lauf);
+  // Nur neue Zeilen: erst nach dem ersten Lauf bucht „ist gefahren“ das Spritgeld per Lauf nach.
   const hatZeilen = lohn.zeilen.length > 0;
-  const lohnSumme = lohn.zeilen.reduce((s, z) => s + z.betragCents, 0);
+  const lohnSumme = lohnSummeCents(lohn.zeilen, alt);
   const ausgabenSumme = ausgaben.reduce((s, a) => s + ausgabeCent(a.amount), 0);
   const fuss = profit ? fussAus(profit) : null;
   const gesperrt = beschaeftigt !== null;
-  const offenePerson = offen?.art === "bezahlen" ? offen.employeeId : undefined;
 
   const dialoge = (
     <>
@@ -299,8 +317,10 @@ export function KostenPanel({
       ) : null}
       {offen?.art === "bezahlen" ? (
         <BezahlenDialog
-          person={offenePerson}
+          person={offen.employeeId}
           firma={firmaId ?? undefined}
+          betragCents={offen.betragCents}
+          forderungIds={offen.forderungIds}
           portalZiel={portalZiel}
           onSchliessen={() => setOffen(null)}
           onFertig={() => {
@@ -338,15 +358,21 @@ export function KostenPanel({
       <section className="kosten-abschnitt" aria-label="Lohn">
         <div className="kosten-abschnitt-kopf">
           <h3>Lohn</h3>
-          <span className="kosten-abschnitt-summe">{hatZeilen ? euroText(lohnSumme) : null}</span>
+          <span className="kosten-abschnitt-summe">{hatZeilen || alt.length > 0 ? euroText(lohnSumme) : null}</span>
           {buchenKnopfZeigen(lohn.team, lohn.zeilen) ? (
-            <button type="button" className="akte-ablauf-knopf geld-knopf-klein" disabled={gesperrt} onClick={() => void lohnJetztBuchen()}>
-              {beschaeftigt === "buchen" ? "Bucht" : "Lohn jetzt buchen"}
+            <button
+              type="button"
+              className="akte-ablauf-knopf geld-knopf-klein"
+              disabled={gesperrt}
+              aria-busy={beschaeftigt === "buchen" || undefined}
+              onClick={() => void lohnJetztBuchen()}
+            >
+              {beschaeftigt === "buchen" ? "Wird gebucht …" : "Lohn jetzt buchen"}
             </button>
           ) : null}
         </div>
         {personen.length === 0 ? (
-          <p className="geld-leer">Kein bestätigtes Team.</p>
+          alt.length === 0 ? <p className="geld-leer">Kein bestätigtes Team.</p> : null
         ) : (
           <ul className="kosten-personen">
             {personen.map((p) => (
@@ -360,9 +386,11 @@ export function KostenPanel({
                         size="sm"
                         checked={p.istGefahren}
                         disabled={gesperrt}
+                        aria-label={`${p.name} ist gefahren`}
+                        aria-busy={beschaeftigt === `gefahren:${p.employeeId}` || undefined}
                         onCheckedChange={(v) => void gefahren(p, v, hatZeilen)}
                       />
-                      {beschaeftigt === `gefahren:${p.employeeId}` ? "Speichert" : "ist gefahren"}
+                      {beschaeftigt === `gefahren:${p.employeeId}` ? "Wird gespeichert …" : "ist gefahren"}
                     </label>
                   ) : null}
                 </div>
@@ -379,12 +407,17 @@ export function KostenPanel({
                   />
                 ) : (
                   <div className="kosten-ohne">
-                    <span className="kosten-ohne-text">
-                      {p.grund ? <span className="kosten-marke" data-ton="gold">{p.grund}</span> : "Noch kein Lohn gebucht"}
-                    </span>
+                    <OhneLohnText p={p} />
                     {p.knopf ? (
-                      <button type="button" className="akte-ablauf-knopf geld-knopf-klein" disabled={gesperrt} onClick={() => void personBuchen(p)}>
-                        {beschaeftigt === `erneut:${p.employeeId}` ? "Bucht" : LOHN_KNOPF_TEXT[p.knopf]}
+                      <button
+                        type="button"
+                        className="akte-ablauf-knopf geld-knopf-klein"
+                        disabled={gesperrt}
+                        aria-label={`${LOHN_KNOPF_TEXT[p.knopf]} für ${p.name}`}
+                        aria-busy={beschaeftigt === `erneut:${p.employeeId}` || undefined}
+                        onClick={() => void personBuchen(p)}
+                      >
+                        {beschaeftigt === `erneut:${p.employeeId}` ? "Wird gebucht …" : LOHN_KNOPF_TEXT[p.knopf]}
                       </button>
                     ) : null}
                   </div>
@@ -411,7 +444,16 @@ export function KostenPanel({
                       type="button"
                       className="akte-ablauf-knopf geld-knopf-klein"
                       disabled={gesperrt}
-                      onClick={() => setOffen({ art: "bezahlen", employeeId: p.employeeId })}
+                      aria-label={`${euroText(p.offenCents)} bezahlen an ${p.name}`}
+                      onClick={() =>
+                        setOffen({
+                          art: "bezahlen",
+                          employeeId: p.employeeId,
+                          betragCents: p.offenCents,
+                          // Lohn und Spritgeld dieses Auftrags mit offenem Rest, Lohn zuerst.
+                          forderungIds: [p.lohn, p.sprit].filter((z): z is LohnZeile => !!z && z.offenCents > 0).map((z) => z.id),
+                        })
+                      }
                     >
                       {euroText(p.offenCents)} bezahlen
                     </button>
@@ -421,6 +463,20 @@ export function KostenPanel({
             ))}
           </ul>
         )}
+        {alt.length > 0 ? (
+          <ul className="geld-zeilen" aria-label="Altbuchungen">
+            {alt.map((a) => (
+              <li key={a.id} className="geld-zeile kosten-ausgabe">
+                <span className="geld-zeile-tag">{tagKurz(a.datum)}</span>
+                <span className="geld-zeile-text">
+                  <span className="geld-zeile-details">{a.employeeName || "Ohne Namen"}</span>
+                  <span className="geld-zeile-notiz">{["Altbuchung", a.text?.trim()].filter(Boolean).join(" · ")}</span>
+                </span>
+                <span className="geld-zeile-betrag">{euroText(a.betragCents)}</span>
+              </li>
+            ))}
+          </ul>
+        ) : null}
       </section>
 
       <section className="kosten-abschnitt" aria-label="Ausgaben">
@@ -524,8 +580,8 @@ function LohnZeileAnsicht({
       <span className="geld-zeile-betrag">{euroText(z.betragCents)}</span>
       <span className="kosten-zeile-knoepfe">
         {grund ? (
-          <button type="button" className="akte-ablauf-knopf geld-knopf-klein" disabled={gesperrt} onClick={onGeprueft}>
-            {prueftGerade ? "Speichert" : "Geprüft, passt"}
+          <button type="button" className="akte-ablauf-knopf geld-knopf-klein" disabled={gesperrt} aria-busy={prueftGerade || undefined} onClick={onGeprueft}>
+            {prueftGerade ? "Wird gespeichert …" : "Geprüft, passt"}
           </button>
         ) : null}
         <button type="button" className="akte-ablauf-knopf geld-knopf-klein" data-ton="grau" disabled={gesperrt} onClick={onAendern}>
@@ -533,5 +589,21 @@ function LohnZeileAnsicht({
         </button>
       </span>
     </div>
+  );
+}
+
+/** Text bei einer Person ohne aktive Lohnzeile: Grund in Gold, Altbuchung gedämpft, sonst „Noch kein Lohn gebucht“. */
+function OhneLohnText({ p }: { p: KostenPerson }) {
+  const a = ohneLohnAnzeige(p);
+  return (
+    <span className="kosten-ohne-text">
+      {a.ton ? (
+        <span className="kosten-marke" data-ton={a.ton}>
+          {a.text}
+        </span>
+      ) : (
+        a.text
+      )}
+    </span>
   );
 }
