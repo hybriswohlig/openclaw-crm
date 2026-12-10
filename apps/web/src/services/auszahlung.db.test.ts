@@ -60,11 +60,12 @@ describe.skipIf(!url)("Auszahlung auf Postgres", { timeout: 20_000 }, () => {
     await sql`insert into records (id, object_id) values (${firmaK}, ${ocObj}), (${firmaC}, ${ocObj})`;
     const namen: [string, string][] = [[a, "Ali"], [b, "Bea"], [v, "Vera"], [c1, "Cem"], [c2, "Can"], [c3, "Cara"], [d, "Dana"], [o, "Olaf"], [p, "Paul"], [q, "Quirin"], [u, "Uwe"], [w, "Wanda"]];
     for (const [id, name] of namen) await sql`insert into employees (id, workspace_id, name, hourly_rate) values (${id}, ${ws}, ${name}, '20.00')`;
-    await sql`insert into geldorte (id, workspace_id, operating_company_id, art, name, aktiv) values
-      (${bar}, ${ws}, ${firmaK}, 'bar', 'Barkasse', true),
-      (${bankC}, ${ws}, ${firmaC}, 'bank', 'Bank Ceylan', true),
-      (${still}, ${ws}, ${firmaK}, 'bank', 'Altes Konto', false),
-      (${fremdOrt}, ${fremdWs}, ${firmaK}, 'bar', 'Fremde Kasse', true)`;
+    // Startdatum vor allen Testdaten: der Bestand zählt Flüsse ab dem Startdatum des Geldorts.
+    await sql`insert into geldorte (id, workspace_id, operating_company_id, art, name, aktiv, start_datum) values
+      (${bar}, ${ws}, ${firmaK}, 'bar', 'Barkasse', true, '2026-01-01'),
+      (${bankC}, ${ws}, ${firmaC}, 'bank', 'Bank Ceylan', true, '2026-01-01'),
+      (${still}, ${ws}, ${firmaK}, 'bank', 'Altes Konto', false, '2026-01-01'),
+      (${fremdOrt}, ${fremdWs}, ${firmaK}, 'bar', 'Fremde Kasse', true, '2026-01-01')`;
     svc = await import("./auszahlung");
   });
 
@@ -306,5 +307,191 @@ describe.skipIf(!url)("Auszahlung auf Postgres", { timeout: 20_000 }, () => {
     const [summe] = await sql`select coalesce(sum(betrag_cents), 0)::int as s from ledger_zuordnungen where forderung_id = ${f}`;
     expect(summe.s).toBe(20000);
     expect((await zahlungen(p)).map((z) => z.quelle).sort()).toEqual(["auszahlung", "vorschuss"]);
+  });
+
+  // ─── Auszahlung stornieren ──────────────────────────────────────────────────
+
+  const neuePerson = async (name: string) => {
+    const id = randomUUID();
+    await sql`insert into employees (id, workspace_id, name, hourly_rate) values (${id}, ${ws}, ${name}, '20.00')`;
+    return id;
+  };
+  /** Saldo der Person in Cent: earning/reimbursement plus, payment/in_kind minus (Vorzeichen wie gespeichert). */
+  const saldo = async (employee: string) => {
+    const [r] = await sql`select coalesce(sum(case when kind in ('earning', 'reimbursement') then amount else -amount end), 0)::text as s
+      from employee_ledger where workspace_id = ${ws} and employee_id = ${employee}`;
+    return Math.round(Number(r.s) * 100);
+  };
+  const bestandBar = async () => {
+    const { geldortBestandCents } = await import("./geld-bewegungen");
+    const { db } = await import("@/db");
+    return geldortBestandCents(db, ws, bar);
+  };
+  const fehlerCode = (p: Promise<unknown>) => p.then(() => "kein Fehler", (e: { code?: string }) => e.code);
+
+  it("Storno: Gegenzeile, Zuordnungen weg, Forderungen wieder offen, Geldort und Saldo wieder wie vorher", async () => {
+    const s1 = await neuePerson("Selin");
+    const f1 = await forderung(s1, "2026-12-01", "100.00");
+    const f2 = await forderung(s1, "2026-12-02", "50.00");
+    const vorherBar = await bestandBar();
+    const vorherSaldo = await saldo(s1);
+    const r = await svc.auszahlungBuchen(ws, { employeeId: s1, firmaId: firmaK, betragCents: 15000, datum: "2026-12-05", geldortId: bar, notiz: "Tippfehler" }, "u1");
+    expect(await zuordnungen(r.ledgerId)).toHaveLength(2);
+    expect(await bestandBar()).toBe(vorherBar! - 15000);
+    expect(await svc.offeneForderungen(ws, s1, firmaK)).toEqual([]);
+
+    expect(await fehlerCode(svc.auszahlungStornieren(fremdWs, r.ledgerId, "u1"))).toBe("NICHT_GEFUNDEN");
+    expect(await svc.auszahlungStornieren(ws, r.ledgerId, "u1")).toEqual({ storniert: 1 });
+
+    const alle = await sql`select id, kind, quelle, amount::text as amount, storniert_von_id, ersetzt_id, geldort_id, operating_company_id,
+        date::text as date, sammel_id, description from employee_ledger where workspace_id = ${ws} and employee_id = ${s1} and kind = 'payment' order by created_at, id`;
+    expect(alle).toHaveLength(2);
+    const [orig, gegen] = alle;
+    expect(orig).toMatchObject({ id: r.ledgerId, storniert_von_id: gegen.id, amount: "150.00" });
+    expect(gegen).toMatchObject({
+      kind: "payment",
+      quelle: "korrektur",
+      amount: "-150.00",
+      ersetzt_id: r.ledgerId,
+      storniert_von_id: null,
+      geldort_id: bar,
+      operating_company_id: firmaK,
+      date: "2026-12-05",
+      sammel_id: null,
+      description: "Storno: Auszahlung",
+    });
+    expect(await zuordnungen(r.ledgerId)).toEqual([]);
+    expect((await svc.offeneForderungen(ws, s1, firmaK)).map((f) => [f.id, f.offenCents])).toEqual([
+      [f1, 10000],
+      [f2, 5000],
+    ]);
+    expect(await bestandBar()).toBe(vorherBar);
+    expect(await saldo(s1)).toBe(vorherSaldo);
+
+    // Bewegungen: beide Zeilen, Auszahlung storniert, Gegenzeile in Gegenrichtung.
+    const { ladeBewegungen } = await import("./geld-bewegungen");
+    const liste = (await ladeBewegungen(ws, { geldortId: bar })).filter((b) => b.id === orig.id || b.id === gegen.id);
+    expect(liste.map((b) => [b.id, b.art, b.betragCents, b.vonGeldortId, b.nachGeldortId, b.umkehr, b.storniert]).sort()).toEqual(
+      [
+        [orig.id, "auszahlung", 15000, bar, null, false, true],
+        [gegen.id, "auszahlung", 15000, null, bar, true, false],
+      ].sort()
+    );
+
+    // Zweites Storno, Gegenzeile, Forderung: abgelehnt, nichts gebucht.
+    expect(await fehlerCode(svc.auszahlungStornieren(ws, r.ledgerId, "u1"))).toBe("SCHON_STORNIERT");
+    expect(await fehlerCode(svc.auszahlungStornieren(ws, gegen.id, "u1"))).toBe("NICHT_STORNIERBAR");
+    expect(await fehlerCode(svc.auszahlungStornieren(ws, f1, "u1"))).toBe("NICHT_STORNIERBAR");
+    expect(await fehlerCode(svc.auszahlungStornieren(ws, randomUUID(), "u1"))).toBe("NICHT_GEFUNDEN");
+    expect(await sql`select id from employee_ledger where workspace_id = ${ws} and employee_id = ${s1} and kind = 'payment'`).toHaveLength(2);
+  });
+
+  it("Übertrag- und Altzahlungen lassen sich hier nicht stornieren", async () => {
+    const s2 = await neuePerson("Timo");
+    const [uz, alt] = [randomUUID(), randomUUID()];
+    await sql`insert into employee_ledger (id, workspace_id, employee_id, date, kind, amount, operating_company_id, quelle) values
+      (${uz}, ${ws}, ${s2}, '2026-11-30', 'payment', '30.00', ${firmaK}, 'uebertrag'),
+      (${alt}, ${ws}, ${s2}, '2025-03-05', 'payment', '30.00', ${firmaK}, null)`;
+    expect(await fehlerCode(svc.auszahlungStornieren(ws, uz, "u1"))).toBe("NICHT_STORNIERBAR");
+    expect(await fehlerCode(svc.auszahlungStornieren(ws, alt, "u1"))).toBe("NICHT_STORNIERBAR");
+    const [n] = await sql`select count(*)::int as n from employee_ledger where employee_id = ${s2} and storniert_von_id is not null`;
+    expect(n.n).toBe(0);
+  });
+
+  it("Sammelauszahlung als Gruppe stornieren; ohne gruppe nur die eine Zeile", async () => {
+    const [g1, g2, g3] = [await neuePerson("Gina"), await neuePerson("Gero"), await neuePerson("Gabi")];
+    const fg = await forderung(g1, "2026-12-01", "100.00");
+    const vorherBar = await bestandBar();
+    const sammel = await svc.sammelAuszahlungBuchen(
+      ws,
+      {
+        empfaengerEmployeeId: g1,
+        firmaId: firmaK,
+        datum: "2026-12-06",
+        geldortId: bar,
+        teile: [
+          { employeeId: g1, betragCents: 10000 },
+          { employeeId: g2, betragCents: 5000 },
+          { employeeId: g3, betragCents: 2500 },
+        ],
+      },
+      "u1"
+    );
+    // Erst eine Zeile einzeln, dann der Rest als Gruppe.
+    expect(await svc.auszahlungStornieren(ws, sammel.ledgerIds[2], "u1")).toEqual({ storniert: 1 });
+    expect(await svc.auszahlungStornieren(ws, sammel.ledgerIds[2], "u1", { gruppe: true })).toEqual({ storniert: 2 });
+    expect(await fehlerCode(svc.auszahlungStornieren(ws, sammel.ledgerIds[0], "u1", { gruppe: true }))).toBe("SCHON_STORNIERT");
+
+    const zeilen = await sql`select employee_id, quelle, amount::text as amount, sammel_id, erhalten_ueber_employee_id, storniert_von_id
+      from employee_ledger where workspace_id = ${ws} and sammel_id = ${sammel.sammelId} order by created_at, id`;
+    expect(zeilen).toHaveLength(6);
+    expect(zeilen.filter((z) => z.quelle === "korrektur").map((z) => z.amount).sort()).toEqual(["-100.00", "-25.00", "-50.00"]);
+    expect(zeilen.filter((z) => z.quelle !== "korrektur").every((z) => z.storniert_von_id !== null)).toBe(true);
+    expect(zeilen.find((z) => z.quelle === "korrektur" && z.employee_id === g2)?.erhalten_ueber_employee_id).toBe(g1);
+    expect((await svc.offeneForderungen(ws, g1, firmaK)).map((f) => [f.id, f.offenCents])).toEqual([[fg, 10000]]);
+    expect(await bestandBar()).toBe(vorherBar);
+    for (const p of [g1, g2, g3]) expect(await saldo(p)).toBe(p === g1 ? 10000 : 0);
+  });
+
+  it("Vorschuss: storniert gibt die verrechnete Forderung frei; anderer Vorschuss wird neu verrechnet", async () => {
+    // a) Stornierter Vorschuss, der schon automatisch verrechnet war: Forderung wieder offen.
+    const vx = await neuePerson("Vroni");
+    const v1 = await svc.auszahlungBuchen(ws, { employeeId: vx, firmaId: firmaK, betragCents: 6000, datum: "2026-12-01", geldortId: bar, zuordnungen: [] }, null);
+    const w = await forderung(vx, "2026-12-03", "100.00");
+    expect(await svc.vorschussAnwenden(ws, vx, firmaK)).toBe(1);
+    expect(await zuordnungen(v1.ledgerId)).toEqual([[w, 6000]]);
+    const p = await svc.auszahlungBuchen(ws, { employeeId: vx, firmaId: firmaK, betragCents: 4000, datum: "2026-12-04", geldortId: bar }, null);
+    expect(await zuordnungen(p.ledgerId)).toEqual([[w, 4000]]);
+    expect(await svc.auszahlungStornieren(ws, v1.ledgerId, null)).toEqual({ storniert: 1 });
+    expect(await zuordnungen(v1.ledgerId)).toEqual([]);
+    expect(await zuordnungen(p.ledgerId)).toEqual([[w, 4000]]);
+    expect((await svc.offeneForderungen(ws, vx, firmaK)).map((f) => [f.id, f.offenCents])).toEqual([[w, 6000]]);
+
+    // b) Auszahlung storniert, ein anderer Vorschussrest verrechnet die wieder offene Forderung.
+    const rx = await neuePerson("Rolf");
+    const w2 = await forderung(rx, "2026-12-01", "100.00");
+    const p2 = await svc.auszahlungBuchen(ws, { employeeId: rx, firmaId: firmaK, betragCents: 10000, datum: "2026-12-02", geldortId: bar }, null);
+    const v2 = await svc.auszahlungBuchen(ws, { employeeId: rx, firmaId: firmaK, betragCents: 3000, datum: "2026-12-03", geldortId: bar }, null);
+    expect(v2.vorschussCents).toBe(3000);
+    expect(await svc.auszahlungStornieren(ws, p2.ledgerId, null)).toEqual({ storniert: 1 });
+    expect(await zuordnungen(v2.ledgerId)).toEqual([[w2, 3000]]);
+    expect((await svc.offeneForderungen(ws, rx, firmaK)).map((f) => [f.id, f.offenCents])).toEqual([[w2, 7000]]);
+    // Gegenzeilen zählen nie als Vorschuss oder Forderung.
+    expect(await svc.vorschussAnwenden(ws, rx, firmaK)).toBe(0);
+  });
+
+  it("Storno und neue Auszahlung derselben Person gleichzeitig: nichts doppelt zugeordnet", { timeout: 60_000 }, async () => {
+    for (let i = 0; i < 8; i++) {
+      const px = await neuePerson(`Parallel ${i}`);
+      const f = await forderung(px, "2026-12-01", "200.00");
+      const p1 = await svc.auszahlungBuchen(ws, { employeeId: px, firmaId: firmaK, betragCents: 20000, datum: "2026-12-02", geldortId: bar }, null);
+      const ergebnisse = await Promise.allSettled([
+        svc.auszahlungStornieren(ws, p1.ledgerId, null),
+        new Promise((r) => setTimeout(r, i % 3)).then(() =>
+          svc.auszahlungBuchen(ws, { employeeId: px, firmaId: firmaK, betragCents: 20000, datum: "2026-12-03", geldortId: bar }, null)
+        ),
+      ]);
+      expect(ergebnisse.flatMap((r) => (r.status === "rejected" ? [String(r.reason)] : []))).toEqual([]);
+      const [summe] = await sql`select coalesce(sum(betrag_cents), 0)::int as s from ledger_zuordnungen where forderung_id = ${f}`;
+      expect(summe.s).toBe(20000);
+      expect(await zuordnungen(p1.ledgerId)).toEqual([]);
+      const ueber = await sql`select l.id from employee_ledger l join ledger_zuordnungen z on z.auszahlung_id = l.id
+        where l.workspace_id = ${ws} and l.employee_id = ${px} group by l.id, l.amount having sum(z.betrag_cents) > round(l.amount * 100)`;
+      expect(ueber).toHaveLength(0);
+    }
+  });
+
+  it("Mitarbeiterkonto zeigt die stornierte Auszahlung und die Gegenzeile", async () => {
+    const kx = await neuePerson("Konto Klara");
+    await forderung(kx, "2026-12-01", "80.00");
+    const r = await svc.auszahlungBuchen(ws, { employeeId: kx, firmaId: firmaK, betragCents: 8000, datum: "2026-12-02", geldortId: bar }, null);
+    await svc.auszahlungStornieren(ws, r.ledgerId, null);
+    const { ladeKonto } = await import("./mitarbeiter-konto");
+    const konto = await ladeKonto(ws, kx);
+    const aus = konto!.zeilen.find((z) => z.id === r.ledgerId)!;
+    const gegen = konto!.zeilen.find((z) => z.quelle === "korrektur")!;
+    expect(aus).toMatchObject({ storniert: true, gegenzeile: false, betragCents: -8000 });
+    expect(gegen).toMatchObject({ storniert: false, gegenzeile: true, text: "Storno", betragCents: 8000 });
+    expect(konto!.gesamtCents).toBe(8000);
   });
 });

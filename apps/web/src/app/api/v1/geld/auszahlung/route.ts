@@ -1,14 +1,23 @@
 /**
- * POST /api/v1/geld/auszahlung (Nur-Lese-Schlüssel 403):
+ * POST /api/v1/geld/auszahlung, nur für Menschen (jeder API-Schlüssel 403):
  *   `{ art: "einzeln", employeeId, firmaId, betragCents, datum, geldortId, notiz?, zuordnungen? }`
  *     → `{ ledgerId, vorschussCents }` (ohne `zuordnungen` automatisch verteilt, `[]` = alles Vorschuss)
  *   `{ art: "sammel", empfaengerEmployeeId, firmaId, datum, geldortId, notiz?, teile: [{ employeeId, betragCents }] }`
  *     → `{ sammelId, ledgerIds }`
- * Fehler als 400 mit deutschem Text.
+ *   `{ art: "stornieren", ledgerId, gruppe? }` → 200 `{ storniert }` (Gegenzeile je Auszahlung;
+ *     `gruppe: true` storniert die ganze Sammelauszahlung)
+ * Fehler mit deutschem Text: Eingabe 400, unbekannte Auszahlung 404, schon storniert
+ * oder nicht stornierbar 409.
  */
 import { NextRequest, NextResponse } from "next/server";
-import { badRequest, forbidden, getAuthContext, isReadOnlyApiKey, success, unauthorized } from "@/lib/api-utils";
-import { AuszahlungFehler, auszahlungBuchen, sammelAuszahlungBuchen, type AuszahlungFehlerCode } from "@/services/auszahlung";
+import { badRequest, forbidden, getAuthContext, isReadOnlyApiKey, notFound, success, unauthorized } from "@/lib/api-utils";
+import {
+  AuszahlungFehler,
+  auszahlungBuchen,
+  auszahlungStornieren,
+  sammelAuszahlungBuchen,
+  type AuszahlungFehlerCode,
+} from "@/services/auszahlung";
 import { mitarbeiterImWorkspace } from "@/services/einsatz-personen";
 import { betriebsfirmaImWorkspace } from "@/services/kasse";
 import { TEXT_BETRAG, TEXT_TEILE, pruefeAuszahlung } from "./eingabe";
@@ -24,12 +33,26 @@ const FEHLER_TEXT: Record<AuszahlungFehlerCode, string> = {
   GELDORT_UNBEKANNT: "Den Geldort gibt es nicht.",
   GELDORT_INAKTIV: "Dieser Geldort ist stillgelegt.",
   TEILE_UNGUELTIG: TEXT_TEILE,
+  NICHT_GEFUNDEN: "Diese Auszahlung gibt es nicht.",
+  SCHON_STORNIERT: "Diese Auszahlung ist schon storniert.",
+  NICHT_STORNIERBAR: "Diese Buchung lässt sich hier nicht stornieren.",
 };
+
+function fehlerAntwort(code: AuszahlungFehlerCode): NextResponse {
+  const text = FEHLER_TEXT[code];
+  if (code === "NICHT_GEFUNDEN") return notFound(text);
+  if (code === "SCHON_STORNIERT" || code === "NICHT_STORNIERBAR") {
+    return NextResponse.json({ error: { code, message: text } }, { status: 409 });
+  }
+  return badRequest(text);
+}
 
 export async function POST(req: NextRequest): Promise<NextResponse> {
   const ctx = await getAuthContext(req);
   if (!ctx) return unauthorized(req);
   if (isReadOnlyApiKey(ctx)) return forbidden("Nur-Lese-Schlüssel darf keine Auszahlung buchen.");
+  // Wie die Zahlungsrouten (Plan 9, Entscheidung 9): ein Wiederholversuch würde doppelt buchen.
+  if (ctx.authMethod === "api_key") return forbidden("Auszahlungen bucht nur ein Mensch.");
   const ws = ctx.workspaceId;
 
   let body: unknown;
@@ -41,6 +64,16 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
   const geprueft = pruefeAuszahlung(body);
   if (!geprueft.ok) return badRequest(geprueft.fehler);
   const e = geprueft.wert;
+  const userId = ctx.userId ?? null;
+
+  if (e.art === "stornieren") {
+    try {
+      return success(await auszahlungStornieren(ws, e.ledgerId, userId, { gruppe: e.gruppe === true }));
+    } catch (err) {
+      if (err instanceof AuszahlungFehler) return fehlerAntwort(err.code);
+      throw err;
+    }
+  }
 
   if (!(await betriebsfirmaImWorkspace(ws, e.firmaId))) return badRequest("Die Firma gibt es nicht.");
   const personen = e.art === "einzeln" ? [e.employeeId] : [e.empfaengerEmployeeId, ...e.teile.map((t) => t.employeeId)];
@@ -48,7 +81,6 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     if (!(await mitarbeiterImWorkspace(ws, id))) return badRequest("Die Person gibt es nicht.");
   }
 
-  const userId = ctx.userId ?? null;
   try {
     if (e.art === "einzeln") {
       const { art: _art, ...eingabe } = e;
@@ -57,7 +89,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     const { art: _art, ...eingabe } = e;
     return success(await sammelAuszahlungBuchen(ws, eingabe, userId), 201);
   } catch (err) {
-    if (err instanceof AuszahlungFehler) return badRequest(FEHLER_TEXT[err.code]);
+    if (err instanceof AuszahlungFehler) return fehlerAntwort(err.code);
     throw err;
   }
 }

@@ -93,6 +93,7 @@ describe.skipIf(!url)("Auszahlungsgruppe auf Postgres", { timeout: 20_000 }, () 
           employeeName: "Ali",
           betragCents: 30000,
           vorschussCents: 5000,
+          storniert: false,
           altbuchung: false,
           zuordnungen: [
             { forderungId: f1, betragCents: 20000, text: "Lohn 2026-12-01", dealId: null },
@@ -151,7 +152,7 @@ describe.skipIf(!url)("Auszahlungsgruppe auf Postgres", { timeout: 20_000 }, () 
     expect(await gruppe.ladeAuszahlungGruppe(ws, id)).toEqual({
       sammelId: null,
       empfaenger: null,
-      teile: [{ ledgerId: id, employeeId: o, employeeName: "Olaf", betragCents: 8000, vorschussCents: 0, altbuchung: true, zuordnungen: [] }],
+      teile: [{ ledgerId: id, employeeId: o, employeeName: "Olaf", betragCents: 8000, vorschussCents: 0, storniert: false, altbuchung: true, zuordnungen: [] }],
     });
   });
 
@@ -176,5 +177,32 @@ describe.skipIf(!url)("Auszahlungsgruppe auf Postgres", { timeout: 20_000 }, () 
     const lohn = await forderung(g, "2026-12-01", "100.00");
     expect(await gruppe.ladeAuszahlungGruppe(ws, lohn)).toBeNull();
     expect(await gruppe.ladeAuszahlungGruppe(ws, randomUUID())).toBeNull();
+  });
+
+  it("stornierte Auszahlung: storniert, kein Vorschuss, keine Zuordnung; Sammel ohne Gegenzeilen als Teile", async () => {
+    const [s1, s2] = [randomUUID(), randomUUID()];
+    await sql`insert into employees (id, workspace_id, name, hourly_rate) values (${s1}, ${ws}, 'Sven', '20.00'), (${s2}, ${ws}, 'Sara', '20.00')`;
+    await forderung(s1, "2026-12-01", "100.00");
+    const r = await svc.auszahlungBuchen(ws, { employeeId: s1, firmaId: firmaK, betragCents: 15000, datum: "2026-12-05", geldortId: bar }, null);
+    expect(await svc.auszahlungStornieren(ws, r.ledgerId, null)).toEqual({ storniert: 1 });
+    expect(await gruppe.ladeAuszahlungGruppe(ws, r.ledgerId)).toEqual({
+      sammelId: null,
+      empfaenger: null,
+      teile: [{ ledgerId: r.ledgerId, employeeId: s1, employeeName: "Sven", betragCents: 15000, vorschussCents: 0, storniert: true, altbuchung: false, zuordnungen: [] }],
+    });
+
+    const sammel = await svc.sammelAuszahlungBuchen(
+      ws,
+      { empfaengerEmployeeId: s1, firmaId: firmaK, datum: "2026-12-06", geldortId: bar, teile: [{ employeeId: s1, betragCents: 1000 }, { employeeId: s2, betragCents: 2000 }] },
+      null
+    );
+    expect(await svc.auszahlungStornieren(ws, sammel.ledgerIds[1], null, { gruppe: true })).toEqual({ storniert: 2 });
+    const x = await gruppe.ladeAuszahlungGruppe(ws, sammel.ledgerIds[0]);
+    expect(x?.teile.map((t) => [t.ledgerId, t.betragCents, t.storniert, t.vorschussCents]).sort()).toEqual(
+      [
+        [sammel.ledgerIds[0], 1000, true, 0],
+        [sammel.ledgerIds[1], 2000, true, 0],
+      ].sort()
+    );
   });
 });

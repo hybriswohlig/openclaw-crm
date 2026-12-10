@@ -7,6 +7,7 @@ const m = vi.hoisted(() => ({
   personOk: vi.fn(),
   einzeln: vi.fn(),
   sammel: vi.fn(),
+  storno: vi.fn(),
 }));
 vi.mock("@/lib/api-utils", async (orig) => ({ ...(await orig<typeof import("@/lib/api-utils")>()), getAuthContext: async () => m.ctx }));
 vi.mock("@/services/kasse", () => ({ betriebsfirmaImWorkspace: async () => m.firmaOk }));
@@ -17,7 +18,13 @@ vi.mock("@/services/auszahlung", async () => {
       super(code);
     }
   }
-  return { AuszahlungFehler, AUSZAHLUNG_MAX_CENTS: 1_000_000_000, auszahlungBuchen: m.einzeln, sammelAuszahlungBuchen: m.sammel };
+  return {
+    AuszahlungFehler,
+    AUSZAHLUNG_MAX_CENTS: 1_000_000_000,
+    auszahlungBuchen: m.einzeln,
+    sammelAuszahlungBuchen: m.sammel,
+    auszahlungStornieren: m.storno,
+  };
 });
 
 const { POST } = await import("./route");
@@ -34,6 +41,7 @@ describe("POST /api/v1/geld/auszahlung", () => {
     m.personOk.mockReset().mockResolvedValue(true);
     m.einzeln.mockReset().mockResolvedValue({ ledgerId: "l1", vorschussCents: 0 });
     m.sammel.mockReset().mockResolvedValue({ sammelId: "s1", ledgerIds: ["l1", "l2"] });
+    m.storno.mockReset().mockResolvedValue({ storniert: 1 });
   });
 
   it("ohne Anmeldung 401, Nur-Lese-Schlüssel 403", async () => {
@@ -42,6 +50,45 @@ describe("POST /api/v1/geld/auszahlung", () => {
     m.ctx = { userId: "u1", workspaceId: "w1", authMethod: "api_key", apiKeyAccess: "read" };
     expect((await POST(req(einzeln))).status).toBe(403);
     expect(m.einzeln).not.toHaveBeenCalled();
+  });
+
+  it("voller API-Schlüssel (Agent über crm_api): 403 für jede Art, nichts gebucht", async () => {
+    m.ctx = { userId: "u1", workspaceId: "w1", authMethod: "api_key", apiKeyAccess: "full" };
+    for (const b of [einzeln, sammel, { art: "stornieren", ledgerId: "l1" }]) {
+      const r = await POST(req(b));
+      expect(r.status).toBe(403);
+      expect((await r.json()).error.message).toBe("Auszahlungen bucht nur ein Mensch.");
+    }
+    expect(m.einzeln).not.toHaveBeenCalled();
+    expect(m.sammel).not.toHaveBeenCalled();
+    expect(m.storno).not.toHaveBeenCalled();
+  });
+
+  it("stornieren: 200 mit Anzahl, gruppe wird durchgereicht, keine Firmen- oder Personenprüfung", async () => {
+    const r = await POST(req({ art: "stornieren", ledgerId: "l1" }));
+    expect(r.status).toBe(200);
+    expect((await r.json()).data).toEqual({ storniert: 1 });
+    expect(m.storno).toHaveBeenCalledWith("w1", "l1", "u1", { gruppe: false });
+    m.storno.mockResolvedValueOnce({ storniert: 3 });
+    const g = await POST(req({ art: "stornieren", ledgerId: "l2", gruppe: true }));
+    expect((await g.json()).data).toEqual({ storniert: 3 });
+    expect(m.storno).toHaveBeenLastCalledWith("w1", "l2", "u1", { gruppe: true });
+    expect(m.personOk).not.toHaveBeenCalled();
+    expect((await POST(req({ art: "stornieren" }))).status).toBe(400);
+  });
+
+  it("stornieren: unbekannt 404, schon storniert oder nicht stornierbar 409", async () => {
+    const faelle: [string, number, string][] = [
+      ["NICHT_GEFUNDEN", 404, "Diese Auszahlung gibt es nicht."],
+      ["SCHON_STORNIERT", 409, "Diese Auszahlung ist schon storniert."],
+      ["NICHT_STORNIERBAR", 409, "Diese Buchung lässt sich hier nicht stornieren."],
+    ];
+    for (const [code, status, text] of faelle) {
+      m.storno.mockRejectedValueOnce(new AuszahlungFehler(code));
+      const r = await POST(req({ art: "stornieren", ledgerId: "l1" }));
+      expect(r.status).toBe(status);
+      expect((await r.json()).error.message).toBe(text);
+    }
   });
 
   it("einzeln bucht im Workspace ohne art-Feld", async () => {

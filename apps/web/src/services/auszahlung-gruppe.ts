@@ -29,8 +29,10 @@ export interface AuszahlungTeil {
   employeeName: string | null;
   /** Mit Vorzeichen: Gegenzeilen negativ. */
   betragCents: number;
-  /** Nicht zugeordneter Rest (Vorschuss), nie negativ; bei Altbuchung und Gegenzeile 0. */
+  /** Nicht zugeordneter Rest (Vorschuss), nie negativ; bei Altbuchung, Gegenzeile und Storno 0. */
   vorschussCents: number;
+  /** Diese Auszahlung ist storniert (hat eine Gegenzeile, `storniertVonId`). */
+  storniert: boolean;
   /** Ältere Zahlung ohne Herkunft aus diesem Ablauf: keine Zuordnung, wird nie verrechnet. */
   altbuchung: boolean;
   zuordnungen: AuszahlungZuordnung[];
@@ -58,6 +60,7 @@ export async function ladeAuszahlungGruppe(ws: string, ledgerId: string): Promis
     employeeName: employees.name,
     sammelId: employeeLedger.sammelId,
     erhaltenUeberEmployeeId: employeeLedger.erhaltenUeberEmployeeId,
+    storniertVonId: employeeLedger.storniertVonId,
   };
   const name = and(eq(employees.id, employeeLedger.employeeId), eq(employees.workspaceId, ws));
   const [zeile] = await db
@@ -69,19 +72,23 @@ export async function ladeAuszahlungGruppe(ws: string, ledgerId: string): Promis
   if (!zeile || zeile.kind !== "payment") return null;
   if (betragCentAus(zeile.amount) < 0 || zeile.quelle === "korrektur") return null;
 
+  // Gegenzeilen eines Stornos tragen dieselbe `sammelId`; sie erscheinen nicht als eigener
+  // Teil, die stornierte Zeile trägt dafür `storniert`.
   const zeilen = zeile.sammelId
-    ? await db
-        .select(spalten)
-        .from(employeeLedger)
-        .leftJoin(employees, name)
-        .where(
-          and(
-            eq(employeeLedger.workspaceId, ws),
-            eq(employeeLedger.sammelId, zeile.sammelId),
-            eq(employeeLedger.kind, "payment"),
-          ),
-        )
-        .orderBy(asc(employeeLedger.createdAt), asc(employeeLedger.id))
+    ? (
+        await db
+          .select(spalten)
+          .from(employeeLedger)
+          .leftJoin(employees, name)
+          .where(
+            and(
+              eq(employeeLedger.workspaceId, ws),
+              eq(employeeLedger.sammelId, zeile.sammelId),
+              eq(employeeLedger.kind, "payment"),
+            ),
+          )
+          .orderBy(asc(employeeLedger.createdAt), asc(employeeLedger.id))
+      ).filter((z) => z.quelle !== "korrektur")
     : [zeile];
 
   const teile: AuszahlungTeil[] = [];
@@ -89,6 +96,7 @@ export async function ladeAuszahlungGruppe(ws: string, ledgerId: string): Promis
     const betragCents = betragCentAus(z.amount);
     const gegenzeile = betragCents < 0 || z.quelle === "korrektur";
     const altbuchung = !gegenzeile && !VERRECHNET.has(z.quelle ?? "");
+    const storniert = z.storniertVonId !== null;
     const zuordnungen = await zuordnungenDerAuszahlung(ws, z.id);
     const zugeordnet = zuordnungen.reduce((s, x) => s + x.betragCents, 0);
     teile.push({
@@ -96,7 +104,8 @@ export async function ladeAuszahlungGruppe(ws: string, ledgerId: string): Promis
       employeeId: z.employeeId,
       employeeName: z.employeeName ?? null,
       betragCents,
-      vorschussCents: gegenzeile || altbuchung ? 0 : Math.max(0, betragCents - zugeordnet),
+      vorschussCents: gegenzeile || altbuchung || storniert ? 0 : Math.max(0, betragCents - zugeordnet),
+      storniert,
       altbuchung,
       zuordnungen,
     });

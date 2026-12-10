@@ -13,7 +13,10 @@ export const ZUORDNUNGEN_MAX = 200;
 export const TEXT_BETRAG = "Der Betrag muss eine ganze Zahl in Cent über 0 sein.";
 export const TEXT_TEILE = "Die Aufteilung ist unvollständig.";
 
-export type AuszahlungAktion = ({ art: "einzeln" } & AuszahlungEingabe) | ({ art: "sammel" } & SammelEingabe);
+export type AuszahlungAktion =
+  | ({ art: "einzeln" } & AuszahlungEingabe)
+  | ({ art: "sammel" } & SammelEingabe)
+  | { art: "stornieren"; ledgerId: string; gruppe?: boolean };
 
 type Ergebnis<T> = { ok: true; wert: T } | { ok: false; fehler: string };
 
@@ -58,6 +61,11 @@ function zuordnungen(x: unknown): Ergebnis<Zuordnung[] | undefined> {
 
 export function pruefeAuszahlung(b: unknown): Ergebnis<AuszahlungAktion> {
   if (!istObjekt(b)) return { ok: false, fehler: "Ungültige Eingabe." };
+  if (b.art === "stornieren") {
+    if (!id(b.ledgerId)) return { ok: false, fehler: "Welche Auszahlung? Die Buchung fehlt." };
+    if (b.gruppe !== undefined && typeof b.gruppe !== "boolean") return { ok: false, fehler: "„gruppe“ muss ja oder nein sein." };
+    return { ok: true, wert: { art: "stornieren", ledgerId: b.ledgerId, ...(b.gruppe !== undefined ? { gruppe: b.gruppe } : {}) } };
+  }
   const k = kopf(b);
   if (!k.ok) return k;
 
@@ -84,7 +92,7 @@ export function pruefeAuszahlung(b: unknown): Ergebnis<AuszahlungAktion> {
     return { ok: true, wert: { art: "sammel", empfaengerEmployeeId: b.empfaengerEmployeeId, teile, ...k.wert } };
   }
 
-  return { ok: false, fehler: "Die Art muss „einzeln“ oder „sammel“ sein." };
+  return { ok: false, fehler: "Die Art muss „einzeln“, „sammel“ oder „stornieren“ sein." };
 }
 
 /** `?person=&firma=&betrag=`; ohne `betrag` gibt es nur die offenen Forderungen. */

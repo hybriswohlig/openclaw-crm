@@ -4,6 +4,23 @@ import { pruefeAuszahlung, pruefeVorschlag } from "./eingabe";
 const kopf = { firmaId: "f1", datum: "2026-12-05", geldortId: "g1" };
 
 describe("pruefeAuszahlung", () => {
+  it("stornieren: nur die Buchung, gruppe optional ja/nein, ohne Firma und Datum", () => {
+    expect(pruefeAuszahlung({ art: "stornieren", ledgerId: "l1" })).toEqual({ ok: true, wert: { art: "stornieren", ledgerId: "l1" } });
+    expect(pruefeAuszahlung({ art: "stornieren", ledgerId: "l1", gruppe: true })).toEqual({ ok: true, wert: { art: "stornieren", ledgerId: "l1", gruppe: true } });
+    expect(pruefeAuszahlung({ art: "stornieren", ledgerId: "l1", gruppe: false, betragCents: 5 })).toEqual({
+      ok: true,
+      wert: { art: "stornieren", ledgerId: "l1", gruppe: false },
+    });
+    expect(pruefeAuszahlung({ art: "stornieren" })).toEqual({ ok: false, fehler: "Welche Auszahlung? Die Buchung fehlt." });
+    expect(pruefeAuszahlung({ art: "stornieren", ledgerId: "  " }).ok).toBe(false);
+    expect(pruefeAuszahlung({ art: "stornieren", ledgerId: "x".repeat(201) }).ok).toBe(false);
+    expect(pruefeAuszahlung({ art: "stornieren", ledgerId: "l1", gruppe: "ja" })).toEqual({ ok: false, fehler: "„gruppe“ muss ja oder nein sein." });
+  });
+
+  it("unbekannte Art", () => {
+    expect(pruefeAuszahlung({ art: "zurueck", ...kopf })).toEqual({ ok: false, fehler: "Die Art muss „einzeln“, „sammel“ oder „stornieren“ sein." });
+  });
+
   it("einzeln ohne Zuordnung: automatisch verteilen", () => {
     expect(pruefeAuszahlung({ art: "einzeln", employeeId: "e1", betragCents: 40000, ...kopf, notiz: "  Woche 49 " })).toEqual({
       ok: true,

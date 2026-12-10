@@ -22,6 +22,7 @@ import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { employeeLedger, geldorte, ledgerZuordnungen } from "@/db/schema";
 import { centZuDezimal, euroZuCent } from "@/lib/kosten-aufteilen";
+import { betragCentAus } from "./geld-bewegungen";
 import { pruefeZuordnung, verteile, type OffeneForderung, type Zuordnung, type ZuordnungFehler } from "@/lib/zuordnung";
 import type { DbExecutor } from "./einsatz-personen";
 import { geldortImWorkspace, type GeldortZeile } from "./geldorte";
@@ -29,7 +30,15 @@ import { geldortImWorkspace, type GeldortZeile } from "./geldorte";
 /** Obergrenze je Betrag, passt sicher in die integer-Spalte `betrag_cents`. */
 export const AUSZAHLUNG_MAX_CENTS = 1_000_000_000;
 
-export type AuszahlungFehlerCode = ZuordnungFehler | "GELDORT_UNBEKANNT" | "GELDORT_INAKTIV" | "BETRAG_UNGUELTIG" | "TEILE_UNGUELTIG";
+export type AuszahlungFehlerCode =
+  | ZuordnungFehler
+  | "GELDORT_UNBEKANNT"
+  | "GELDORT_INAKTIV"
+  | "BETRAG_UNGUELTIG"
+  | "TEILE_UNGUELTIG"
+  | "NICHT_GEFUNDEN"
+  | "SCHON_STORNIERT"
+  | "NICHT_STORNIERBAR";
 
 export class AuszahlungFehler extends Error {
   constructor(readonly code: AuszahlungFehlerCode) {
@@ -363,4 +372,104 @@ export async function zuordnungenDerAuszahlung(
     text: forderungText(r),
     dealId: r.dealId,
   }));
+}
+
+/** Herkünfte, die `auszahlungStornieren` zurücknimmt; `uebertrag` nie (das ist der Altsaldo). */
+const STORNIERBAR: ReadonlySet<string> = new Set(["auszahlung", "vorschuss"]);
+
+/**
+ * Auszahlung stornieren (Tippfehler, Doppelklick): für jede Zeile eine
+ * Gegenzeile (gleiche Art, negativer Betrag, `quelle` korrektur, `ersetztId`,
+ * gleiche Person, Firma, zahlende Firma, Geldort, Datum und `sammelId`), die
+ * Zeile bekommt `storniertVonId`, ihre Zuordnungen fallen weg, danach
+ * `vorschussAnwenden` je Person und Firma (andere Vorschussreste verrechnen
+ * die wieder offenen Forderungen). Alles in einer Transaktion, die
+ * Zuordnungssperren aller betroffenen Personen zuerst (je Firma sortiert).
+ *
+ * `gruppe`: bei einer Zeile mit `sammelId` alle noch nicht stornierten
+ * Zeilen der Sammelauszahlung. Fehler: `NICHT_GEFUNDEN` (keine Zeile dieses
+ * Workspace), `SCHON_STORNIERT`, `NICHT_STORNIERBAR` (keine Auszahlung aus
+ * diesem Ablauf, etwa Übertrag, Altzahlung oder Gegenzeile).
+ */
+export async function auszahlungStornieren(
+  ws: string,
+  ledgerId: string,
+  _userId: string | null,
+  opts: { gruppe?: boolean } = {}
+): Promise<{ storniert: number }> {
+  const [kopf] = await db
+    .select({ kind: employeeLedger.kind, quelle: employeeLedger.quelle, sammelId: employeeLedger.sammelId, storniertVonId: employeeLedger.storniertVonId })
+    .from(employeeLedger)
+    .where(and(eq(employeeLedger.id, ledgerId), eq(employeeLedger.workspaceId, ws)))
+    .limit(1);
+  if (!kopf) throw new AuszahlungFehler("NICHT_GEFUNDEN");
+  if (kopf.kind !== "payment" || !STORNIERBAR.has(kopf.quelle ?? "")) throw new AuszahlungFehler("NICHT_STORNIERBAR");
+  const gruppe = opts.gruppe === true && kopf.sammelId !== null;
+  if (!gruppe && kopf.storniertVonId) throw new AuszahlungFehler("SCHON_STORNIERT");
+
+  const welche = gruppe
+    ? and(
+        eq(employeeLedger.workspaceId, ws),
+        eq(employeeLedger.sammelId, kopf.sammelId!),
+        eq(employeeLedger.kind, "payment"),
+        inArray(employeeLedger.quelle, [...STORNIERBAR] as ("auszahlung" | "vorschuss")[])
+      )
+    : and(eq(employeeLedger.id, ledgerId), eq(employeeLedger.workspaceId, ws));
+
+  return db.transaction(async (tx) => {
+    // Erst Person und Firma lesen und alle Zuordnungssperren nehmen (wie Lauf und Sammelauszahlung),
+    // dann die Zeilen sperren und neu lesen.
+    const vorab = await tx.select({ employeeId: employeeLedger.employeeId, firmaId: employeeLedger.operatingCompanyId }).from(employeeLedger).where(welche);
+    const jeFirma = new Map<string, string[]>();
+    for (const v of vorab) if (v.firmaId) jeFirma.set(v.firmaId, [...(jeFirma.get(v.firmaId) ?? []), v.employeeId]);
+    for (const firmaId of [...jeFirma.keys()].sort()) await zuordnungenSperren(tx, ws, jeFirma.get(firmaId)!, firmaId);
+
+    const zeilen = await tx.select().from(employeeLedger).where(welche).orderBy(asc(employeeLedger.createdAt), asc(employeeLedger.id)).for("update");
+    // Auszahlungszeilen ändert niemand (gesperrt für freie Änderung); fehlt die Sperre trotzdem, lieber abbrechen.
+    for (const z of zeilen) {
+      if (z.operatingCompanyId && !(jeFirma.get(z.operatingCompanyId) ?? []).includes(z.employeeId)) throw new AuszahlungFehler("NICHT_STORNIERBAR");
+    }
+    if (zeilen.length === 0) throw new AuszahlungFehler("NICHT_GEFUNDEN");
+    const offen = zeilen.filter((z) => z.storniertVonId === null && z.kind === "payment" && STORNIERBAR.has(z.quelle ?? ""));
+    if (offen.length === 0) throw new AuszahlungFehler("SCHON_STORNIERT");
+
+    for (const ort of [...new Set(offen.map((z) => z.geldortId).filter((x): x is string => !!x))].sort()) await geldortTeilen(tx, ws, ort);
+
+    for (const z of offen) {
+      const [gegen] = await tx
+        .insert(employeeLedger)
+        .values({
+          workspaceId: ws,
+          employeeId: z.employeeId,
+          date: z.date,
+          kind: z.kind,
+          amount: centZuDezimal(-betragCentAus(z.amount)),
+          operatingCompanyId: z.operatingCompanyId,
+          payingOperatingCompanyId: z.payingOperatingCompanyId,
+          dealRecordId: z.dealRecordId,
+          paymentMethod: z.paymentMethod,
+          description: `Storno: ${z.description?.trim() || (z.quelle === "vorschuss" ? "Vorschuss" : "Auszahlung")}`,
+          isTaxDeductible: z.isTaxDeductible,
+          quelle: "korrektur",
+          ersetztId: z.id,
+          geldortId: z.geldortId,
+          sammelId: z.sammelId,
+          erhaltenUeberEmployeeId: z.erhaltenUeberEmployeeId,
+        })
+        .returning({ id: employeeLedger.id });
+      await tx
+        .update(employeeLedger)
+        .set({ storniertVonId: gegen.id, updatedAt: new Date() })
+        .where(and(eq(employeeLedger.id, z.id), eq(employeeLedger.workspaceId, ws)));
+      await tx.delete(ledgerZuordnungen).where(and(eq(ledgerZuordnungen.workspaceId, ws), eq(ledgerZuordnungen.auszahlungId, z.id)));
+    }
+
+    // Wieder offene Forderungen mit den Vorschussresten anderer Auszahlungen verrechnen.
+    const paare = [...new Set(offen.filter((z) => z.operatingCompanyId).map((z) => `${z.operatingCompanyId}\u0000${z.employeeId}`))].sort();
+    for (const paar of paare) {
+      const [firmaId, employeeId] = paar.split("\u0000");
+      await vorschussAnwenden(ws, employeeId, firmaId, tx);
+    }
+    return { storniert: offen.length };
+  });
 }
