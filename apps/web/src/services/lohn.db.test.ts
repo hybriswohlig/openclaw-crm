@@ -29,9 +29,9 @@ describe.skipIf(!url)("Lohn auf Postgres", { timeout: 20_000 }, () => {
   const fremdWs = randomUUID();
   const [ocObj, dealObj] = [randomUUID(), randomUUID()];
   const [aName, aFirma, aDatum, aStufe] = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
-  const [stDone, stBooked] = [randomUUID(), randomUUID()];
+  const [stDone, stBooked, stPaid] = [randomUUID(), randomUUID(), randomUUID()];
   const firmaK = randomUUID();
-  const [deal1, deal2, dealAlt, dealOffen] = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+  const [deal1, deal2, dealAlt, dealOffen, dealBezahlt] = [randomUUID(), randomUUID(), randomUUID(), randomUUID(), randomUUID()];
   // Ali Stunden mit Stempel, Bea Pauschale (Override) und gefahren, Cem Pauschale 200 €, Dana ohne Zeiten, Emil unbestätigt.
   const [ali, bea, cem, dana, emil] = [randomUUID(), randomUUID(), randomUUID(), randomUUID(), randomUUID()];
 
@@ -51,7 +51,7 @@ describe.skipIf(!url)("Lohn auf Postgres", { timeout: 20_000 }, () => {
       (${aDatum}, ${dealObj}, 'move_date', 'Umzug', 'date'),
       (${aStufe}, ${dealObj}, 'stage', 'Stufe', 'status')`;
     await sql`insert into statuses (id, attribute_id, title, stage_category) values
-      (${stDone}, ${aStufe}, 'Durchgeführt', 'done_unpaid'), (${stBooked}, ${aStufe}, 'Gebucht', 'booked')`;
+      (${stDone}, ${aStufe}, 'Durchgeführt', 'done_unpaid'), (${stBooked}, ${aStufe}, 'Gebucht', 'booked'), (${stPaid}, ${aStufe}, 'Bezahlt', 'paid')`;
     await sql`insert into records (id, object_id) values (${firmaK}, ${ocObj})`;
     const deals: [string, string, string, string][] = [
       [deal1, "Umzug Meier", "2026-12-01", stDone],
@@ -253,5 +253,87 @@ describe.skipIf(!url)("Lohn auf Postgres", { timeout: 20_000 }, () => {
       ["lohn", "108.33"],
       ["spritgeld", "20.00"],
     ]);
+  });
+
+  it("Zu prüfen: bezahlter Auftrag ohne Lauf meldet berechenbaren Lohn als NICHT_GEBUCHT", async () => {
+    // Auftrag direkt auf „Bezahlt“, der Hook lief nie. Cem: Pauschale 200 €, gefahren.
+    await sql`insert into records (id, object_id) values (${dealBezahlt}, ${dealObj})`;
+    await sql`insert into record_values (id, record_id, attribute_id, text_value, referenced_record_id, date_value) values
+      (${randomUUID()}, ${dealBezahlt}, ${aName}, 'Umzug Bezahlt', null, null),
+      (${randomUUID()}, ${dealBezahlt}, ${aFirma}, null, ${firmaK}, null),
+      (${randomUUID()}, ${dealBezahlt}, ${aDatum}, null, null, '2026-12-04'),
+      (${randomUUID()}, ${dealBezahlt}, ${aStufe}, ${stPaid}, null, null)`;
+    await sql`insert into deal_workflow_state (record_id, stage_entered_at) values (${dealBezahlt}, now())`;
+    await sql`insert into deal_employees (id, deal_record_id, employee_id, planned_drive_minutes, planned_work_minutes, confirmed_at, pauschale_override_cents, ist_gefahren) values
+      (gen_random_uuid()::text, ${dealBezahlt}, ${cem}, null, null, now(), null, true)`;
+
+    const vorher = await svc.ladePruefliste(ws);
+    expect(vorher.filter((p) => p.dealId === dealBezahlt)).toEqual([
+      { dealId: dealBezahlt, dealName: "Umzug Bezahlt", employeeId: cem, employeeName: "Cem", grund: "NICHT_GEBUCHT", ledgerId: null },
+    ]);
+
+    expect(await svc.lohnFuerAuftragBuchen(ws, dealBezahlt, null)).toEqual({ gebucht: 2, uebersprungen: [] });
+    const nachher = await svc.ladePruefliste(ws);
+    expect(nachher.filter((p) => p.dealId === dealBezahlt)).toEqual([]);
+  });
+
+  it("erneut buchen nach Storno: normaler Lauf bucht nicht, erneut genau eine aktive Zeile", async () => {
+    const aktiv = await svc.ladeLohnZeilen(ws, dealBezahlt);
+    expect(aktiv.map((z) => [z.quelle, z.betragCents])).toEqual([
+      ["lohn", 20000],
+      ["spritgeld", 2000],
+    ]);
+    for (const z of aktiv) await svc.lohnStornieren(ws, z.id, null);
+    expect(await svc.ladeLohnZeilen(ws, dealBezahlt)).toEqual([]);
+
+    const lauf = await svc.lohnFuerAuftragBuchen(ws, dealBezahlt, null);
+    expect(lauf.gebucht).toBe(0);
+    expect(lauf.uebersprungen.map((p) => p.grund)).toEqual(["STORNIERT"]);
+
+    // Fremder Workspace, Person nicht im Team, Lohn nicht berechenbar: nichts gebucht.
+    expect(await svc.lohnErneutBuchen(fremdWs, dealBezahlt, cem, null)).toEqual({ gebucht: false, grund: "NICHT_IM_TEAM" });
+    expect(await svc.lohnErneutBuchen(ws, dealBezahlt, emil, null)).toEqual({ gebucht: false, grund: "NICHT_IM_TEAM" });
+    expect(await svc.lohnErneutBuchen(ws, deal1, emil, null)).toEqual({ gebucht: false, grund: "NICHT_IM_TEAM" });
+    expect(await svc.lohnErneutBuchen(ws, deal1, dana, null)).toEqual({ gebucht: false, grund: "KEINE_ZEITEN" });
+    expect(await lohnZeilen(dana, deal1)).toHaveLength(0);
+
+    expect(await svc.lohnErneutBuchen(ws, dealBezahlt, cem, "u1")).toEqual({ gebucht: true });
+    const neu = await svc.ladeLohnZeilen(ws, dealBezahlt);
+    expect(neu.map((z) => [z.quelle, z.betragCents, z.offenCents])).toEqual([
+      ["lohn", 20000, 20000],
+      ["spritgeld", 2000, 2000],
+    ]);
+    const alle = await lohnZeilen(cem, dealBezahlt);
+    const aktiveLohn = alle.filter((z) => z.quelle === "lohn" && z.storniert_von_id === null);
+    expect(aktiveLohn).toHaveLength(1);
+    expect(aktiveLohn[0]).toMatchObject({ amount: "200.00", date: "2026-12-04", description: "Lohn Umzug Bezahlt", ersetzt_id: null });
+
+    expect(await svc.lohnErneutBuchen(ws, dealBezahlt, cem, null)).toEqual({ gebucht: false, grund: "SCHON_GEBUCHT" });
+    expect((await lohnZeilen(cem, dealBezahlt)).filter((z) => z.storniert_von_id === null && z.quelle !== "korrektur")).toHaveLength(2);
+    // Mit aktiver Zeile ist der normale Lauf wieder still.
+    expect(await svc.lohnFuerAuftragBuchen(ws, dealBezahlt, null)).toEqual({ gebucht: 0, uebersprungen: [] });
+  });
+
+  it("geprüft: setzt nur die Markierung der aktiven Zeile zurück, ohne Gegenzeile", async () => {
+    const [aliZeile] = await lohnZeilen(ali, deal1);
+    expect(aliZeile.pruefen).toBe("NEUE_ZEITEN");
+    const anzahl = async () => (await sql`select count(*)::int as n from employee_ledger where workspace_id = ${ws}`)[0].n as number;
+    const vorher = await anzahl();
+
+    expect(await svc.lohnGeprueft(fremdWs, aliZeile.id)).toBe(false);
+    expect(await svc.lohnGeprueft(ws, randomUUID())).toBe(false);
+    expect(await svc.lohnGeprueft(ws, aliZeile.id)).toBe(true);
+
+    const [danach] = await lohnZeilen(ali, deal1);
+    expect(danach).toMatchObject({ id: aliZeile.id, amount: "108.33", pruefen: null, storniert_von_id: null });
+    expect(await anzahl()).toBe(vorher);
+    expect((await svc.ladePruefliste(ws)).some((p) => p.ledgerId === aliZeile.id)).toBe(false);
+
+    // Stornierte Zeile bleibt, wie sie ist.
+    const [storniert] = (await lohnZeilen(cem, deal2)).filter((z) => z.storniert_von_id !== null);
+    await sql`update employee_ledger set pruefen = 'ABWEICHUNG' where id = ${storniert.id}`;
+    expect(await svc.lohnGeprueft(ws, storniert.id)).toBe(false);
+    const [still] = await sql`select pruefen from employee_ledger where id = ${storniert.id}`;
+    expect(still.pruefen).toBe("ABWEICHUNG");
   });
 });

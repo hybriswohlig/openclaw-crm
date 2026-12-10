@@ -6,6 +6,8 @@
  *   `{ aktion: "buchen" }` → `{ gebucht, uebersprungen }`
  *   `{ aktion: "korrigieren", ledgerId, basis }` → `{ neuId }`
  *   `{ aktion: "stornieren", ledgerId }` → `{ storniert: true }`
+ *   `{ aktion: "erneut", employeeId }` → `{ gebucht, grund? }` (nach Storno bewusst neu buchen)
+ *   `{ aktion: "geprueft", ledgerId }` → `{ geprueft: true }` (Markierung „zu prüfen“ weg)
  *   `{ aktion: "team", employeeId, istGefahren?, lohnartOverride?, pauschaleOverrideCents? }` → Teamfelder
  * 404, wenn Auftrag, Zeile oder Person nicht zu diesem Auftrag gehören; 409, wenn schon storniert.
  */
@@ -13,7 +15,15 @@ import { NextRequest, NextResponse } from "next/server";
 import { badRequest, conflict, forbidden, getAuthContext, isReadOnlyApiKey, notFound, success, unauthorized } from "@/lib/api-utils";
 import { dealImWorkspace } from "@/lib/kalkulation-versionen-antwort";
 import { teamLohnSetzen } from "@/services/einsatz";
-import { LohnFehler, ladeLohnZeilen, lohnFuerAuftragBuchen, lohnKorrigieren, lohnStornieren } from "@/services/lohn";
+import {
+  LohnFehler,
+  ladeLohnZeilen,
+  lohnErneutBuchen,
+  lohnFuerAuftragBuchen,
+  lohnGeprueft,
+  lohnKorrigieren,
+  lohnStornieren,
+} from "@/services/lohn";
 import { pruefeLohnAktion } from "./eingabe";
 
 type Params = { params: Promise<{ recordId: string }> };
@@ -76,6 +86,18 @@ export async function POST(req: NextRequest, { params }: Params): Promise<NextRe
       } catch (err) {
         return fehlerAntwort(err);
       }
+    }
+    case "erneut": {
+      const r = await lohnErneutBuchen(ws, recordId, a.employeeId, userId);
+      if (r.grund === "NICHT_IM_TEAM") return notFound("Die Person ist nicht im Team dieses Auftrags.");
+      return success(r);
+    }
+    case "geprueft": {
+      // Nur aktive Zeilen genau dieses Auftrags; der Betrag bleibt, darum keine Gegenzeile.
+      const zeilen = await ladeLohnZeilen(ws, recordId);
+      if (!zeilen.some((z) => z.id === a.ledgerId)) return notFound("Lohnzeile nicht gefunden.");
+      if (!(await lohnGeprueft(ws, a.ledgerId))) return notFound("Lohnzeile nicht gefunden.");
+      return success({ geprueft: true });
     }
     case "team": {
       const { aktion: _a, employeeId, ...patch } = a;

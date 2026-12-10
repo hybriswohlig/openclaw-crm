@@ -8,6 +8,8 @@ const m = vi.hoisted(() => ({
   buchen: vi.fn(),
   korrigieren: vi.fn(),
   stornieren: vi.fn(),
+  erneut: vi.fn(),
+  geprueft: vi.fn(),
   team: vi.fn(),
 }));
 vi.mock("@/lib/api-utils", async (orig) => ({ ...(await orig<typeof import("@/lib/api-utils")>()), getAuthContext: async () => m.ctx }));
@@ -25,6 +27,8 @@ vi.mock("@/services/lohn", async () => {
     lohnFuerAuftragBuchen: m.buchen,
     lohnKorrigieren: m.korrigieren,
     lohnStornieren: m.stornieren,
+    lohnErneutBuchen: m.erneut,
+    lohnGeprueft: m.geprueft,
   };
 });
 
@@ -43,6 +47,8 @@ describe("/api/v1/deals/[recordId]/lohn", () => {
     m.buchen.mockReset().mockResolvedValue({ gebucht: 2, uebersprungen: [] });
     m.korrigieren.mockReset().mockResolvedValue({ neuId: "l2" });
     m.stornieren.mockReset().mockResolvedValue(undefined);
+    m.erneut.mockReset().mockResolvedValue({ gebucht: true });
+    m.geprueft.mockReset().mockResolvedValue(true);
     m.team.mockReset().mockResolvedValue({ employeeId: "e1", istGefahren: true, lohnartOverride: null, pauschaleOverrideCents: null });
   });
 
@@ -109,5 +115,31 @@ describe("/api/v1/deals/[recordId]/lohn", () => {
     expect(m.team).toHaveBeenCalledWith("w1", "d1", "e1", { istGefahren: true });
     m.team.mockResolvedValueOnce(null);
     expect((await POST(req("POST", { aktion: "team", employeeId: "e9", istGefahren: false }), params)).status).toBe(404);
+  });
+
+  it("erneut buchen nach Storno, Person fremd 404", async () => {
+    const r = await POST(req("POST", { aktion: "erneut", employeeId: "e1" }), params);
+    expect(r.status).toBe(200);
+    expect((await r.json()).data).toEqual({ gebucht: true });
+    expect(m.erneut).toHaveBeenCalledWith("w1", "d1", "e1", "u1");
+    m.erneut.mockResolvedValueOnce({ gebucht: false, grund: "SCHON_GEBUCHT" });
+    const r2 = await POST(req("POST", { aktion: "erneut", employeeId: "e1" }), params);
+    expect(r2.status).toBe(200);
+    expect((await r2.json()).data).toEqual({ gebucht: false, grund: "SCHON_GEBUCHT" });
+    m.erneut.mockResolvedValueOnce({ gebucht: false, grund: "NICHT_IM_TEAM" });
+    expect((await POST(req("POST", { aktion: "erneut", employeeId: "e9" }), params)).status).toBe(404);
+    expect((await POST(req("POST", { aktion: "erneut" }), params)).status).toBe(400);
+  });
+
+  it("geprüft nur für Zeilen dieses Auftrags", async () => {
+    expect((await POST(req("POST", { aktion: "geprueft", ledgerId: "fremd" }), params)).status).toBe(404);
+    expect(m.geprueft).not.toHaveBeenCalled();
+    const r = await POST(req("POST", { aktion: "geprueft", ledgerId: "l1" }), params);
+    expect(r.status).toBe(200);
+    expect((await r.json()).data).toEqual({ geprueft: true });
+    expect(m.geprueft).toHaveBeenCalledWith("w1", "l1");
+    // Zwischen Laden und Ändern storniert: keine aktive Zeile mehr.
+    m.geprueft.mockResolvedValueOnce(false);
+    expect((await POST(req("POST", { aktion: "geprueft", ledgerId: "l1" }), params)).status).toBe(404);
   });
 });

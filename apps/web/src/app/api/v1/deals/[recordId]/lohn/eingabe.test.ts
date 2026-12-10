@@ -30,7 +30,7 @@ describe("pruefeBasis", () => {
 });
 
 describe("pruefeLohnAktion", () => {
-  it("die vier Aktionen", () => {
+  it("die sechs Aktionen", () => {
     expect(pruefeLohnAktion({ aktion: "buchen" })).toEqual({ ok: true, wert: { aktion: "buchen" } });
     expect(pruefeLohnAktion({ aktion: "korrigieren", ledgerId: "l1", basis: { art: "pauschale", betragCents: 12000 } })).toEqual({
       ok: true,
@@ -41,6 +41,8 @@ describe("pruefeLohnAktion", () => {
       ok: true,
       wert: { aktion: "team", employeeId: "e1", istGefahren: true, lohnartOverride: null },
     });
+    expect(pruefeLohnAktion({ aktion: "erneut", employeeId: "e1", ledgerId: "x" })).toEqual({ ok: true, wert: { aktion: "erneut", employeeId: "e1" } });
+    expect(pruefeLohnAktion({ aktion: "geprueft", ledgerId: "l1" })).toEqual({ ok: true, wert: { aktion: "geprueft", ledgerId: "l1" } });
   });
 
   it("lehnt Unvollständiges ab", () => {
@@ -56,6 +58,13 @@ describe("pruefeLohnAktion", () => {
       { aktion: "team", employeeId: "e1", istGefahren: "ja" },
       { aktion: "team", employeeId: "e1", lohnartOverride: "tag" },
       { aktion: "team", employeeId: "e1", pauschaleOverrideCents: 50 },
+      { aktion: "erneut" },
+      { aktion: "erneut", employeeId: "" },
+      { aktion: "erneut", employeeId: 7 },
+      { aktion: "erneut", employeeId: "x".repeat(201) },
+      { aktion: "geprueft" },
+      { aktion: "geprueft", ledgerId: "  " },
+      { aktion: "geprueft", employeeId: "e1" },
     ]) {
       expect(pruefeLohnAktion(falsch).ok).toBe(false);
     }

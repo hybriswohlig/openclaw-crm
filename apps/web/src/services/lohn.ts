@@ -37,7 +37,8 @@ export interface LohnPruefung {
   dealName: string;
   employeeId: string;
   employeeName: string;
-  grund: "KEINE_ZEITEN" | "KEIN_SATZ" | "ABWEICHUNG" | "NEUE_ZEITEN" | "STORNIERT";
+  /** NICHT_GEBUCHT: Lohn wäre berechenbar, aber es gibt keine Lohnzeile (Lauf fehlt). */
+  grund: "KEINE_ZEITEN" | "KEIN_SATZ" | "ABWEICHUNG" | "NEUE_ZEITEN" | "STORNIERT" | "NICHT_GEBUCHT";
   ledgerId: string | null;
 }
 
@@ -46,6 +47,7 @@ export const SPRITGELD_STANDARD_CENTS = 1500;
 /** „Zu prüfen“ sucht ungebuchte Teammitglieder in Aufträgen dieser letzten Tage. */
 export const PRUEF_TAGE = 60;
 
+/** Mögliche Werte der Spalte `pruefen` (NICHT_GEBUCHT steht nie in einer Zeile). */
 const GRUENDE: ReadonlySet<string> = new Set(["KEINE_ZEITEN", "KEIN_SATZ", "ABWEICHUNG", "NEUE_ZEITEN", "STORNIERT"]);
 
 export type LohnFehlerCode = "NICHT_GEFUNDEN" | "SCHON_STORNIERT" | "NICHT_KORRIGIERBAR" | "BETRAG_UNGUELTIG";
@@ -57,6 +59,7 @@ export class LohnFehler extends Error {
 }
 
 /** numeric(14,2) als Text → Cent, auch negativ (Gegenzeilen). */
+// Nicht `euroZuCent`: das lehnt negative Werte ab; bei zwei Nachkommastellen rundet das hier exakt.
 function zuCent(betrag: string): number {
   return Math.round(Number(betrag) * 100);
 }
@@ -133,6 +136,83 @@ async function auftragImWorkspace(ws: string, dealId: string): Promise<boolean> 
   return Boolean(row);
 }
 
+/** Was beide Buchungswege je Auftrag brauchen: Name, Firma, Datum, Spritgeld, Stempel. */
+async function auftragKontext(ws: string, dealId: string, ids: string[]) {
+  const [kopf, firmaId, termin, stempel] = await Promise.all([
+    ladeDealKopf(ws, dealId),
+    resolveDealOperatingCompany(ws, dealId),
+    dealTerminLesen(ws, dealId).catch(() => null),
+    stempelJePerson(ws, dealId, ids),
+  ]);
+  return {
+    dealName: dealNameAus(kopf.name),
+    datum: termin ?? berlinDateString(),
+    firmaId,
+    spritgeldCents: await spritgeldDerFirma(ws, firmaId),
+    stempel,
+  };
+}
+
+type AuftragKontext = Awaited<ReturnType<typeof auftragKontext>>;
+
+/** Neue Lohnzeile; der Teilindex lässt nur eine aktive je Person und Auftrag zu. true, wenn eingefügt. */
+async function lohnZeileEinfuegen(
+  tx: DbExecutor,
+  ws: string,
+  dealId: string,
+  employeeId: string,
+  k: AuftragKontext,
+  r: { betragCents: number; basis: LohnBasis; pruefen: string | null }
+): Promise<boolean> {
+  const neu = await tx
+    .insert(employeeLedger)
+    .values({
+      workspaceId: ws,
+      employeeId,
+      date: k.datum,
+      kind: "earning",
+      amount: centZuDezimal(r.betragCents),
+      operatingCompanyId: k.firmaId,
+      dealRecordId: dealId,
+      description: `Lohn ${k.dealName}`,
+      quelle: "lohn",
+      basis: r.basis,
+      pruefen: r.pruefen,
+    })
+    .onConflictDoNothing({
+      target: [employeeLedger.employeeId, employeeLedger.dealRecordId],
+      where: sql.raw(`quelle = 'lohn' AND storniert_von_id IS NULL`),
+    })
+    .returning({ id: employeeLedger.id });
+  // Task 7 hängt hier `vorschussAnwenden(ws, employeeId, k.firmaId, tx)` an (neue Forderung).
+  return neu.length > 0;
+}
+
+/** Neue Spritgeldzeile, höchstens eine aktive je Person und Auftrag. true, wenn eingefügt. */
+async function spritgeldEinfuegen(tx: DbExecutor, ws: string, dealId: string, employeeId: string, k: AuftragKontext): Promise<boolean> {
+  const neu = await tx
+    .insert(employeeLedger)
+    .values({
+      workspaceId: ws,
+      employeeId,
+      date: k.datum,
+      kind: "earning",
+      amount: centZuDezimal(k.spritgeldCents),
+      operatingCompanyId: k.firmaId,
+      dealRecordId: dealId,
+      description: `Spritgeld ${k.dealName}`,
+      quelle: "spritgeld",
+      basis: { art: "pauschale", betragCents: k.spritgeldCents } satisfies LohnBasis,
+    })
+    .onConflictDoNothing({
+      target: [employeeLedger.employeeId, employeeLedger.dealRecordId],
+      where: sql.raw(`quelle = 'spritgeld' AND storniert_von_id IS NULL`),
+    })
+    .returning({ id: employeeLedger.id });
+  // Task 7 hängt hier `vorschussAnwenden(ws, employeeId, k.firmaId, tx)` an (neue Forderung).
+  return neu.length > 0;
+}
+
 /**
  * Bucht Lohn (und Spritgeld bei „ist gefahren“) für das bestätigte Team.
  * Idempotent über die Teilindizes. Eine schon aktive Lohnzeile wird nie still
@@ -151,15 +231,8 @@ export async function lohnFuerAuftragBuchen(
   if (team.length === 0) return { gebucht: 0, uebersprungen };
 
   const ids = team.map((p) => p.employeeId);
-  const [kopf, firmaId, termin, stempel] = await Promise.all([
-    ladeDealKopf(ws, dealId),
-    resolveDealOperatingCompany(ws, dealId),
-    dealTerminLesen(ws, dealId).catch(() => null),
-    stempelJePerson(ws, dealId, ids),
-  ]);
-  const dealName = dealNameAus(kopf.name);
-  const datum = termin ?? berlinDateString();
-  const spritgeldCents = await spritgeldDerFirma(ws, firmaId);
+  const k = await auftragKontext(ws, dealId, ids);
+  const { dealName } = k;
 
   let gebucht = 0;
   await db.transaction(async (tx) => {
@@ -188,7 +261,7 @@ export async function lohnFuerAuftragBuchen(
       const eigene = vorhanden.filter((z) => z.employeeId === p.employeeId);
       const aktiv = eigene.find((z) => z.quelle === "lohn" && z.storniertVonId === null);
       const storniert = eigene.find((z) => z.quelle === "lohn" && z.storniertVonId !== null);
-      const r = rechnen(p, stempel.get(p.employeeId) ?? null);
+      const r = rechnen(p, k.stempel.get(p.employeeId) ?? null);
       const melden = (grund: LohnPruefung["grund"], ledgerId: string | null) =>
         uebersprungen.push({ dealId, dealName, employeeId: p.employeeId, employeeName: p.name, grund, ledgerId });
 
@@ -199,7 +272,7 @@ export async function lohnFuerAuftragBuchen(
             await tx
               .update(employeeLedger)
               .set({ pruefen: "NEUE_ZEITEN", updatedAt: new Date() })
-              .where(and(eq(employeeLedger.id, aktiv.id), eq(employeeLedger.workspaceId, ws)));
+              .where(and(eq(employeeLedger.id, aktiv.id), eq(employeeLedger.workspaceId, ws), isNull(employeeLedger.storniertVonId)));
           }
           melden("NEUE_ZEITEN", aktiv.id);
         }
@@ -207,58 +280,80 @@ export async function lohnFuerAuftragBuchen(
         melden("STORNIERT", storniert.id);
       } else if (!r.ok) {
         melden(r.grund, null);
-      } else {
-        const neu = await tx
-          .insert(employeeLedger)
-          .values({
-            workspaceId: ws,
-            employeeId: p.employeeId,
-            date: datum,
-            kind: "earning",
-            amount: centZuDezimal(r.betragCents),
-            operatingCompanyId: firmaId,
-            dealRecordId: dealId,
-            description: `Lohn ${dealName}`,
-            quelle: "lohn",
-            basis: r.basis,
-            pruefen: r.pruefen,
-          })
-          .onConflictDoNothing({
-            target: [employeeLedger.employeeId, employeeLedger.dealRecordId],
-            where: sql.raw(`quelle = 'lohn' AND storniert_von_id IS NULL`),
-          })
-          .returning({ id: employeeLedger.id });
-        // Task 7 hängt hier `vorschussAnwenden(ws, p.employeeId, firmaId, tx)` an (neue Forderung).
-        if (neu.length > 0) gebucht++;
+      } else if (await lohnZeileEinfuegen(tx, ws, dealId, p.employeeId, k, r)) {
+        gebucht++;
       }
 
       // Spritgeld: nur einmal je Person und Auftrag; eine stornierte Zeile bleibt storniert.
       if (p.istGefahren && !eigene.some((z) => z.quelle === "spritgeld")) {
-        const neu = await tx
-          .insert(employeeLedger)
-          .values({
-            workspaceId: ws,
-            employeeId: p.employeeId,
-            date: datum,
-            kind: "earning",
-            amount: centZuDezimal(spritgeldCents),
-            operatingCompanyId: firmaId,
-            dealRecordId: dealId,
-            description: `Spritgeld ${dealName}`,
-            quelle: "spritgeld",
-            basis: { art: "pauschale", betragCents: spritgeldCents } satisfies LohnBasis,
-          })
-          .onConflictDoNothing({
-            target: [employeeLedger.employeeId, employeeLedger.dealRecordId],
-            where: sql.raw(`quelle = 'spritgeld' AND storniert_von_id IS NULL`),
-          })
-          .returning({ id: employeeLedger.id });
-        // Task 7 hängt hier `vorschussAnwenden(ws, p.employeeId, firmaId, tx)` an (neue Forderung).
-        if (neu.length > 0) gebucht++;
+        if (await spritgeldEinfuegen(tx, ws, dealId, p.employeeId, k)) gebucht++;
       }
     }
   });
   return { gebucht, uebersprungen };
+}
+
+/**
+ * Bucht eine stornierte Person bewusst neu: Lohn (und Spritgeld bei „ist
+ * gefahren“) für genau dieses bestätigte Teammitglied, gerechnet und eingefügt
+ * wie im normalen Lauf. Stornierte Zeilen bleiben, wie sie sind. Gibt es schon
+ * eine aktive Lohnzeile, passiert nichts (`SCHON_GEBUCHT`).
+ */
+export async function lohnErneutBuchen(
+  ws: string,
+  dealId: string,
+  employeeId: string,
+  _userId: string | null
+): Promise<{ gebucht: boolean; grund?: "KEINE_ZEITEN" | "KEIN_SATZ" | "SCHON_GEBUCHT" | "NICHT_IM_TEAM" }> {
+  if (!(await auftragImWorkspace(ws, dealId))) return { gebucht: false, grund: "NICHT_IM_TEAM" };
+  const p = (await teamLohnLesen(ws, dealId)).find((t) => t.employeeId === employeeId);
+  if (!p) return { gebucht: false, grund: "NICHT_IM_TEAM" };
+
+  const k = await auftragKontext(ws, dealId, [employeeId]);
+  const r = rechnen(p, k.stempel.get(employeeId) ?? null);
+
+  return db.transaction(async (tx) => {
+    const [aktiv] = await tx
+      .select({ id: employeeLedger.id })
+      .from(employeeLedger)
+      .where(
+        and(
+          eq(employeeLedger.workspaceId, ws),
+          eq(employeeLedger.dealRecordId, dealId),
+          eq(employeeLedger.employeeId, employeeId),
+          eq(employeeLedger.quelle, "lohn"),
+          isNull(employeeLedger.storniertVonId)
+        )
+      )
+      .limit(1);
+    if (aktiv) return { gebucht: false, grund: "SCHON_GEBUCHT" as const };
+    if (!r.ok) return { gebucht: false, grund: r.grund };
+    // Parallel schon gebucht: der Teilindex lässt die zweite Zeile nicht zu.
+    if (!(await lohnZeileEinfuegen(tx, ws, dealId, employeeId, k, r))) return { gebucht: false, grund: "SCHON_GEBUCHT" as const };
+    if (p.istGefahren) await spritgeldEinfuegen(tx, ws, dealId, employeeId, k);
+    return { gebucht: true };
+  });
+}
+
+/**
+ * „Geprüft, passt“: setzt `pruefen` einer aktiven Lohn- oder Spritgeldzeile
+ * zurück. Nur die Markierung, der Betrag bleibt; darum keine Gegenzeile.
+ * true, wenn eine aktive Zeile dieses Workspace getroffen wurde.
+ */
+export async function lohnGeprueft(ws: string, ledgerId: string): Promise<boolean> {
+  const rows = await db
+    .update(employeeLedger)
+    .set({ pruefen: null, updatedAt: new Date() })
+    .where(
+      and(
+        eq(employeeLedger.id, ledgerId),
+        eq(employeeLedger.workspaceId, ws),
+        isNull(employeeLedger.storniertVonId),
+        inArray(employeeLedger.quelle, ["lohn", "spritgeld"])
+      )
+    )
+    .returning({ id: employeeLedger.id });
+  return rows.length > 0;
 }
 
 /**
@@ -327,6 +422,8 @@ async function gegenbuchen(
         ersetztId: alt.id,
       })
       .returning({ id: employeeLedger.id });
+    // Task 7 hängt hier `vorschussAnwenden(ws, alt.employeeId, alt.operatingCompanyId, tx)` an (neue Forderung),
+    // aber erst nach dem Umhängen der Zuordnungen unten, sonst würde die Ersatzzeile doppelt bedient.
     neuId = ersatz.id;
   }
 
@@ -449,8 +546,10 @@ export async function ladeLohnZeilen(ws: string, dealId: string): Promise<LohnZe
 /**
  * „Zu prüfen“: aktive, markierte Lohn- und Spritgeldzeilen; dazu bestätigte
  * Teammitglieder ohne Lohnzeile in Aufträgen „Durchgeführt“ oder „Bezahlt“
- * (Stufe in den letzten 60 Tagen betreten), wenn `lohnRechnen` nicht bucht.
- * Wer eine stornierte Lohnzeile hat, erscheint dort nicht (bewusst storniert).
+ * (Stufe in den letzten 60 Tagen betreten): mit dem Grund aus `lohnRechnen`,
+ * oder `NICHT_GEBUCHT`, wenn der Lohn berechenbar wäre (Lauf fehlt, etwa weil
+ * der Auftrag direkt auf „Bezahlt“ ging). Wer eine stornierte Lohnzeile hat,
+ * erscheint dort nicht (bewusst storniert).
  */
 export async function ladePruefliste(ws: string, jetzt: Date = new Date()): Promise<LohnPruefung[]> {
   const markiert = await db
@@ -524,8 +623,8 @@ export async function ladePruefliste(ws: string, jetzt: Date = new Date()): Prom
       );
       for (const p of team) {
         const r = rechnen(p, stempel.get(p.employeeId) ?? null);
-        if (r.ok) continue;
-        out.push({ dealId, dealName: namen.get(dealId) ?? "Ohne Namen", employeeId: p.employeeId, employeeName: p.name, grund: r.grund, ledgerId: null });
+        const grund = r.ok ? "NICHT_GEBUCHT" : r.grund;
+        out.push({ dealId, dealName: namen.get(dealId) ?? "Ohne Namen", employeeId: p.employeeId, employeeName: p.name, grund, ledgerId: null });
       }
     })
   );

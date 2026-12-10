@@ -14,6 +14,8 @@ export type LohnAktion =
   | { aktion: "buchen" }
   | { aktion: "korrigieren"; ledgerId: string; basis: LohnBasis }
   | { aktion: "stornieren"; ledgerId: string }
+  | { aktion: "erneut"; employeeId: string }
+  | { aktion: "geprueft"; ledgerId: string }
   | {
       aktion: "team";
       employeeId: string;
@@ -75,6 +77,12 @@ export function pruefeLohnAktion(body: unknown): Ergebnis<LohnAktion> {
     case "stornieren":
       if (!id(b.ledgerId)) return { ok: false, fehler: "Die Lohnzeile fehlt." };
       return { ok: true, wert: { aktion: "stornieren", ledgerId: b.ledgerId } };
+    case "erneut":
+      if (!id(b.employeeId)) return { ok: false, fehler: "Die Person fehlt." };
+      return { ok: true, wert: { aktion: "erneut", employeeId: b.employeeId } };
+    case "geprueft":
+      if (!id(b.ledgerId)) return { ok: false, fehler: "Die Lohnzeile fehlt." };
+      return { ok: true, wert: { aktion: "geprueft", ledgerId: b.ledgerId } };
     case "team": {
       if (!id(b.employeeId)) return { ok: false, fehler: "Die Person fehlt." };
       const wert: Extract<LohnAktion, { aktion: "team" }> = { aktion: "team", employeeId: b.employeeId };
@@ -100,6 +108,6 @@ export function pruefeLohnAktion(body: unknown): Ergebnis<LohnAktion> {
       return { ok: true, wert };
     }
     default:
-      return { ok: false, fehler: "Unbekannte Aktion. Erlaubt: buchen, korrigieren, stornieren, team." };
+      return { ok: false, fehler: "Unbekannte Aktion. Erlaubt: buchen, korrigieren, stornieren, erneut, geprueft, team." };
   }
 }
