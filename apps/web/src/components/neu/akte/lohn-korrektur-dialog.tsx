@@ -123,7 +123,7 @@ export function LohnKorrekturDialog({
           {was} von {name} ändern
         </GlassDialogTitle>
         <GlassDialogDescription className="akte-dialog-text">
-          Bisher {euroText(z.betragCents)}: {basisText(z.basis)}. Die alte Buchung wird storniert und neu angelegt, beide bleiben sichtbar.
+          Bisher {euroText(z.betragCents)}: {basisText(z.basis)}. Die alte Buchung wird storniert und neu angelegt. Im Konto der Person bleiben beide sichtbar.
         </GlassDialogDescription>
 
         {stornoFrage ? (
