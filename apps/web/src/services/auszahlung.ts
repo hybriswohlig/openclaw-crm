@@ -255,8 +255,9 @@ async function buchenInTx(
  */
 export async function auszahlungBuchen(ws: string, e: AuszahlungEingabe, _userId: string | null): Promise<{ ledgerId: string; vorschussCents: number }> {
   if (!betragGueltig(e.betragCents)) throw new AuszahlungFehler("BETRAG_UNGUELTIG");
-  const ort = await geldortFuerAuszahlung(ws, e.geldortId);
+  // Erst der Start: vor dem Start gibt es keinen Geldort, „Den Geldort gibt es nicht.“ wäre irreführend.
   await startPruefen(ws);
+  const ort = await geldortFuerAuszahlung(ws, e.geldortId);
   return db.transaction((tx) => buchenInTx(tx, ws, e, ort, null));
 }
 
@@ -276,8 +277,8 @@ export async function sammelAuszahlungBuchen(ws: string, e: SammelEingabe, _user
   ) {
     throw new AuszahlungFehler("TEILE_UNGUELTIG");
   }
-  const ort = await geldortFuerAuszahlung(ws, e.geldortId);
   await startPruefen(ws);
+  const ort = await geldortFuerAuszahlung(ws, e.geldortId);
   const sammelId = crypto.randomUUID();
 
   return db.transaction(async (tx) => {

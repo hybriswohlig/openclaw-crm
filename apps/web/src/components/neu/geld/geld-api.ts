@@ -173,6 +173,8 @@ export interface GeldStamm {
   firmen: { id: string; name: string }[];
   orte: GeldortAnsicht[];
   personen: PersonKurz[];
+  /** Siehe `GeldUebersicht.eingerichtet`: ohne Start bucht der Bezahlen-Dialog nichts. */
+  eingerichtet: boolean;
 }
 
 export async function personenLaden(): Promise<ApiAntwort<PersonKurz[]>> {
@@ -188,7 +190,7 @@ export async function stammLaden(): Promise<ApiAntwort<GeldStamm>> {
   const [u, p] = await Promise.all([uebersichtLaden(), personenLaden()]);
   if (!u.ok) return u;
   if (!p.ok) return p;
-  return { ok: true, data: { firmen: u.data.firmen, orte: u.data.orte, personen: p.data } };
+  return { ok: true, data: { firmen: u.data.firmen, orte: u.data.orte, personen: p.data, eingerichtet: u.data.eingerichtet } };
 }
 
 export type StammZustand = { art: "laden" } | { art: "fehler"; meldung: string } | { art: "fertig"; stamm: GeldStamm };

@@ -43,6 +43,12 @@ export interface GeldUebersicht {
   offeneLoehneCents: number;
   inhaberSchuldCents: number;
   firmen: { id: string; name: string }[];
+  /**
+   * Lohn und Geld sind gestartet: es gibt einen Geldort außer Art `person`
+   * (auch stillgelegt), wie bei `featureStart`. Sonst lehnt der Server
+   * Auszahlungen mit `NICHT_EINGERICHTET_TEXT` ab.
+   */
+  eingerichtet: boolean;
 }
 
 export type BewegungArt = "einnahme" | "ausgabe" | "auszahlung" | "umbuchung";

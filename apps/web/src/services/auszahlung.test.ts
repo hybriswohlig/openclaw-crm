@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 /** Prüfungen, die vor jedem Datenbankzugriff greifen (DB-Fälle in auszahlung.db.test.ts). */
-const m = vi.hoisted(() => ({ dbBenutzt: vi.fn(), ort: vi.fn() }));
+const m = vi.hoisted(() => ({ dbBenutzt: vi.fn(), ort: vi.fn(), start: vi.fn(async () => {}) }));
 vi.mock("@/db", () => ({
   db: new Proxy(
     {},
@@ -13,7 +13,7 @@ vi.mock("@/db", () => ({
     }
   ),
 }));
-vi.mock("./geldorte", () => ({ geldortImWorkspace: m.ort }));
+vi.mock("./geldorte", () => ({ geldortImWorkspace: m.ort, startPruefen: m.start }));
 
 const { AuszahlungFehler, auszahlungBuchen, forderungText, sammelAuszahlungBuchen } = await import("./auszahlung");
 
@@ -47,6 +47,15 @@ describe("auszahlung: Prüfung vor der Buchung", () => {
     await expect(sammelAuszahlungBuchen("w1", { ...s, teile: [{ employeeId: "e2", betragCents: 1 }] }, null)).rejects.toMatchObject({ code: "GELDORT_INAKTIV" });
     expect(m.ort).toHaveBeenCalledWith("w1", "g1");
     expect(m.dbBenutzt).not.toHaveBeenCalled();
+  });
+
+  it("vor dem Start zählt der Start, nicht der unbekannte Geldort", async () => {
+    const { LohnNichtEingerichtet } = await import("@/lib/geldorte");
+    m.ort.mockClear();
+    m.start.mockRejectedValueOnce(new LohnNichtEingerichtet()).mockRejectedValueOnce(new LohnNichtEingerichtet());
+    await expect(auszahlungBuchen("w1", e, null)).rejects.toBeInstanceOf(LohnNichtEingerichtet);
+    await expect(sammelAuszahlungBuchen("w1", { ...s, teile: [{ employeeId: "e2", betragCents: 1 }] }, null)).rejects.toBeInstanceOf(LohnNichtEingerichtet);
+    expect(m.ort).not.toHaveBeenCalled();
   });
 });
 

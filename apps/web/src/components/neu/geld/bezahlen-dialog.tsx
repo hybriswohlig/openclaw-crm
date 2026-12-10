@@ -15,6 +15,7 @@ import {
 import { GlassSegmentedControl, GlassSegmentedControlItem } from "@/components/glassyui/glass-segmented-control";
 import { euroText, tagKurz } from "@/lib/anzeige";
 import { berlinDateString } from "@/lib/berlin-date";
+import { NICHT_EINGERICHTET_TEXT } from "@/lib/geldorte";
 import { centsToEuroInputValue, eurosToCents } from "@/lib/work-ui";
 import { einzelnBezahlen, sammelBezahlen, useGeldStamm, vorschlagLaden, type GeldStamm, type Vorschlag } from "./geld-api";
 import { FirmaAuswahl, OrtAuswahl, PersonAuswahl, StammHinweis } from "./geld-felder";
@@ -72,7 +73,9 @@ const ORT_ARTEN = ["bar", "bank"] as const;
  * (400/409), bleibt der Dialog offen, zeigt den Text und lädt den Vorschlag
  * einmal neu. Schreibt über `POST /api/v1/geld/auszahlung`. `stamm` fehlt,
  * wenn der Dialog von woanders kommt: dann lädt er Firmen, Geldorte und
- * Personen selbst.
+ * Personen selbst. Vor dem Start von Lohn und Geld (`stamm.eingerichtet`
+ * falsch, kein Geldort außer Art person) zeigt er statt des Formulars den
+ * Text, mit dem der Server ablehnen würde.
  *
  * Aus der Akte kommen zusätzlich `betragCents` (Betrag vorbelegt) und
  * `forderungIds` (Lohn und Spritgeld dieses Auftrags): solange Person und
@@ -108,7 +111,14 @@ export function BezahlenDialog({
     <GlassDialog open onOpenChange={(o) => !o && !beschaeftigt && onSchliessen()}>
       <GlassDialogContent container={portalZiel} closeLabel="Schließen" className="gs-dialog gs-dialog-breit">
         <GlassDialogTitle className="akte-dialog-titel">Mitarbeiter bezahlen</GlassDialogTitle>
-        {zustand.art === "fertig" ? (
+        {zustand.art === "fertig" && !zustand.stamm.eingerichtet ? (
+          <>
+            <GlassDialogDescription className="akte-dialog-text">Lohn, Spritgeld und Auslagen auszahlen.</GlassDialogDescription>
+            <p className="akte-dialog-fehler" role="alert">
+              {NICHT_EINGERICHTET_TEXT}
+            </p>
+          </>
+        ) : zustand.art === "fertig" ? (
           <Formular
             stamm={zustand.stamm}
             person={person}

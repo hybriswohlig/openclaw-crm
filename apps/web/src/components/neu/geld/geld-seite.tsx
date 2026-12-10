@@ -110,7 +110,7 @@ export function GeldSeite({ kundengeld }: { kundengeld: React.ReactNode }) {
   const firmen = daten?.firmen ?? [];
   const firmaFilter = firma === "alle" ? null : firma;
   const stamm = useMemo<GeldStamm | undefined>(
-    () => (daten && personen ? { firmen: daten.firmen, orte: daten.orte, personen } : undefined),
+    () => (daten && personen ? { firmen: daten.firmen, orte: daten.orte, personen, eingerichtet: daten.eingerichtet } : undefined),
     [daten, personen],
   );
   const kontext = useMemo(() => ({ firma }), [firma]);

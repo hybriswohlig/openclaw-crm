@@ -23,6 +23,11 @@ vi.mock("@/db", async () => {
   return { db: drizzle(client, { schema }) };
 });
 
+// Der gemeinsame Pool der App-Datenbank erst ganz am Ende schließen (zwei Blöcke nutzen ihn).
+afterAll(async () => {
+  await h.client?.end({ timeout: 5 });
+});
+
 describe.skipIf(!url)("Bewegungen mit Übertrag auf Postgres", { timeout: 20_000 }, () => {
   let sql: postgres.Sql;
   let bewegungen: typeof import("./geld-bewegungen");
@@ -84,7 +89,6 @@ describe.skipIf(!url)("Bewegungen mit Übertrag auf Postgres", { timeout: 20_000
       await sql`delete from workspaces where id = ${ws}`;
       await sql.end({ timeout: 5 });
     }
-    await h.client?.end({ timeout: 5 });
   });
 
   it("Übertrag und Gegenbuchung stehen nicht in den Bewegungen, Altzahlung als Altbuchung", async () => {
@@ -122,5 +126,56 @@ describe.skipIf(!url)("Bewegungen mit Übertrag auf Postgres", { timeout: 20_000
     expect(k!.zeilen.find((z) => z.quelle === "uebertrag")?.text).toBe("Altsaldo");
     // Saldo: −50 alt, Übertrag und Gegenbuchung heben sich auf.
     expect(k!.gesamtCents).toBe(-5000);
+  });
+});
+
+/**
+ * Vor dem Start (Klicktest B3): Die Übersicht meldet `eingerichtet` falsch,
+ * solange es nur Personen-Geldorte gibt, und eine Auszahlung scheitert am
+ * Start, nicht am unbekannten Geldort.
+ */
+describe.skipIf(!url)("Vor dem Start auf Postgres", { timeout: 20_000 }, () => {
+  let sql: postgres.Sql;
+  const ws = randomUUID();
+  const ocObj = randomUUID();
+  const firmaK = randomUUID();
+  const ali = randomUUID();
+
+  beforeAll(async () => {
+    sql = postgres(url!, { max: 1, onnotice: () => {} });
+    await sql`insert into workspaces (id, name, slug) values (${ws}, 'Vor-Start-Test', ${`t-${ws}`})`;
+    await sql`insert into objects (id, workspace_id, slug, singular_name, plural_name) values (${ocObj}, ${ws}, 'operating_companies', 'Firma', 'Firmen')`;
+    await sql`insert into records (id, object_id) values (${firmaK}, ${ocObj})`;
+    await sql`insert into employees (id, workspace_id, name, hourly_rate) values (${ali}, ${ws}, 'Ali', '20.00')`;
+  });
+
+  afterAll(async () => {
+    if (!sql) return;
+    await sql`delete from employee_ledger where workspace_id = ${ws}`;
+    await sql`delete from geldorte where workspace_id = ${ws}`;
+    await sql`delete from workspaces where id = ${ws}`;
+    await sql.end({ timeout: 5 });
+  });
+
+  it("eingerichtet erst mit einem Geldort außer Art person; Auszahlung davor meldet den Start", async () => {
+    const { ladeGeldUebersicht } = await import("./geld-bewegungen");
+    const { auszahlungBuchen } = await import("./auszahlung");
+    const { personGeldort } = await import("./geldorte");
+    const { LohnNichtEingerichtet } = await import("@/lib/geldorte");
+
+    expect((await ladeGeldUebersicht(ws)).eingerichtet).toBe(false);
+    // Kassieren vor dem Start legt einen Personen-Geldort an; das startet nichts.
+    const ortAli = await personGeldort(ws, firmaK, ali);
+    expect((await ladeGeldUebersicht(ws)).eingerichtet).toBe(false);
+
+    const eingabe = { employeeId: ali, firmaId: firmaK, betragCents: 5000, datum: "2026-12-10" };
+    await expect(auszahlungBuchen(ws, { ...eingabe, geldortId: randomUUID() }, null)).rejects.toBeInstanceOf(LohnNichtEingerichtet);
+    await expect(auszahlungBuchen(ws, { ...eingabe, geldortId: ortAli }, null)).rejects.toBeInstanceOf(LohnNichtEingerichtet);
+    expect(await sql`select 1 from employee_ledger where workspace_id = ${ws}`).toHaveLength(0);
+
+    // Ein stillgelegter echter Geldort reicht für den Start (wie `featureStart`).
+    await sql`insert into geldorte (id, workspace_id, operating_company_id, art, name, aktiv, start_datum)
+      values (${randomUUID()}, ${ws}, ${firmaK}, 'bar', 'Barkasse', false, '2026-12-01')`;
+    expect((await ladeGeldUebersicht(ws)).eingerichtet).toBe(true);
   });
 });

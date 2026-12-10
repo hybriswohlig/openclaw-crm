@@ -700,5 +700,8 @@ export async function ladeGeldUebersicht(ws: string): Promise<GeldUebersicht> {
         a.name.localeCompare(b.name, "de")
     );
 
-  return { orte, offeneLoehneCents: offen, inhaberSchuldCents, firmen };
+  // Wie `featureStart`: gestartet ist, sobald es einen Geldort außer Art person gibt.
+  const eingerichtet = alleOrte.some((o) => o.art !== "person");
+
+  return { orte, offeneLoehneCents: offen, inhaberSchuldCents, firmen, eingerichtet };
 }
