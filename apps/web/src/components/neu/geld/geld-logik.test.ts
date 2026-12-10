@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import type { Bewegung, GeldortAnsicht } from "@/lib/geldorte";
 import {
   auszahlungStornoText,
+  teilZuordnung,
+  umbuchungStornoText,
   bestandAnzeige,
   bewegungText,
   kontoAuszahlungStornierbar,
@@ -693,12 +695,33 @@ describe("Storno einer Auszahlung", () => {
   });
 
   it("Rückfrage, einzeln und gesammelt", () => {
-    expect(auszahlungStornoText("Ben", 12000, null)).toBe(
+    expect(auszahlungStornoText("Ben", 12000, null, "lohn")).toBe(
       "Die Auszahlung über 120 € an Ben wird storniert. Die Löhne stehen danach wieder als offen da.",
     );
-    expect(auszahlungStornoText("Ben", 12000, { anzahl: 3, summeCents: 30000 })).toBe(
+    expect(auszahlungStornoText("Ben", 12000, { anzahl: 3, summeCents: 30000 }, "lohn")).toBe(
       "Die Auszahlung über 120 € an Ben wird storniert. Die Löhne stehen danach wieder als offen da. Sie gehört zu einer Sammelauszahlung über 300 € für 3 Personen.",
     );
+  });
+
+  it("Rückfrage beim reinen Vorschuss verspricht keine offenen Löhne", () => {
+    const text = auszahlungStornoText("Ali", 3000, null, "vorschuss");
+    expect(text).toBe("Die Auszahlung über 30 € an Ali wird storniert. Sie war ein Vorschuss ohne Zuordnung, an offenen Löhnen ändert sich nichts.");
+    expect(text).not.toContain("Die Löhne stehen danach wieder als offen da.");
+    // Ohne Wissen über die Zuordnung (Konto) ein Satz, der in beiden Fällen stimmt.
+    expect(auszahlungStornoText("Ali", 3000, null)).toBe(
+      "Die Auszahlung über 30 € an Ali wird storniert. Was davon auf Löhne verteilt war, steht danach wieder als offen da.",
+    );
+  });
+
+  it("teilZuordnung: mit Zuordnung Lohn, ohne Vorschuss", () => {
+    expect(teilZuordnung({ zuordnungen: [{}] })).toBe("lohn");
+    expect(teilZuordnung({ zuordnungen: [] })).toBe("vorschuss");
+  });
+
+  it("Umbuchung stornieren: kein doppelter Punkt nach dem Datum", () => {
+    const text = umbuchungStornoText(20000, "Bankkonto Ceylan → Barkasse Ceylan", "2026-12-10");
+    expect(text).toBe("200 € · Bankkonto Ceylan → Barkasse Ceylan · Do 10.12. Es entsteht eine Gegenbuchung, die Bestände gehen zurück.");
+    expect(text).not.toContain("..");
   });
 });
 

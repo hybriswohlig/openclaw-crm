@@ -13,7 +13,7 @@ import {
   GlassDialogTitle,
 } from "@/components/glassyui/glass-dialog";
 import { auszahlungStornieren } from "./geld-api";
-import { auszahlungStornoText } from "./geld-logik";
+import { auszahlungStornoText, type StornoZuordnung } from "./geld-logik";
 
 type Laeuft = "einzeln" | "gruppe" | null;
 
@@ -32,6 +32,7 @@ export function AuszahlungStornoFrage({
   name,
   betragCents,
   sammel,
+  zuordnung = null,
   portalZiel,
   onSchliessen,
   onFertig,
@@ -41,6 +42,8 @@ export function AuszahlungStornoFrage({
   betragCents: number;
   /** Teil einer Sammelauszahlung: Anzahl Personen und Summe; sonst null. */
   sammel: { anzahl: number; summeCents: number } | null;
+  /** Lohn oder reiner Vorschuss; ohne Angabe (Konto) ein neutraler Satz. */
+  zuordnung?: StornoZuordnung;
   portalZiel: HTMLElement | undefined;
   onSchliessen: () => void;
   onFertig: () => void;
@@ -80,7 +83,7 @@ export function AuszahlungStornoFrage({
     <GlassDialog open onOpenChange={(o) => !o && !beschaeftigt && onSchliessen()}>
       <GlassDialogContent container={portalZiel} closeLabel="Schließen" className="gs-dialog">
         <GlassDialogTitle className="akte-dialog-titel">Auszahlung stornieren?</GlassDialogTitle>
-        <GlassDialogDescription className="akte-dialog-text">{auszahlungStornoText(name, betragCents, mitGruppe ? sammel : null)}</GlassDialogDescription>
+        <GlassDialogDescription className="akte-dialog-text">{auszahlungStornoText(name, betragCents, mitGruppe ? sammel : null, zuordnung)}</GlassDialogDescription>
         {fehler ? (
           <p className="akte-dialog-fehler" role="alert">
             {fehler}

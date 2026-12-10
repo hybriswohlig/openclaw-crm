@@ -4,7 +4,7 @@
  * je Firma, Vorbelegung der Umbuchung und die Zuordnung im Bezahlen-Dialog.
  * Deutsch, Du, keine Gedankenstriche.
  */
-import { euroText } from "@/lib/anzeige";
+import { euroText, tagKurz } from "@/lib/anzeige";
 import type { Bewegung, BewegungArt, GeldortAnsicht, GeldortArt, UmbuchungArt } from "@/lib/geldorte";
 import { centsToEuroInputValue, eurosToCents } from "@/lib/work-ui";
 import { verteile, type Verteilung } from "@/lib/zuordnung";
@@ -214,11 +214,43 @@ export function kontoAuszahlungStornierbar(z: {
   return z.kind === "payment" && (z.quelle === "auszahlung" || z.quelle === "vorschuss") && !z.storniert && !z.gegenzeile;
 }
 
-/** Rückfrage vor dem Storno einer Auszahlung; bei einer Sammelauszahlung mit Summe und Anzahl. */
-export function auszahlungStornoText(name: string, betragCents: number, sammel: { anzahl: number; summeCents: number } | null): string {
-  const satz = `Die Auszahlung über ${euroText(betragCents)} an ${name} wird storniert. Die Löhne stehen danach wieder als offen da.`;
+/**
+ * Worauf eine Auszahlung verteilt ist: `lohn` (mindestens eine Zuordnung auf
+ * Lohn, Spritgeld, Auslage oder Altsaldo), `vorschuss` (keine Zuordnung),
+ * null (unbekannt, etwa im Konto, oder bei einer Sammelauszahlung gemischt).
+ */
+export type StornoZuordnung = "lohn" | "vorschuss" | null;
+
+/** Zuordnung eines Teils einer Auszahlung (Bewegungen, aufgeklappt). */
+export function teilZuordnung(t: { zuordnungen: readonly unknown[] }): Exclude<StornoZuordnung, null> {
+  return t.zuordnungen.length > 0 ? "lohn" : "vorschuss";
+}
+
+/**
+ * Rückfrage vor dem Storno einer Auszahlung; bei einer Sammelauszahlung mit
+ * Summe und Anzahl. Der zweite Satz hängt an der Zuordnung: nur wenn Löhne
+ * bezahlt wurden, stehen sie danach wieder offen.
+ */
+export function auszahlungStornoText(
+  name: string,
+  betragCents: number,
+  sammel: { anzahl: number; summeCents: number } | null,
+  zuordnung: StornoZuordnung = null,
+): string {
+  const folge =
+    zuordnung === "lohn"
+      ? "Die Löhne stehen danach wieder als offen da."
+      : zuordnung === "vorschuss"
+        ? "Sie war ein Vorschuss ohne Zuordnung, an offenen Löhnen ändert sich nichts."
+        : "Was davon auf Löhne verteilt war, steht danach wieder als offen da.";
+  const satz = `Die Auszahlung über ${euroText(betragCents)} an ${name} wird storniert. ${folge}`;
   if (!sammel || sammel.anzahl < 2) return satz;
   return `${satz} Sie gehört zu einer Sammelauszahlung über ${euroText(sammel.summeCents)} für ${sammel.anzahl} Personen.`;
+}
+
+/** Rückfrage vor dem Storno einer Umbuchung. Das Datum endet schon mit Punkt. */
+export function umbuchungStornoText(betragCents: number, ort: string, datum: string): string {
+  return `${euroText(betragCents)} · ${ort} · ${tagKurz(datum)} Es entsteht eine Gegenbuchung, die Bestände gehen zurück.`;
 }
 
 // ─── Geldort-Text ─────────────────────────────────────────────────────────────

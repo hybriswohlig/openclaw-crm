@@ -38,13 +38,22 @@ import {
   summen,
   tageZurueck,
   teilStornierbar,
+  teilZuordnung,
   textOhneOrtHinweis,
+  umbuchungStornoText,
+  type StornoZuordnung,
 } from "./geld-logik";
 
 type Liste = { art: "laden" } | { art: "fehler"; meldung: string } | { art: "fertig"; bewegungen: Bewegung[] };
 type Auf = { art: "laden" } | { art: "fehler"; meldung: string } | { art: "fertig"; gruppe: AuszahlungGruppe };
 /** Offene Rückfrage „Auszahlung stornieren“. */
-type AuszahlungStorno = { ledgerId: string; name: string; betragCents: number; sammel: { anzahl: number; summeCents: number } | null };
+type AuszahlungStorno = {
+  ledgerId: string;
+  name: string;
+  betragCents: number;
+  sammel: { anzahl: number; summeCents: number } | null;
+  zuordnung: StornoZuordnung;
+};
 
 const STANDARD_TAGE = 30;
 
@@ -413,8 +422,12 @@ function AuszahlungDetails({
   // Noch nicht stornierte Teile einer Sammelauszahlung: nur mit mehreren gibt es „Ganze Sammelauszahlung“.
   const aktiv = g.teile.filter((t) => teilStornierbar(t, zeileStorniert));
   const sammel = g.sammelId && aktiv.length > 1 ? { anzahl: aktiv.length, summeCents: aktiv.reduce((s, t) => s + t.betragCents, 0) } : null;
-  const stornieren = (t: AuszahlungTeil) =>
-    onStornieren({ ledgerId: t.ledgerId, name: t.employeeName ?? "Mitarbeiter", betragCents: t.betragCents, sammel });
+  const stornieren = (t: AuszahlungTeil) => {
+    // Mit „Ganze Sammelauszahlung“ zählen alle offenen Teile; sind sie gemischt, bleibt der Text neutral.
+    const eigene = teilZuordnung(t);
+    const zuordnung = sammel && !aktiv.every((x) => teilZuordnung(x) === eigene) ? null : eigene;
+    onStornieren({ ledgerId: t.ledgerId, name: t.employeeName ?? "Mitarbeiter", betragCents: t.betragCents, sammel, zuordnung });
+  };
   return (
     <>
       {g.empfaenger ? <p>Entgegengenommen von {g.empfaenger.name ?? "einem Mitarbeiter"}.</p> : null}
@@ -510,7 +523,7 @@ function StornoFrage({
       <GlassDialogContent container={portalZiel} closeLabel="Schließen" className="gs-dialog">
         <GlassDialogTitle className="akte-dialog-titel">Umbuchung stornieren?</GlassDialogTitle>
         <GlassDialogDescription className="akte-dialog-text">
-          {euroText(b.betragCents)} · {ort} · {tagKurz(b.datum)}. Es entsteht eine Gegenbuchung, die Bestände gehen zurück.
+          {umbuchungStornoText(b.betragCents, ort, b.datum)}
         </GlassDialogDescription>
         {fehler ? (
           <p className="akte-dialog-fehler" role="alert">
