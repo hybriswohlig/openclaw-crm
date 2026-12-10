@@ -17,16 +17,15 @@ import { berlinDateString } from "@/lib/berlin-date";
 import { EXPENSE_CATEGORIES } from "@/lib/expense-categories";
 import { prepareReceiptDataUrl } from "@/lib/receipt-image";
 import { eurosToCents } from "@/lib/work-ui";
-import { ausgabeBuchen, FIRMENBUCHUNG_MIT_GELDORT, useGeldStamm, type GeldStamm } from "./geld-api";
+import { ausgabeBuchen, useGeldStamm, type GeldStamm } from "./geld-api";
 import { FirmaAuswahl, OrtAuswahl, StammHinweis } from "./geld-felder";
 
 /**
  * Ausgabe buchen (P1a, Task 10, ohne Aufteilung; auch aus dem Auftrag, Task
  * 12): Betrag, Kategorie, Datum, Geldort, Firma, optional Auftrag (Suche wie
  * auf /app/leads), Beschreibung, Beleg. Mit Auftrag über die Ausgaben des
- * Auftrags (Firma kommt aus dem Auftrag, Geldort geht mit), ohne Auftrag als
- * Firmenbuchung. Die Firmenbuchung nimmt noch keinen Geldort an
- * (`FIRMENBUCHUNG_MIT_GELDORT`); der Dialog sagt das unter dem Feld.
+ * Auftrags (Firma kommt aus dem Auftrag), ohne Auftrag als Firmenbuchung. In
+ * beiden Fällen geht der Geldort mit.
  */
 export function AusgabeDialog({
   dealId,
@@ -153,8 +152,6 @@ function Formular({
     onFertig();
   }
 
-  const ortOhneWirkung = !FIRMENBUCHUNG_MIT_GELDORT && !deal && !!geldortId;
-
   return (
     <form onSubmit={(e) => void speichern(e)} noValidate>
       <div className="akte-dialog-zeile">
@@ -193,11 +190,6 @@ function Formular({
       <label className="akte-dialog-feld">
         Woher kam das Geld?
         <OrtAuswahl orte={stamm.orte} firmen={stamm.firmen} wert={geldortId} onWert={setGeldortId} leer="Nicht angeben" disabled={beschaeftigt} />
-        {ortOhneWirkung ? (
-          <span className="akte-dialog-hilfe">
-            Ohne Auftrag wird der Geldort noch nicht gespeichert. Die Ausgabe steht dann unter „Geldort unbekannt“.
-          </span>
-        ) : null}
       </label>
 
       <div className="akte-dialog-feld">

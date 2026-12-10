@@ -3,6 +3,11 @@
  * `GET /api/v1/geld/auszahlung/[id]/zuordnungen`. Eine Auszahlung mit
  * `sammelId` liefert die ganze Sammelauszahlung (alle Zeilen derselben
  * Gruppe), sonst nur sich selbst. Liest nur, jede Abfrage im Workspace.
+ *
+ * Vorschuss gibt es nur bei Auszahlungen, die an der automatischen
+ * Verrechnung teilnehmen (`quelle` auszahlung/vorschuss/uebertrag, siehe
+ * `services/auszahlung.ts`). Ältere Zahlungen ohne diese Herkunft haben keine
+ * Zuordnung und werden nie verrechnet: `altbuchung`, Vorschuss 0.
  */
 import { and, asc, eq } from "drizzle-orm";
 import { db } from "@/db";
@@ -24,10 +29,15 @@ export interface AuszahlungTeil {
   employeeName: string | null;
   /** Mit Vorzeichen: Gegenzeilen negativ. */
   betragCents: number;
-  /** Nicht zugeordneter Rest (Vorschuss), nie negativ. */
+  /** Nicht zugeordneter Rest (Vorschuss), nie negativ; bei Altbuchung und Gegenzeile 0. */
   vorschussCents: number;
+  /** Ältere Zahlung ohne Herkunft aus diesem Ablauf: keine Zuordnung, wird nie verrechnet. */
+  altbuchung: boolean;
   zuordnungen: AuszahlungZuordnung[];
 }
+
+/** Herkünfte, die an Zuordnung und automatischer Verrechnung teilnehmen. */
+const VERRECHNET = new Set(["auszahlung", "vorschuss", "uebertrag"]);
 
 /** Antwort der Route. */
 export interface AuszahlungGruppe {
@@ -37,12 +47,13 @@ export interface AuszahlungGruppe {
   teile: AuszahlungTeil[];
 }
 
-/** null: keine Auszahlung (`kind = payment`) dieses Workspace. */
+/** null: keine Auszahlung (`kind = payment`) dieses Workspace oder eine Gegenzeile (negativer Betrag, `korrektur`). */
 export async function ladeAuszahlungGruppe(ws: string, ledgerId: string): Promise<AuszahlungGruppe | null> {
   const spalten = {
     id: employeeLedger.id,
     kind: employeeLedger.kind,
     amount: employeeLedger.amount,
+    quelle: employeeLedger.quelle,
     employeeId: employeeLedger.employeeId,
     employeeName: employees.name,
     sammelId: employeeLedger.sammelId,
@@ -56,6 +67,7 @@ export async function ladeAuszahlungGruppe(ws: string, ledgerId: string): Promis
     .where(and(eq(employeeLedger.id, ledgerId), eq(employeeLedger.workspaceId, ws)))
     .limit(1);
   if (!zeile || zeile.kind !== "payment") return null;
+  if (betragCentAus(zeile.amount) < 0 || zeile.quelle === "korrektur") return null;
 
   const zeilen = zeile.sammelId
     ? await db
@@ -75,6 +87,8 @@ export async function ladeAuszahlungGruppe(ws: string, ledgerId: string): Promis
   const teile: AuszahlungTeil[] = [];
   for (const z of zeilen) {
     const betragCents = betragCentAus(z.amount);
+    const gegenzeile = betragCents < 0 || z.quelle === "korrektur";
+    const altbuchung = !gegenzeile && !VERRECHNET.has(z.quelle ?? "");
     const zuordnungen = await zuordnungenDerAuszahlung(ws, z.id);
     const zugeordnet = zuordnungen.reduce((s, x) => s + x.betragCents, 0);
     teile.push({
@@ -82,7 +96,8 @@ export async function ladeAuszahlungGruppe(ws: string, ledgerId: string): Promis
       employeeId: z.employeeId,
       employeeName: z.employeeName ?? null,
       betragCents,
-      vorschussCents: Math.max(0, betragCents - zugeordnet),
+      vorschussCents: gegenzeile || altbuchung ? 0 : Math.max(0, betragCents - zugeordnet),
+      altbuchung,
       zuordnungen,
     });
   }

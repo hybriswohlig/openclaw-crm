@@ -124,6 +124,7 @@ describe("bewegungenAus", () => {
       betragCents: 45000,
       vonGeldortId: null,
       nachGeldortId: "bank",
+      umkehr: false,
       firmaId: FIRMA,
       text: "Familie Meier",
       dealId: "d1",
@@ -256,6 +257,46 @@ describe("bewegungenAus", () => {
     expect(st("l2")).toBe(false);
     expect(st("u1")).toBe(true);
     expect(st("u2")).toBe(false);
+  });
+
+  it("umkehr: negative Quellzeile mit und ohne Geldort, Umbuchung nie", () => {
+    const liste = bewegungenAus({
+      zahlungen: [zahlung, storno, { ...zahlung, id: "p3", geldortId: null }, { ...storno, id: "p4", geldortId: null }],
+      ausgaben: [ausgabe, { ...ausgabe, id: "e3", betrag: "-10.00" }, { ...ausgabe, id: "e4", geldortId: null, betrag: "-10.00" }],
+      auszahlungen: [auszahlung, gegenzeile, altAuszahlung, { ...gegenzeile, id: "l4", geldortId: null }],
+      umbuchungen: [umbuchung],
+    });
+    const zeile = (id: string) => {
+      const b = liste.find((x) => x.id === id)!;
+      return [b.umkehr, b.betragCents, b.vonGeldortId, b.nachGeldortId];
+    };
+    // Zahlung: normal nach, Storno von; ohne Geldort nur umkehr.
+    expect(zeile("p1")).toEqual([false, 45000, null, "bank"]);
+    expect(zeile("p2")).toEqual([true, 5000, "bar", null]);
+    expect(zeile("p3")).toEqual([false, 45000, null, null]);
+    expect(zeile("p4")).toEqual([true, 5000, null, null]);
+    // Ausgabe: normal von, negativ nach.
+    expect(zeile("e1")).toEqual([false, 8990, "bar", null]);
+    expect(zeile("e3")).toEqual([true, 1000, null, "bar"]);
+    expect(zeile("e4")).toEqual([true, 1000, null, null]);
+    // Auszahlung: normal von, Gegenzeile nach.
+    expect(zeile("l1")).toEqual([false, 20000, "bar", null]);
+    expect(zeile("l2")).toEqual([true, 20000, null, "bar"]);
+    expect(zeile("l3")).toEqual([false, 3000, null, null]);
+    expect(zeile("l4")).toEqual([true, 20000, null, null]);
+    expect(zeile("u1")).toEqual([false, 30000, "bar", "bank"]);
+  });
+
+  it("umkehr ändert keine Bestände: Zeilen ohne Geldort zählen weiter nicht", () => {
+    const ohne = bewegungenAus({
+      zahlungen: [{ ...storno, id: "p4", geldortId: null }],
+      ausgaben: [{ ...ausgabe, id: "e4", geldortId: null, betrag: "-10.00" }],
+      auszahlungen: [{ ...gegenzeile, id: "l4", geldortId: null }],
+      umbuchungen: [],
+    });
+    const start = { startbestandCents: 500, startDatum: "2026-01-01" };
+    expect(bestandCents({ id: "bar", ...start }, ohne)).toBe(500);
+    expect(bestandCents({ id: "bank", ...start }, ohne)).toBe(500);
   });
 
   it("ohne Angaben ist nichts storniert", () => {

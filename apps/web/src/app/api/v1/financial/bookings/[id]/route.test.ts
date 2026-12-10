@@ -22,7 +22,7 @@ vi.mock("@/db", () => ({
 }));
 
 import { GeldortBuchungFehler } from "@/lib/geldorte";
-import { PATCH } from "./route";
+import { DELETE, PATCH } from "./route";
 
 const WORKSPACE_ID = "ws-1";
 const BOOKING_ID = "buch-1";
@@ -96,5 +96,50 @@ describe("PATCH /api/v1/financial/bookings/[id]", () => {
     const res2 = await patch("income", { geldortId: "ort-bank" });
     expect(res2.status).toBe(409);
     expect((await res2.json()).error.code).toBe("ABGEGEBEN");
+  });
+});
+
+describe("PATCH und DELETE /api/v1/financial/bookings/[id] mit API-Schlüssel", () => {
+  const schluessel = (apiKeyAccess: "read" | "full") =>
+    mocks.getAuthContext.mockResolvedValue({
+      userId: "usr-1",
+      workspaceId: WORKSPACE_ID,
+      workspaceRole: "admin",
+      permissions: {},
+      authMethod: "api_key",
+      apiKeyAccess,
+    });
+  const aendern = () =>
+    PATCH(
+      new NextRequest(`https://crm.test/api/v1/financial/bookings/${BOOKING_ID}?type=expense`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ description: "neu" }),
+      }),
+      { params: Promise.resolve({ id: BOOKING_ID }) },
+    );
+  const loeschen = () =>
+    DELETE(new NextRequest(`https://crm.test/api/v1/financial/bookings/${BOOKING_ID}?type=expense`, { method: "DELETE" }), {
+      params: Promise.resolve({ id: BOOKING_ID }),
+    });
+
+  it("Nur-Lese-Schlüssel: 403 bei Ändern und Löschen, Dienst nicht gerufen", async () => {
+    schluessel("read");
+    const a = await aendern();
+    expect(a.status).toBe(403);
+    expect((await a.json()).error.message).toBe("Nur-Lese-Schlüssel darf keine Buchungen ändern.");
+    const l = await loeschen();
+    expect(l.status).toBe(403);
+    expect((await l.json()).error.message).toBe("Nur-Lese-Schlüssel darf keine Buchungen löschen.");
+    expect(mocks.updateCompanyBooking).not.toHaveBeenCalled();
+    expect(mocks.deleteCompanyBooking).not.toHaveBeenCalled();
+  });
+
+  it("voller Schlüssel ändert und löscht", async () => {
+    schluessel("full");
+    mocks.deleteCompanyBooking.mockResolvedValue({ id: BOOKING_ID });
+    expect((await aendern()).status).toBe(200);
+    expect((await loeschen()).status).toBe(200);
+    expect(mocks.deleteCompanyBooking).toHaveBeenCalledWith(BOOKING_ID, "expense", WORKSPACE_ID);
   });
 });

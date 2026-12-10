@@ -17,6 +17,7 @@ export function OrtAuswahl({
   wert,
   onWert,
   leer,
+  stillgelegt = [],
   id,
   disabled,
   required,
@@ -27,11 +28,21 @@ export function OrtAuswahl({
   onWert: (id: string) => void;
   /** Text der leeren Wahl („Bitte wählen“, „außerhalb …“). */
   leer: string;
+  /** Zusätzlich wählbare stillgelegte Orte (ohne Bestand), je Firma hinten mit „(stillgelegt)“. */
+  stillgelegt?: readonly { id: string; firmaId: string; name: string }[];
   id?: string;
   disabled?: boolean;
   required?: boolean;
 }) {
   const gruppen = orteNachFirma(orte, firmen, null);
+  const still = (firmaId: string) => stillgelegt.filter((o) => o.firmaId === firmaId);
+  // Firmen, die nur stillgelegte Orte haben, bekommen eine eigene Gruppe.
+  const nurStill = firmen.filter((f) => !gruppen.some((g) => g.firmaId === f.id) && still(f.id).length > 0);
+  const stillOption = (o: { id: string; name: string }) => (
+    <option key={o.id} value={o.id}>
+      {o.name} (stillgelegt)
+    </option>
+  );
   return (
     <select id={id} className="lg-input" value={wert} onChange={(e) => onWert(e.target.value)} disabled={disabled} required={required}>
       <option value="">{leer}</option>
@@ -42,6 +53,12 @@ export function OrtAuswahl({
               {o.name} ({euroText(o.bestandCents)})
             </option>
           ))}
+          {still(g.firmaId).map(stillOption)}
+        </optgroup>
+      ))}
+      {nurStill.map((f) => (
+        <optgroup key={f.id} label={f.name}>
+          {still(f.id).map(stillOption)}
         </optgroup>
       ))}
     </select>

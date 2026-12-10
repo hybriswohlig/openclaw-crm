@@ -3,7 +3,7 @@
 import "@/styles/neu-akte-dock.css";
 import "@/styles/neu-geld.css";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { GlassButton } from "@/components/glassyui/glass-button";
 import {
@@ -15,7 +15,7 @@ import {
 import { euroText } from "@/lib/anzeige";
 import { berlinDateString } from "@/lib/berlin-date";
 import { eurosToCents } from "@/lib/work-ui";
-import { umbuchungBuchen, useGeldStamm, type GeldStamm } from "./geld-api";
+import { alleOrteLaden, umbuchungBuchen, useGeldStamm, type GeldStamm } from "./geld-api";
 import { OrtAuswahl, StammHinweis } from "./geld-felder";
 import { UMBUCHUNG_HILFE, UMBUCHUNG_WAHL, umbuchungVorbelegung, type UmbuchungWahl } from "./geld-logik";
 
@@ -25,8 +25,9 @@ const AUSSEN = "außerhalb (Einlage oder Entnahme)";
  * Umbuchung zwischen Geldorten (P1a, Task 10): Art, von, nach, Betrag,
  * Datum, Notiz. Die Art belegt von und nach vor (Abhebung: Bank → Barkasse
  * der Firma im Filter). Eine leere Seite heißt „außerhalb“ (Einlage,
- * Entnahme). Schreibt über `POST /api/v1/geld/umbuchung`; Fehler der Route
- * bleiben im Dialog.
+ * Entnahme). Bei der Bargeldabgabe bietet „Von“ auch stillgelegte Orte der
+ * Art `person` an (der Server erlaubt dort eine stillgelegte Quelle). Schreibt
+ * über `POST /api/v1/geld/umbuchung`; Fehler der Route bleiben im Dialog.
  */
 export function UmbuchungDialog({
   firma,
@@ -89,8 +90,27 @@ function Formular({
   const [notiz, setNotiz] = useState("");
   const [fehler, setFehler] = useState<string | null>(null);
   const laeuft = useRef(false);
+  // Stillgelegte Personen-Orte für die Bargeldabgabe, einmal nachgeladen; ein Fehler lässt sie nur weg.
+  const [stillePersonen, setStillePersonen] = useState<{ id: string; firmaId: string; name: string }[] | null>(null);
 
+  useEffect(() => {
+    if (art !== "abgabe" || stillePersonen !== null) return;
+    let aktiv = true;
+    void alleOrteLaden().then((r) => {
+      if (!aktiv) return;
+      const liste = r.ok && Array.isArray(r.data) ? r.data : [];
+      setStillePersonen(
+        liste.filter((o) => !o.aktiv && o.art === "person").map((o) => ({ id: o.id, firmaId: o.operatingCompanyId, name: o.name })),
+      );
+    });
+    return () => {
+      aktiv = false;
+    };
+  }, [art, stillePersonen]);
+
+  const stillgelegt = art === "abgabe" ? (stillePersonen ?? []) : [];
   const ort = (id: string) => stamm.orte.find((o) => o.id === id) ?? null;
+  const ortName = (id: string) => ort(id)?.name ?? stillgelegt.find((o) => o.id === id)?.name ?? null;
   const betragCents = eurosToCents(betrag);
 
   function artWaehlen(a: UmbuchungWahl) {
@@ -132,11 +152,11 @@ function Formular({
     onFertig();
   }
 
-  const von = ort(vonId);
-  const nach = ort(nachId);
+  const von = vonId ? ortName(vonId) : null;
+  const nach = nachId ? ortName(nachId) : null;
   const vorschau =
     betragCents !== null && betragCents > 0 && (von || nach)
-      ? `${euroText(betragCents)} von ${von?.name ?? "außerhalb"} nach ${nach?.name ?? "außerhalb"}`
+      ? `${euroText(betragCents)} von ${von ?? "außerhalb"} nach ${nach ?? "außerhalb"}`
       : null;
 
   return (
@@ -155,7 +175,15 @@ function Formular({
       <div className="akte-dialog-zeile">
         <label className="akte-dialog-feld">
           Von
-          <OrtAuswahl orte={stamm.orte} firmen={stamm.firmen} wert={vonId} onWert={setVonId} leer={AUSSEN} disabled={beschaeftigt} />
+          <OrtAuswahl
+            orte={stamm.orte}
+            firmen={stamm.firmen}
+            wert={vonId}
+            onWert={setVonId}
+            leer={AUSSEN}
+            stillgelegt={stillgelegt}
+            disabled={beschaeftigt}
+          />
         </label>
         <label className="akte-dialog-feld">
           Nach

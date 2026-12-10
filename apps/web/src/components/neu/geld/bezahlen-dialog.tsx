@@ -18,10 +18,27 @@ import { berlinDateString } from "@/lib/berlin-date";
 import { centsToEuroInputValue, eurosToCents } from "@/lib/work-ui";
 import { einzelnBezahlen, sammelBezahlen, useGeldStamm, vorschlagLaden, type GeldStamm, type Vorschlag } from "./geld-api";
 import { FirmaAuswahl, OrtAuswahl, PersonAuswahl, StammHinweis } from "./geld-felder";
-import { ortVorauswahl, sammelSumme, teileAusEingabe, vorschussHinweis, zuordnungAusEingabe } from "./geld-logik";
+import {
+  bearbeitungNachVorschlag,
+  eingabenAusVorschlag,
+  einzelnEntscheid,
+  OHNE_BEARBEITUNG,
+  ortVorauswahl,
+  sammelSumme,
+  teileAusEingabe,
+  vorschussHinweis,
+  zuordnungAusEingabe,
+  type Bearbeitung,
+} from "./geld-logik";
 
 type Modus = "einzeln" | "sammel";
-type VorschlagZustand = { art: "aus" } | { art: "laden" } | { art: "fehler"; meldung: string } | ({ art: "fertig" } & Vorschlag);
+/** Wofür der Vorschlag geladen wurde; passt er nicht mehr zum Formular, ist er veraltet. */
+type VorschlagFuer = { personId: string; firmaId: string; betragCents: number | null };
+type VorschlagZustand =
+  | { art: "aus" }
+  | { art: "laden" }
+  | { art: "fehler"; meldung: string; fuer: VorschlagFuer }
+  | ({ art: "fertig"; fuer: VorschlagFuer } & Vorschlag);
 
 const TEILE_MAX = 50;
 /** Geldort-Vorauswahl beim Bezahlen: Barkasse, dann Bank. */
@@ -34,7 +51,9 @@ const ORT_ARTEN = ["bar", "bank"] as const;
  * änderbaren Beträgen, darunter „davon Vorschuss“. „Einer erhält für
  * mehrere“: Empfänger, Firma, Geldort, Datum und Zeilen Person plus Betrag
  * mit Summe; jede Person bekommt ihre eigene, automatisch verteilte
- * Auszahlung. Schreibt über `POST /api/v1/geld/auszahlung`. `stamm` fehlt,
+ * Auszahlung. „Eine Person“ bucht nur mit fertigem Vorschlag für genau diese
+ * Person, Firma und diesen Betrag (`einzelnEntscheid`); scheitert das Laden,
+ * nur nach ausdrücklichem Häkchen „Ohne Zuordnung als Vorschuss buchen“. Schreibt über `POST /api/v1/geld/auszahlung`. `stamm` fehlt,
  * wenn der Dialog von woanders kommt: dann lädt er Firmen, Geldorte und
  * Personen selbst.
  */
@@ -110,8 +129,11 @@ function Formular({
   const [personId, setPersonId] = useState(person ?? "");
   const [betrag, setBetrag] = useState("");
   const [vorschlag, setVorschlag] = useState<VorschlagZustand>({ art: "aus" });
-  const [eingaben, setEingaben] = useState<Record<string, string>>({});
-  const [bearbeitet, setBearbeitet] = useState(false);
+  const [bearbeitung, setBearbeitung] = useState<Bearbeitung>(OHNE_BEARBEITUNG);
+  const [ohneZuordnung, setOhneZuordnung] = useState(false);
+  const [neuVersuch, setNeuVersuch] = useState(0);
+  const eingaben = bearbeitung.werte;
+  const bearbeitet = bearbeitung.bearbeitet;
 
   // Mehrere
   const [empfaengerId, setEmpfaengerId] = useState(person ?? "");
@@ -133,30 +155,33 @@ function Formular({
   }, [stamm.orte, firmaId, ortBearbeitet]);
 
   // Offene Forderungen und Vorschlag laden (verzögert, damit nicht jede Ziffer fragt).
+  // Ein fertiger Vorschlag bleibt sichtbar, bis der neue da ist; auszahlen geht
+  // erst wieder, wenn er zu Person, Firma und Betrag passt.
   useEffect(() => {
     if (modus !== "einzeln" || !personId || !firmaId) {
       setVorschlag({ art: "aus" });
       return;
     }
+    setVorschlag((v) => (v.art === "fertig" ? v : { art: "laden" }));
+    const fuer: VorschlagFuer = { personId, firmaId, betragCents };
     const abbruch = new AbortController();
     const t = window.setTimeout(async () => {
-      setVorschlag((v) => (v.art === "fertig" ? v : { art: "laden" }));
       const r = await vorschlagLaden(personId, firmaId, betragCents, abbruch.signal);
       if (abbruch.signal.aborted) return;
-      setVorschlag(r.ok ? { art: "fertig", ...r.data } : { art: "fehler", meldung: r.message });
+      if (r.ok) {
+        setVorschlag({ art: "fertig", fuer, ...r.data });
+        // Nur der Betrag kann sich seit der letzten Bearbeitung geändert haben
+        // (Person, Firma und Modus setzen sie zurück): passende Eingaben bleiben.
+        setBearbeitung((alt) => bearbeitungNachVorschlag(alt, betragCents, r.data));
+      } else {
+        setVorschlag({ art: "fehler", meldung: r.message, fuer });
+      }
     }, 300);
     return () => {
       window.clearTimeout(t);
       abbruch.abort();
     };
-  }, [modus, personId, firmaId, betragCents]);
-
-  // Eingaben aus dem Vorschlag, solange niemand sie geändert hat.
-  useEffect(() => {
-    if (vorschlag.art !== "fertig" || bearbeitet) return;
-    const aus = new Map((vorschlag.verteilung?.zuordnungen ?? []).map((z) => [z.forderungId, z.betragCents]));
-    setEingaben(Object.fromEntries(vorschlag.forderungen.map((f) => [f.id, aus.has(f.id) ? centsToEuroInputValue(aus.get(f.id)) : ""])));
-  }, [vorschlag, bearbeitet]);
+  }, [modus, personId, firmaId, betragCents, neuVersuch]);
 
   const forderungen = vorschlag.art === "fertig" ? vorschlag.forderungen : [];
   const offenSumme = forderungen.reduce((s, f) => s + f.offenCents, 0);
@@ -170,10 +195,34 @@ function Formular({
   const summeMehrere = sammelSumme(zeilen.map((z) => z.betrag));
   const knopfBetrag = modus === "einzeln" ? (betragCents ?? 0) : summeMehrere;
 
+  const aktuell =
+    (vorschlag.art === "fertig" || vorschlag.art === "fehler") &&
+    vorschlag.fuer.personId === personId &&
+    vorschlag.fuer.firmaId === firmaId &&
+    vorschlag.fuer.betragCents === betragCents;
+  const entscheid = einzelnEntscheid({
+    stand: vorschlag.art,
+    aktuell,
+    betragCents,
+    forderungen: forderungen.map((f) => ({ id: f.id, offenCents: f.offenCents })),
+    bearbeitung,
+    ohneZuordnung,
+  });
+  const gesperrt = modus === "einzeln" && !entscheid.darf;
+
+  /** Neue Person, Firma oder neuer Modus: eigene Eingaben und Häkchen gelten nicht mehr. */
   function neuePersonOderFirma() {
-    setBearbeitet(false);
-    setEingaben({});
+    setBearbeitung(OHNE_BEARBEITUNG);
+    setOhneZuordnung(false);
     setVorschlag({ art: "aus" });
+  }
+
+  function eingabeAendern(forderungId: string, wert: string) {
+    setBearbeitung((b) => ({ werte: { ...b.werte, [forderungId]: wert }, bearbeitet: true }));
+  }
+
+  function vorschlagUebernehmen() {
+    if (vorschlag.art === "fertig") setBearbeitung({ werte: eingabenAusVorschlag(vorschlag), bearbeitet: false });
   }
 
   // Gegen Doppelklick: der Zustand kommt erst mit dem nächsten Rendern an.
@@ -190,7 +239,7 @@ function Formular({
     if (modus === "einzeln") {
       if (!personId) return setFehler("Bitte wähle eine Person.");
       if (betragCents === null) return setFehler("Bitte einen Betrag größer 0 eingeben, etwa 250,00.");
-      if (bearbeitet && zuordnung && !zuordnung.ok) return setFehler(zuordnung.fehler);
+      if (!entscheid.darf) return setFehler(entscheid.grund);
       setFehler(null);
       laeuft.current = true;
       setBeschaeftigt(true);
@@ -201,8 +250,9 @@ function Formular({
         datum,
         geldortId,
         notiz: notizText,
-        // Unverändert: der Server verteilt wie im Vorschlag (älteste zuerst).
-        ...(bearbeitet && zuordnung?.ok ? { zuordnungen: zuordnung.zuordnungen } : {}),
+        // null: der Server verteilt wie im Vorschlag (älteste zuerst). Leer nur
+        // ausdrücklich (alles auf 0 gesetzt oder Häkchen „Ohne Zuordnung“).
+        ...(entscheid.zuordnungen ? { zuordnungen: entscheid.zuordnungen } : {}),
       });
       laeuft.current = false;
       setBeschaeftigt(false);
@@ -278,6 +328,7 @@ function Formular({
           value={modus}
           onValueChange={(v) => {
             setModus(v as Modus);
+            neuePersonOderFirma();
             setFehler(null);
           }}
           disabled={beschaeftigt}
@@ -327,9 +378,25 @@ function Formular({
               </div>
             ) : null}
             {vorschlag.art === "fehler" ? (
-              <p className="akte-dialog-fehler" role="alert">
-                Offene Beträge konnten nicht geladen werden. {vorschlag.meldung}
-              </p>
+              <>
+                <div className="gs-summe-zeile">
+                  <p className="akte-dialog-fehler" role="alert">
+                    Offene Beträge konnten nicht geladen werden. {vorschlag.meldung}
+                  </p>
+                  <GlassButton type="button" size="sm" variant="ghost" onClick={() => setNeuVersuch((n) => n + 1)} disabled={beschaeftigt}>
+                    Erneut versuchen
+                  </GlassButton>
+                </div>
+                <label className="akte-dialog-schalter">
+                  <input type="checkbox" checked={ohneZuordnung} onChange={(e) => setOhneZuordnung(e.target.checked)} disabled={beschaeftigt} />
+                  Ohne Zuordnung als Vorschuss buchen
+                </label>
+                {ohneZuordnung && betragCents !== null ? (
+                  <p className="gs-vorschuss" role="status">
+                    {vorschussHinweis(betragCents)}
+                  </p>
+                ) : null}
+              </>
             ) : null}
             {vorschlag.art === "fertig" ? (
               forderungen.length === 0 ? (
@@ -359,10 +426,7 @@ function Formular({
                           placeholder="0,00"
                           autoComplete="off"
                           value={eingaben[f.id] ?? ""}
-                          onChange={(e) => {
-                            setBearbeitet(true);
-                            setEingaben((x) => ({ ...x, [f.id]: e.target.value }));
-                          }}
+                          onChange={(e) => eingabeAendern(f.id, e.target.value)}
                           disabled={beschaeftigt}
                         />
                       </li>
@@ -385,7 +449,7 @@ function Formular({
                         </GlassButton>
                       ) : null}
                       {bearbeitet ? (
-                        <GlassButton type="button" size="sm" variant="ghost" onClick={() => setBearbeitet(false)} disabled={beschaeftigt}>
+                        <GlassButton type="button" size="sm" variant="ghost" onClick={vorschlagUebernehmen} disabled={beschaeftigt}>
                           Vorschlag übernehmen
                         </GlassButton>
                       ) : null}
@@ -477,11 +541,21 @@ function Formular({
             {fehler}
           </p>
         ) : null}
+        {gesperrt && !entscheid.darf ? (
+          <p className="akte-dialog-hilfe" id={`${id}-grund`} aria-live="polite">
+            {entscheid.grund}
+          </p>
+        ) : null}
         <div className="akte-dialog-knoepfe">
           <GlassButton type="button" variant="ghost" onClick={onSchliessen} disabled={beschaeftigt}>
             Abbrechen
           </GlassButton>
-          <GlassButton type="submit" disabled={beschaeftigt} aria-busy={beschaeftigt || undefined}>
+          <GlassButton
+            type="submit"
+            disabled={beschaeftigt || gesperrt}
+            aria-busy={beschaeftigt || undefined}
+            aria-describedby={gesperrt ? `${id}-grund` : undefined}
+          >
             {beschaeftigt ? "Bucht …" : knopfBetrag > 0 ? `${euroText(knopfBetrag)} auszahlen` : "Auszahlen"}
           </GlassButton>
         </div>

@@ -123,3 +123,38 @@ describe("POST /api/v1/financial/bookings", () => {
     expect((await res2.json()).error.code).toBe("INAKTIV");
   });
 });
+
+describe("POST /api/v1/financial/bookings mit API-Schlüssel", () => {
+  const body = { type: "expense", operatingCompanyId: "oc-1", date: "2026-11-06", amount: "10" };
+  const schluessel = (apiKeyAccess: "read" | "full") =>
+    mocks.getAuthContext.mockResolvedValue({
+      userId: "usr-1",
+      workspaceId: "ws-1",
+      workspaceRole: "admin",
+      permissions: {},
+      authMethod: "api_key",
+      apiKeyAccess,
+    });
+  const senden = () =>
+    POST(
+      new NextRequest("https://crm.test/api/v1/financial/bookings", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      }),
+    );
+
+  it("Nur-Lese-Schlüssel: 403, nichts gebucht", async () => {
+    schluessel("read");
+    const res = await senden();
+    expect(res.status).toBe(403);
+    expect((await res.json()).error).toEqual({ code: "FORBIDDEN", message: "Nur-Lese-Schlüssel darf keine Buchungen anlegen." });
+    expect(mocks.createCompanyBooking).not.toHaveBeenCalled();
+  });
+
+  it("voller Schlüssel bucht", async () => {
+    schluessel("full");
+    expect((await senden()).status).toBe(201);
+    expect(mocks.createCompanyBooking).toHaveBeenCalledTimes(1);
+  });
+});

@@ -1,5 +1,5 @@
 import { NextRequest } from "next/server";
-import { getAuthContext, unauthorized, badRequest, success } from "@/lib/api-utils";
+import { getAuthContext, unauthorized, badRequest, forbidden, isReadOnlyApiKey, success } from "@/lib/api-utils";
 import { ZAHLUNGSART_FEHLER, zahlungsartAus } from "@/lib/zahlungsart";
 import {
   createCompanyBooking,
@@ -93,6 +93,7 @@ async function dealExists(workspaceId: string, dealRecordId: string): Promise<bo
 export async function POST(req: NextRequest) {
   const ctx = await getAuthContext(req);
   if (!ctx) return unauthorized(req);
+  if (isReadOnlyApiKey(ctx)) return forbidden("Nur-Lese-Schlüssel darf keine Buchungen anlegen.");
 
   const body = await req.json();
   const {

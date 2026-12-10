@@ -99,13 +99,6 @@ export function umbuchungStornieren(id: string): Promise<ApiAntwort<{ id: string
   return apiAufruf("/api/v1/geld/umbuchung", jsonAufruf("POST", { aktion: "stornieren", id }));
 }
 
-/**
- * Die Route für Firmenbuchungen (`POST /api/v1/financial/bookings`) nimmt
- * einen Geldort an (geprüft wie bei Ausgaben am Auftrag). Damit geht der
- * Geldort auch bei Ausgaben ohne Auftrag mit.
- */
-export const FIRMENBUCHUNG_MIT_GELDORT = true;
-
 export interface AusgabeEingabe {
   betragCents: number;
   kategorie: string;
@@ -118,7 +111,11 @@ export interface AusgabeEingabe {
   beleg: { datei: string; name: string } | null;
 }
 
-/** Ausgabe mit Auftrag über die Auftragsausgaben, ohne Auftrag als Firmenbuchung. */
+/**
+ * Ausgabe mit Auftrag über die Auftragsausgaben, ohne Auftrag als
+ * Firmenbuchung (`POST /api/v1/financial/bookings`). Beide nehmen den
+ * Geldort an und prüfen ihn (Workspace, aktiv).
+ */
 export function ausgabeBuchen(e: AusgabeEingabe): Promise<ApiAntwort<{ id: string }>> {
   const amount = (e.betragCents / 100).toFixed(2);
   if (e.dealId) {
@@ -144,7 +141,7 @@ export function ausgabeBuchen(e: AusgabeEingabe): Promise<ApiAntwort<{ id: strin
       category: e.kategorie,
       description: e.beschreibung,
       ...(e.beleg ? { receiptFile: e.beleg.datei, receiptName: e.beleg.name } : {}),
-      ...(FIRMENBUCHUNG_MIT_GELDORT && e.geldortId ? { geldortId: e.geldortId } : {}),
+      ...(e.geldortId ? { geldortId: e.geldortId } : {}),
     }),
   );
 }

@@ -6,7 +6,7 @@
  */
 import { euroText } from "@/lib/anzeige";
 import type { Bewegung, BewegungArt, GeldortAnsicht, GeldortArt, UmbuchungArt } from "@/lib/geldorte";
-import { eurosToCents } from "@/lib/work-ui";
+import { centsToEuroInputValue, eurosToCents } from "@/lib/work-ui";
 
 // ─── Reiter und Filter ────────────────────────────────────────────────────────
 
@@ -74,22 +74,32 @@ export function tageZurueck(tag: string, tage: number): string {
 export type Richtung = "rein" | "raus" | "intern";
 
 /**
- * Sicht auf eine Bewegung: mit Geldortfilter aus Sicht dieses Orts, sonst
+ * Sicht auf eine Bewegung. Einnahme, Ausgabe und Auszahlung nach Art und
+ * `umkehr`: Einnahme rein, Ausgabe und Auszahlung raus, eine Umkehr (Storno,
+ * Gegenzeile) dreht das. Das gilt auch ohne Geldort; mit Geldort ist es
+ * dieselbe Richtung wie am Ort, weil der Dienst beides aus demselben
+ * Vorzeichen setzt. Umbuchung: mit Geldortfilter aus Sicht dieses Orts, sonst
  * nach den gesetzten Orten (nur nach: rein, nur von: raus, beide: intern).
- * Ohne Geldort entscheidet die Art (Einnahme rein, sonst raus).
  */
 export function richtung(b: Bewegung, geldortFilter: string | null): Richtung {
+  if (b.art !== "umbuchung") {
+    const rein = b.art === "einnahme" ? !b.umkehr : !!b.umkehr;
+    return rein ? "rein" : "raus";
+  }
   if (geldortFilter) {
     if (b.nachGeldortId === geldortFilter) return "rein";
     if (b.vonGeldortId === geldortFilter) return "raus";
   }
   if (b.vonGeldortId && b.nachGeldortId) return "intern";
   if (b.nachGeldortId) return "rein";
-  if (b.vonGeldortId) return "raus";
-  return b.art === "einnahme" ? "rein" : "raus";
+  // Umbuchung ohne beide Orte gibt es nicht (Prüfung ORT_FEHLT).
+  return "raus";
 }
 
-/** Einnahme +, Ausgabe und Auszahlung −, Umbuchung je nach Filter (zwischen zwei Orten ohne Filter +). */
+/**
+ * Einnahme + außer bei `umkehr`, Ausgabe und Auszahlung − außer bei `umkehr`,
+ * Umbuchung je nach Filter (zwischen zwei Orten ohne Filter +).
+ */
 export function betragMitVorzeichen(b: Bewegung, geldortFilter: string | null): number {
   return richtung(b, geldortFilter) === "raus" ? -b.betragCents : b.betragCents;
 }
@@ -117,9 +127,10 @@ export function summen(liste: readonly Bewegung[], geldortFilter: string | null)
 
 /**
  * Zeilen mit gleicher `sammelId` werden eine Zeile an der Stelle der ersten:
- * id der ersten Zeile (damit lädt die Route die ganze Gruppe), Betrag als
- * Summe mit Richtung (Gegenzeilen mindern), Namen zusammen. Eine Gruppe mit
- * nur einer Zeile bleibt unverändert.
+ * id der ersten Zeile, die keine Gegenzeile ist (damit lädt die Route die
+ * ganze Gruppe; für Gegenzeilen antwortet sie 404), Betrag als Summe mit
+ * Richtung (Gegenzeilen mindern, auch ohne Geldort), Namen zusammen. Eine
+ * Gruppe mit nur einer Zeile bleibt unverändert.
  */
 export function gruppiereSammel(liste: readonly Bewegung[]): Bewegung[] {
   const gruppen = new Map<string, Bewegung[]>();
@@ -138,14 +149,16 @@ export function gruppiereSammel(liste: readonly Bewegung[]): Bewegung[] {
     }
     if (g[0] !== b) continue;
     const ort = g.find((x) => x.vonGeldortId)?.vonGeldortId ?? g.find((x) => x.nachGeldortId)?.nachGeldortId ?? null;
-    // Auszahlung fließt aus dem Ort: raus positiv gezählt, Gegenzeilen (nach) abgezogen.
-    const raus = g.reduce((s, x) => s + (x.vonGeldortId || !x.nachGeldortId ? x.betragCents : -x.betragCents), 0);
+    // Auszahlung fließt aus dem Ort: raus positiv gezählt, Gegenzeilen (umkehr) abgezogen.
+    const raus = g.reduce((s, x) => s + (richtung(x, null) === "raus" ? x.betragCents : -x.betragCents), 0);
     const namen = [...new Set(g.map((x) => x.employeeName?.trim()).filter((n): n is string => !!n))];
     out.push({
       ...b,
+      id: (g.find((x) => !x.umkehr) ?? b).id,
       betragCents: Math.abs(raus),
       vonGeldortId: raus >= 0 ? ort : null,
       nachGeldortId: raus >= 0 ? null : ort,
+      umkehr: raus < 0,
       employeeId: null,
       employeeName: namen.join(", ") || null,
       dealId: null,
@@ -156,9 +169,12 @@ export function gruppiereSammel(liste: readonly Bewegung[]): Bewegung[] {
   return out;
 }
 
-/** Aufklappbar: Auszahlungen (auch gesammelte) laden ihre Zuordnung. */
+/**
+ * Aufklappbar: Auszahlungen (auch gesammelte) laden ihre Zuordnung. Eine
+ * Gegenzeile hat keine eigene Zuordnung (die Route antwortet 404).
+ */
 export function istAufklappbar(b: Bewegung): boolean {
-  return b.art === "auszahlung" || !!b.sammelId;
+  return (b.art === "auszahlung" || !!b.sammelId) && !b.umkehr;
 }
 
 /**
@@ -329,6 +345,101 @@ export function zuordnungAusEingabe(
   }
   if (summe > betragCents) return { ok: false, fehler: "Die Zuordnungen sind zusammen höher als die Auszahlung." };
   return { ok: true, zuordnungen, vorschussCents: betragCents - summe };
+}
+
+/** Eingaben der Zuordnungsliste, wie der Vorschlag sie verteilt (leer = 0). */
+export function eingabenAusVorschlag(v: {
+  forderungen: readonly { id: string }[];
+  verteilung: { zuordnungen: readonly { forderungId: string; betragCents: number }[] } | null;
+}): Record<string, string> {
+  const aus = new Map((v.verteilung?.zuordnungen ?? []).map((z) => [z.forderungId, z.betragCents]));
+  return Object.fromEntries(v.forderungen.map((f) => [f.id, aus.has(f.id) ? centsToEuroInputValue(aus.get(f.id)) : ""]));
+}
+
+export interface Bearbeitung {
+  /** Eingabe je Forderung in Euro. */
+  werte: Record<string, string>;
+  /** Von Hand geändert: dann gehen die Zuordnungen ausdrücklich an den Server. */
+  bearbeitet: boolean;
+}
+
+export const OHNE_BEARBEITUNG: Bearbeitung = { werte: {}, bearbeitet: false };
+
+/**
+ * Ein neuer Vorschlag ist da (Person und Firma gleich, nur der Betrag neu;
+ * bei neuer Person, Firma oder Modus ist die Bearbeitung vorher schon
+ * zurückgesetzt). Eigene Eingaben bleiben, wenn sie zum neuen Betrag und den
+ * neuen offenen Beträgen noch passen; sonst gilt der neue Vorschlag. Ohne
+ * Betrag passt nichts.
+ */
+export function bearbeitungNachVorschlag(
+  alt: Bearbeitung,
+  betragCents: number | null,
+  v: {
+    forderungen: readonly { id: string; offenCents: number }[];
+    verteilung: { zuordnungen: readonly { forderungId: string; betragCents: number }[] } | null;
+  },
+): Bearbeitung {
+  if (alt.bearbeitet && betragCents !== null) {
+    const z = zuordnungAusEingabe(
+      betragCents,
+      v.forderungen.map((f) => ({ forderungId: f.id, offenCents: f.offenCents, eingabe: alt.werte[f.id] ?? "" })),
+    );
+    if (z.ok) return alt;
+  }
+  return { werte: eingabenAusVorschlag(v), bearbeitet: false };
+}
+
+/** Stand des Vorschlags im Bezahlen-Dialog. */
+export type VorschlagStand = "aus" | "laden" | "fehler" | "fertig";
+
+export interface EinzelnLage {
+  stand: VorschlagStand;
+  /** Geladener Vorschlag (oder Fehler) gehört zu Person, Firma und Betrag im Formular. */
+  aktuell: boolean;
+  betragCents: number | null;
+  /** Offene Forderungen des Vorschlags (nur bei „fertig“). */
+  forderungen: readonly { id: string; offenCents: number }[];
+  bearbeitung: Bearbeitung;
+  /** Häkchen „Ohne Zuordnung als Vorschuss buchen“ (zählt nur bei „fehler“). */
+  ohneZuordnung: boolean;
+}
+
+export type EinzelnEntscheid =
+  | { darf: false; grund: string }
+  /** `zuordnungen` null: der Server verteilt wie im Vorschlag; leer: alles Vorschuss. */
+  | { darf: true; zuordnungen: { forderungId: string; betragCents: number }[] | null };
+
+export const BEZAHLEN_GRUND = {
+  aus: "Wähl Person und Firma, dann siehst du, was offen ist.",
+  laden: "Offene Beträge werden geladen, gleich kannst du auszahlen.",
+  fehler: "Offene Beträge fehlen. Lade sie neu oder buch bewusst ohne Zuordnung.",
+  betrag: "Trag oben den Betrag ein.",
+} as const;
+
+/**
+ * Darf „Eine Person“ auszahlen, und was geht an den Server? Nur mit einem
+ * fertigen Vorschlag für genau diese Person, Firma und diesen Betrag; nie mit
+ * still leerer Zuordnung. Ist das Laden gescheitert, nur mit Häkchen „Ohne
+ * Zuordnung“ (dann ausdrücklich `[]`). Unverändert lässt der Dialog den
+ * Server verteilen (gleiche Regel wie der Vorschlag, ohne Forderungen wird
+ * alles Vorschuss), von Hand geändert gehen die geprüften Zuordnungen mit.
+ */
+export function einzelnEntscheid(l: EinzelnLage): EinzelnEntscheid {
+  if (l.stand === "aus") return { darf: false, grund: BEZAHLEN_GRUND.aus };
+  if (l.stand === "laden" || !l.aktuell) return { darf: false, grund: BEZAHLEN_GRUND.laden };
+  if (l.stand === "fehler") {
+    if (!l.ohneZuordnung) return { darf: false, grund: BEZAHLEN_GRUND.fehler };
+    if (l.betragCents === null) return { darf: false, grund: BEZAHLEN_GRUND.betrag };
+    return { darf: true, zuordnungen: [] };
+  }
+  if (l.betragCents === null) return { darf: false, grund: BEZAHLEN_GRUND.betrag };
+  if (!l.bearbeitung.bearbeitet) return { darf: true, zuordnungen: null };
+  const z = zuordnungAusEingabe(
+    l.betragCents,
+    l.forderungen.map((f) => ({ forderungId: f.id, offenCents: f.offenCents, eingabe: l.bearbeitung.werte[f.id] ?? "" })),
+  );
+  return z.ok ? { darf: true, zuordnungen: z.zuordnungen } : { darf: false, grund: z.fehler };
 }
 
 /** Summe der lesbaren Beträge (Sammelauszahlung). */

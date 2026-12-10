@@ -5,8 +5,15 @@ import {
   betragMitVorzeichen,
   betragText,
   bewegungenSuche,
+  BEZAHLEN_GRUND,
+  bearbeitungNachVorschlag,
+  einzelnEntscheid,
+  eingabenAusVorschlag,
   gruppiereSammel,
+  istAufklappbar,
   istStornierbar,
+  OHNE_BEARBEITUNG,
+  type EinzelnLage,
   orteNachFirma,
   ortText,
   ortVorauswahl,
@@ -37,6 +44,7 @@ const b = (x: Partial<Bewegung> = {}): Bewegung => ({
   employeeName: null,
   beleg: null,
   sammelId: null,
+  umkehr: false,
   ...x,
 });
 
@@ -63,12 +71,41 @@ describe("richtung und betragMitVorzeichen", () => {
   });
 
   it("Storno einer Einnahme fließt aus dem Geldort: −", () => {
-    expect(betragMitVorzeichen(b({ vonGeldortId: "bank", nachGeldortId: null }), null)).toBe(-10000);
+    expect(betragMitVorzeichen(b({ vonGeldortId: "bank", nachGeldortId: null, umkehr: true }), null)).toBe(-10000);
   });
 
   it("ohne Geldort entscheidet die Art", () => {
     expect(betragMitVorzeichen(b({ nachGeldortId: null }), null)).toBe(10000);
     expect(betragMitVorzeichen(b({ art: "ausgabe", nachGeldortId: null }), null)).toBe(-10000);
+    expect(betragMitVorzeichen(b({ art: "auszahlung", nachGeldortId: null }), null)).toBe(-10000);
+  });
+
+  it("ohne Geldort dreht umkehr das Vorzeichen (Storno, Gegenzeile)", () => {
+    const ohne = { vonGeldortId: null, nachGeldortId: null, umkehr: true };
+    expect(betragMitVorzeichen(b(ohne), null)).toBe(-10000);
+    expect(betragText(b(ohne), null)).toBe("−100 €");
+    expect(betragMitVorzeichen(b({ ...ohne, art: "ausgabe" }), null)).toBe(10000);
+    expect(betragMitVorzeichen(b({ ...ohne, art: "auszahlung" }), null)).toBe(10000);
+    expect(betragText(b({ ...ohne, art: "auszahlung" }), null)).toBe("+100 €");
+  });
+
+  it("mit Geldort dasselbe Vorzeichen wie aus der Richtung am Ort (normal und umgekehrt, mit und ohne Filter)", () => {
+    // Wie der Dienst sie liefert: Normalfall und Umkehr aus demselben Vorzeichen.
+    const faelle: [Partial<Bewegung>, number][] = [
+      [{ art: "einnahme", vonGeldortId: null, nachGeldortId: "bank", umkehr: false }, 10000],
+      [{ art: "einnahme", vonGeldortId: "bank", nachGeldortId: null, umkehr: true }, -10000],
+      [{ art: "ausgabe", vonGeldortId: "bar", nachGeldortId: null, umkehr: false }, -10000],
+      [{ art: "ausgabe", vonGeldortId: null, nachGeldortId: "bar", umkehr: true }, 10000],
+      [{ art: "auszahlung", vonGeldortId: "bar", nachGeldortId: null, umkehr: false }, -10000],
+      [{ art: "auszahlung", vonGeldortId: null, nachGeldortId: "bar", umkehr: true }, 10000],
+    ];
+    for (const [x, erwartet] of faelle) {
+      const ort = (x.vonGeldortId ?? x.nachGeldortId) as string;
+      expect(betragMitVorzeichen(b(x), null)).toBe(erwartet);
+      expect(betragMitVorzeichen(b(x), ort)).toBe(erwartet);
+      // Alte Regel: nach dem Ort rein, von dem Ort raus.
+      expect(Math.sign(erwartet)).toBe(x.nachGeldortId ? 1 : -1);
+    }
   });
 
   it("Umbuchung je nach Filter", () => {
@@ -133,15 +170,35 @@ describe("gruppiereSammel", () => {
   it("eine Gegenzeile in der Gruppe mindert die Summe", () => {
     const g = gruppiereSammel([
       b({ id: "a1", art: "auszahlung", vonGeldortId: "bar", nachGeldortId: null, betragCents: 20000, sammelId: "s", employeeName: "Ali" }),
-      b({ id: "a2", art: "auszahlung", vonGeldortId: null, nachGeldortId: "bar", betragCents: 5000, sammelId: "s", employeeName: "Ali" }),
+      b({ id: "a2", art: "auszahlung", vonGeldortId: null, nachGeldortId: "bar", betragCents: 5000, sammelId: "s", employeeName: "Ali", umkehr: true }),
     ]);
     expect(g).toHaveLength(1);
-    expect(g[0]).toMatchObject({ betragCents: 15000, vonGeldortId: "bar", nachGeldortId: null, employeeName: "Ali" });
+    expect(g[0]).toMatchObject({ betragCents: 15000, vonGeldortId: "bar", nachGeldortId: null, employeeName: "Ali", umkehr: false });
+  });
+
+  it("ohne Geldort mindert die Gegenzeile auch; id ist die erste Zeile, die keine Gegenzeile ist", () => {
+    const g = gruppiereSammel([
+      b({ id: "a0", art: "auszahlung", vonGeldortId: null, nachGeldortId: null, betragCents: 5000, sammelId: "s", employeeName: "Ali", umkehr: true }),
+      b({ id: "a1", art: "auszahlung", vonGeldortId: null, nachGeldortId: null, betragCents: 20000, sammelId: "s", employeeName: "Ali" }),
+    ]);
+    expect(g).toHaveLength(1);
+    expect(g[0]).toMatchObject({ id: "a1", betragCents: 15000, umkehr: false });
+    expect(betragMitVorzeichen(g[0], null)).toBe(-15000);
+    expect(istAufklappbar(g[0])).toBe(true);
   });
 
   it("lässt Zeilen ohne sammelId und einzelne Sammelzeilen unverändert", () => {
     const einzeln = b({ id: "a1", art: "auszahlung", sammelId: "s", text: "Auszahlung an Ali" });
     expect(gruppiereSammel([b(), einzeln])).toEqual([b(), einzeln]);
+  });
+});
+
+describe("istAufklappbar", () => {
+  it("Auszahlung ja, ihre Gegenzeile nein, andere Arten nein", () => {
+    expect(istAufklappbar(b({ art: "auszahlung" }))).toBe(true);
+    expect(istAufklappbar(b({ art: "auszahlung", umkehr: true }))).toBe(false);
+    expect(istAufklappbar(b())).toBe(false);
+    expect(istAufklappbar(b({ art: "umbuchung" }))).toBe(false);
   });
 });
 
@@ -159,8 +216,9 @@ describe("istStornierbar", () => {
   it("Storno-Zeile: nein", () => {
     expect(istStornierbar(umb({ umbuchungArt: "storno", text: "Storno: Einzahlung" }))).toBe(false);
   });
-  it("schon storniert: nein", () => {
+  it("schon storniert: nein (auch das stornierte Original einer Notiz „Storno …“)", () => {
     expect(istStornierbar(umb({ storniert: true }))).toBe(false);
+    expect(istStornierbar(umb({ umbuchungArt: "sonstiges", text: "Sonstiges: Storno vom Montag", storniert: true }))).toBe(false);
   });
   it("ohne Umbuchungsart oder keine Umbuchung: nein", () => {
     expect(istStornierbar(umb({ umbuchungArt: null }))).toBe(false);
@@ -360,5 +418,126 @@ describe("ortVorauswahl", () => {
     expect(ortVorauswahl(orte, "c", ["bar"])).toBe("cbank");
     expect(ortVorauswahl(orte, "x", ["bar"])).toBe("");
     expect(ortVorauswahl(orte, null, ["bank"])).toBe("bank");
+  });
+});
+
+describe("summen mit umkehr ohne Geldort", () => {
+  it("Storno einer Zahlung ohne Geldort zählt raus, Gegenzeile einer Auszahlung rein", () => {
+    const liste = [
+      b({ id: "p1", nachGeldortId: null, betragCents: 30000 }),
+      b({ id: "p2", nachGeldortId: null, betragCents: 5000, umkehr: true }),
+      b({ id: "a1", art: "auszahlung", nachGeldortId: null, betragCents: 20000 }),
+      b({ id: "a2", art: "auszahlung", nachGeldortId: null, betragCents: 20000, umkehr: true }),
+    ];
+    expect(summen(liste, null)).toEqual({ reinCents: 50000, rausCents: 25000 });
+  });
+});
+
+describe("Bezahlen: Vorschlag und eigene Eingaben", () => {
+  const vorschlag = {
+    forderungen: [
+      { id: "f1", offenCents: 20000 },
+      { id: "f2", offenCents: 15000 },
+    ],
+    verteilung: { zuordnungen: [{ forderungId: "f1", betragCents: 20000 }, { forderungId: "f2", betragCents: 5000 }] },
+  };
+
+  it("eingabenAusVorschlag: Beträge der Verteilung, sonst leer", () => {
+    expect(eingabenAusVorschlag(vorschlag)).toEqual({ f1: "200,00", f2: "50,00" });
+    expect(eingabenAusVorschlag({ ...vorschlag, verteilung: null })).toEqual({ f1: "", f2: "" });
+  });
+
+  it("nicht bearbeitet: immer der neue Vorschlag", () => {
+    expect(bearbeitungNachVorschlag({ werte: { f1: "1" }, bearbeitet: false }, 25000, vorschlag)).toEqual({
+      werte: { f1: "200,00", f2: "50,00" },
+      bearbeitet: false,
+    });
+  });
+
+  it("nur der Betrag ist neu und die Eingaben passen noch: sie bleiben", () => {
+    const alt = { werte: { f1: "", f2: "150" }, bearbeitet: true };
+    expect(bearbeitungNachVorschlag(alt, 15000, vorschlag)).toBe(alt);
+    expect(bearbeitungNachVorschlag(alt, 40000, vorschlag)).toBe(alt);
+  });
+
+  it("passen nicht mehr (über dem Betrag, über offen, unlesbar, kein Betrag): neuer Vorschlag", () => {
+    const neu = { werte: { f1: "200,00", f2: "50,00" }, bearbeitet: false };
+    expect(bearbeitungNachVorschlag({ werte: { f2: "150" }, bearbeitet: true }, 10000, vorschlag)).toEqual(neu);
+    expect(bearbeitungNachVorschlag({ werte: { f2: "160" }, bearbeitet: true }, 25000, vorschlag)).toEqual(neu);
+    expect(bearbeitungNachVorschlag({ werte: { f2: "x" }, bearbeitet: true }, 25000, vorschlag)).toEqual(neu);
+    expect(bearbeitungNachVorschlag({ werte: { f2: "10" }, bearbeitet: true }, null, { ...vorschlag, verteilung: null })).toEqual({
+      werte: { f1: "", f2: "" },
+      bearbeitet: false,
+    });
+  });
+});
+
+describe("einzelnEntscheid (Stand × bearbeitet × Häkchen)", () => {
+  const forderungen = [
+    { id: "f1", offenCents: 20000 },
+    { id: "f2", offenCents: 15000 },
+  ];
+  const lage = (x: Partial<EinzelnLage> = {}): EinzelnLage => ({
+    stand: "fertig",
+    aktuell: true,
+    betragCents: 25000,
+    forderungen,
+    bearbeitung: OHNE_BEARBEITUNG,
+    ohneZuordnung: false,
+    ...x,
+  });
+  const bearbeitet = { werte: { f1: "100", f2: "" }, bearbeitet: true };
+
+  it("aus, laden, nicht aktuell: nie, egal ob bearbeitet oder Häkchen", () => {
+    for (const bearbeitung of [OHNE_BEARBEITUNG, bearbeitet]) {
+      for (const ohneZuordnung of [false, true]) {
+        expect(einzelnEntscheid(lage({ stand: "aus", bearbeitung, ohneZuordnung }))).toEqual({ darf: false, grund: BEZAHLEN_GRUND.aus });
+        expect(einzelnEntscheid(lage({ stand: "laden", bearbeitung, ohneZuordnung }))).toEqual({ darf: false, grund: BEZAHLEN_GRUND.laden });
+        expect(einzelnEntscheid(lage({ aktuell: false, bearbeitung, ohneZuordnung }))).toEqual({ darf: false, grund: BEZAHLEN_GRUND.laden });
+        expect(einzelnEntscheid(lage({ stand: "fehler", aktuell: false, bearbeitung, ohneZuordnung }))).toEqual({
+          darf: false,
+          grund: BEZAHLEN_GRUND.laden,
+        });
+      }
+    }
+  });
+
+  it("fehler ohne Häkchen: nie; mit Häkchen ausdrücklich leere Zuordnung", () => {
+    for (const bearbeitung of [OHNE_BEARBEITUNG, bearbeitet]) {
+      expect(einzelnEntscheid(lage({ stand: "fehler", bearbeitung }))).toEqual({ darf: false, grund: BEZAHLEN_GRUND.fehler });
+      expect(einzelnEntscheid(lage({ stand: "fehler", bearbeitung, ohneZuordnung: true }))).toEqual({ darf: true, zuordnungen: [] });
+    }
+    expect(einzelnEntscheid(lage({ stand: "fehler", ohneZuordnung: true, betragCents: null }))).toEqual({
+      darf: false,
+      grund: BEZAHLEN_GRUND.betrag,
+    });
+  });
+
+  it("fertig, nicht bearbeitet: Server verteilt (auch ohne offene Forderungen, dann Vorschuss); Häkchen zählt nicht", () => {
+    expect(einzelnEntscheid(lage())).toEqual({ darf: true, zuordnungen: null });
+    expect(einzelnEntscheid(lage({ ohneZuordnung: true }))).toEqual({ darf: true, zuordnungen: null });
+    expect(einzelnEntscheid(lage({ forderungen: [] }))).toEqual({ darf: true, zuordnungen: null });
+    expect(einzelnEntscheid(lage({ betragCents: null }))).toEqual({ darf: false, grund: BEZAHLEN_GRUND.betrag });
+  });
+
+  it("fertig, bearbeitet: geprüfte Zuordnungen gehen mit, Fehler sperren", () => {
+    expect(einzelnEntscheid(lage({ bearbeitung: bearbeitet }))).toEqual({
+      darf: true,
+      zuordnungen: [{ forderungId: "f1", betragCents: 10000 }],
+    });
+    expect(einzelnEntscheid(lage({ bearbeitung: bearbeitet, ohneZuordnung: true }))).toEqual({
+      darf: true,
+      zuordnungen: [{ forderungId: "f1", betragCents: 10000 }],
+    });
+    // Alles von Hand auf 0: ausdrücklich gewollter Vorschuss.
+    expect(einzelnEntscheid(lage({ bearbeitung: { werte: { f1: "", f2: "" }, bearbeitet: true } }))).toEqual({ darf: true, zuordnungen: [] });
+    expect(einzelnEntscheid(lage({ bearbeitung: { werte: { f1: "250" }, bearbeitet: true } }))).toEqual({
+      darf: false,
+      grund: "Eine Zuordnung ist höher als der offene Betrag.",
+    });
+    expect(einzelnEntscheid(lage({ betragCents: 5000, bearbeitung: bearbeitet }))).toEqual({
+      darf: false,
+      grund: "Die Zuordnungen sind zusammen höher als die Auszahlung.",
+    });
   });
 });

@@ -22,6 +22,7 @@ import { UmbuchungDialog } from "./umbuchung-dialog";
 
 type Zustand = { art: "laden" } | { art: "fehler"; meldung: string } | { art: "fertig"; daten: GeldUebersicht };
 type DialogArt = "bezahlen" | "umbuchung" | "ausgabe";
+type Personen = { art: "laden" } | { art: "fehler"; meldung: string } | { art: "fertig"; liste: PersonKurz[] };
 
 const ZWEITE: Record<GeldReiter, string> = {
   uebersicht: "Wo euer Geld gerade liegt",
@@ -55,7 +56,7 @@ export function GeldSeite({ kundengeld }: { kundengeld: React.ReactNode }) {
   const [geldort, setGeldort] = useState<string | null>(() => params.get("geldort") || null);
   const [firma, setFirma] = useState<string>("alle");
   const [zustand, setZustand] = useState<Zustand>({ art: "laden" });
-  const [personen, setPersonen] = useState<PersonKurz[] | null>(null);
+  const [personenZustand, setPersonenZustand] = useState<Personen>({ art: "laden" });
   const [dialog, setDialog] = useState<DialogArt | null>(null);
   const [einnahmeHinweis, setEinnahmeHinweis] = useState(false);
   const [stand, setStand] = useState(0);
@@ -76,16 +77,24 @@ export function GeldSeite({ kundengeld }: { kundengeld: React.ReactNode }) {
     void laden();
   }, [laden]);
 
-  // Personen für Filter und Dialoge einmal laden; ohne sie fehlt nur der Personenfilter.
-  useEffect(() => {
-    let aktiv = true;
-    void personenLaden().then((r) => {
-      if (aktiv) setPersonen(r.ok ? r.data : []);
-    });
-    return () => {
-      aktiv = false;
-    };
+  // Personen für Filter und Dialoge. Schlägt das fehl, zeigt die Seite den
+  // Fehler mit „Erneut versuchen“; die Dialoge laden dann selbst und bekommen
+  // nie eine still leere Liste.
+  const personenLauf = useRef(0);
+  const personenHolen = useCallback(async () => {
+    const dieser = ++personenLauf.current;
+    setPersonenZustand({ art: "laden" });
+    const r = await personenLaden();
+    if (dieser !== personenLauf.current) return;
+    setPersonenZustand(r.ok ? { art: "fertig", liste: r.data } : { art: "fehler", meldung: r.message });
   }, []);
+
+  useEffect(() => {
+    void personenHolen();
+    return () => {
+      personenLauf.current++;
+    };
+  }, [personenHolen]);
 
   useEffect(() => {
     const url = seitenUrl(reiter, geldort);
@@ -93,6 +102,7 @@ export function GeldSeite({ kundengeld }: { kundengeld: React.ReactNode }) {
   }, [reiter, geldort]);
 
   const daten = zustand.art === "fertig" ? zustand.daten : null;
+  const personen = personenZustand.art === "fertig" ? personenZustand.liste : null;
   const firmen = daten?.firmen ?? [];
   const firmaFilter = firma === "alle" ? null : firma;
   const stamm = useMemo<GeldStamm | undefined>(
@@ -203,6 +213,15 @@ export function GeldSeite({ kundengeld }: { kundengeld: React.ReactNode }) {
             </button>
             . <Link href="/app/leads">Auftrag suchen</Link>
           </p>
+        </div>
+      ) : null}
+
+      {personenZustand.art === "fehler" && reiter !== "kundengeld" ? (
+        <div className="gs-hinweis" role="alert">
+          <p>Mitarbeiter konnten nicht geladen werden. {personenZustand.meldung}</p>
+          <GlassButton size="sm" onClick={() => void personenHolen()}>
+            Erneut versuchen
+          </GlassButton>
         </div>
       ) : null}
 

@@ -62,6 +62,13 @@ export interface Bewegung {
   employeeName: string | null;
   beleg: string | null;
   sammelId: string | null;
+  /**
+   * Die Quellzeile hatte einen negativen Betrag: sie bucht eine Bewegung
+   * ihrer Art zurück (Storno einer Zahlung, Gegenzeile einer Auszahlung,
+   * negative Ausgabe). `betragCents` ist immer positiv; ohne Geldort trägt
+   * nur dieses Feld die Richtung. Umbuchungen: immer false.
+   */
+  umkehr: boolean;
   /** Art der Umbuchung (nur bei `art` umbuchung, sonst null). */
   umbuchungArt?: UmbuchungArt | null;
   /**

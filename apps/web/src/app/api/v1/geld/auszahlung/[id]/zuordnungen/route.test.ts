@@ -22,9 +22,10 @@ const gruppe = {
       employeeName: "Ali",
       betragCents: 20000,
       vorschussCents: 0,
+      altbuchung: false,
       zuordnungen: [{ forderungId: "f1", betragCents: 20000, text: "Lohn", dealId: "d1" }],
     },
-    { ledgerId: "l2", employeeId: "e2", employeeName: "Bekir", betragCents: 15000, vorschussCents: 15000, zuordnungen: [] },
+    { ledgerId: "l2", employeeId: "e2", employeeName: "Bekir", betragCents: 15000, vorschussCents: 15000, altbuchung: false, zuordnungen: [] },
   ],
 };
 
@@ -45,6 +46,18 @@ describe("GET /api/v1/geld/auszahlung/[id]/zuordnungen", () => {
     expect(r.status).toBe(200);
     expect((await r.json()).data).toEqual(gruppe);
     expect(m.laden).toHaveBeenCalledWith("w1", "l2");
+  });
+
+  it("Altbuchung kommt mit altbuchung true und ohne Vorschuss durch", async () => {
+    const alt = {
+      sammelId: null,
+      empfaenger: null,
+      teile: [{ ledgerId: "l9", employeeId: "e1", employeeName: "Ali", betragCents: 5000, vorschussCents: 0, altbuchung: true, zuordnungen: [] }],
+    };
+    m.laden.mockResolvedValue(alt);
+    const r = await aufruf("l9");
+    expect(r.status).toBe(200);
+    expect((await r.json()).data).toEqual(alt);
   });
 
   it("keine Auszahlung dieses Workspace: 404", async () => {

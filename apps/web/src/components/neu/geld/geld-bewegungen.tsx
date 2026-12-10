@@ -298,7 +298,7 @@ export function GeldBewegungen({
                         className="gs-auf"
                         aria-expanded={!!zustand}
                         aria-controls={zustand ? detailsId : undefined}
-                        aria-label={zustand ? "Zuklappen" : b.art === "umbuchung" ? "Mehr zur Umbuchung" : "Zuordnung zeigen"}
+                        aria-label={`${zustand ? "Zuklappen" : b.art === "umbuchung" ? "Mehr zur Umbuchung" : "Zuordnung zeigen"}: ${textOhneOrtHinweis(b.text)}, ${tagKurz(b.datum)}`}
                         onClick={() => aufklappen(b)}
                       >
                         <svg viewBox="0 0 16 16" aria-hidden="true">
@@ -392,15 +392,20 @@ function AuszahlungDetails({ zustand, onNochmal }: { zustand: Auf; onNochmal: ()
               <span>{euroText(z.betragCents)}</span>
             </div>
           ))}
-          {t.vorschussCents > 0 ? (
+          {t.vorschussCents > 0 && !t.altbuchung ? (
             <div className="gs-teil-zeile" data-vorschuss="">
               <span>Vorschuss, wird mit dem nächsten Lohn verrechnet</span>
               <span>{euroText(t.vorschussCents)}</span>
             </div>
           ) : null}
-          {t.zuordnungen.length === 0 && t.vorschussCents === 0 ? (
+          {t.altbuchung ? (
             <div className="gs-teil-zeile">
-              <span>Keine Zuordnung, Altbuchung</span>
+              <span>Altbuchung, keine Zuordnung</span>
+              <span />
+            </div>
+          ) : t.betragCents < 0 ? (
+            <div className="gs-teil-zeile">
+              <span>Gegenbuchung</span>
               <span />
             </div>
           ) : null}
@@ -426,12 +431,16 @@ function StornoFrage({
 }) {
   const [laeuft, setLaeuft] = useState(false);
   const [fehler, setFehler] = useState<string | null>(null);
+  // Gegen Doppelklick: der Zustand kommt erst mit dem nächsten Rendern an.
+  const sperre = useRef(false);
 
   async function bestaetigen() {
-    if (laeuft) return;
+    if (sperre.current) return;
+    sperre.current = true;
     setLaeuft(true);
     setFehler(null);
     const r = await umbuchungStornieren(b.id);
+    sperre.current = false;
     setLaeuft(false);
     if (!r.ok) return setFehler(r.message);
     toast.success("Umbuchung storniert.");

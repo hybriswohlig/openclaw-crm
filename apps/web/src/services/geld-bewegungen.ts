@@ -124,19 +124,23 @@ export function betragCentAus(betrag: string): number {
 
 /**
  * Richtung aus dem Vorzeichen: positiver Betrag fließt in `normal`, negativer
- * (Storno, Gegenzeile) als positiver Betrag in die Gegenrichtung.
+ * (Storno, Gegenzeile) als positiver Betrag in die Gegenrichtung und heißt
+ * `umkehr`. Ohne Geldort bleiben beide Orte leer, dann trägt nur `umkehr`
+ * die Richtung.
  */
 function gerichtet(
   betrag: string,
   geldortId: string | null,
   normal: "nach" | "von"
-): Pick<Bewegung, "betragCents" | "vonGeldortId" | "nachGeldortId"> {
+): Pick<Bewegung, "betragCents" | "vonGeldortId" | "nachGeldortId" | "umkehr"> {
   const cent = betragCentAus(betrag);
-  const richtung = cent < 0 ? (normal === "nach" ? "von" : "nach") : normal;
+  const umkehr = cent < 0;
+  const richtung = umkehr ? (normal === "nach" ? "von" : "nach") : normal;
   return {
     betragCents: Math.abs(cent),
     vonGeldortId: richtung === "von" ? geldortId : null,
     nachGeldortId: richtung === "nach" ? geldortId : null,
+    umkehr,
   };
 }
 
@@ -224,6 +228,7 @@ export function bewegungenAus(e: {
       betragCents: u.betragCents,
       vonGeldortId: u.vonGeldortId,
       nachGeldortId: u.nachGeldortId,
+      umkehr: false,
       firmaId: u.firmaId,
       text: notiz ? `${UMBUCHUNG_ART_TEXT[u.art]}: ${notiz}` : UMBUCHUNG_ART_TEXT[u.art],
       dealId: null,

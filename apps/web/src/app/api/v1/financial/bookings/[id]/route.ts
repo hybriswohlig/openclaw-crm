@@ -1,5 +1,5 @@
 import { NextRequest } from "next/server";
-import { getAuthContext, unauthorized, badRequest, notFound, success } from "@/lib/api-utils";
+import { getAuthContext, unauthorized, badRequest, forbidden, isReadOnlyApiKey, notFound, success } from "@/lib/api-utils";
 import { ZAHLUNGSART_FEHLER, zahlungsartAus } from "@/lib/zahlungsart";
 import {
   updateCompanyBooking,
@@ -99,6 +99,7 @@ export async function PATCH(
 ) {
   const ctx = await getAuthContext(req);
   if (!ctx) return unauthorized(req);
+  if (isReadOnlyApiKey(ctx)) return forbidden("Nur-Lese-Schlüssel darf keine Buchungen ändern.");
 
   const type = parseType(req);
   if (!type) return badRequest("Query-Parameter type muss income oder expense sein");
@@ -252,6 +253,7 @@ export async function DELETE(
 ) {
   const ctx = await getAuthContext(req);
   if (!ctx) return unauthorized(req);
+  if (isReadOnlyApiKey(ctx)) return forbidden("Nur-Lese-Schlüssel darf keine Buchungen löschen.");
 
   const type = parseType(req);
   if (!type) return badRequest("Query-Parameter type muss income oder expense sein");
