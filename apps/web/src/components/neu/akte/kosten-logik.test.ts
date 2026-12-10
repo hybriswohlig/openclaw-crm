@@ -1,7 +1,16 @@
 import { describe, expect, it } from "vitest";
 import type { LohnPruefung, LohnZeile } from "@/services/lohn";
 import {
+  ALTAUFTRAG_FRAGE,
+  ALTAUFTRAG_HINWEIS,
   ALTBUCHUNG_TEXT,
+  buchenFehlerWeg,
+  buchenWeg,
+  GEFAHREN_ALTAUFTRAG_TEXT,
+  gefahrenLaufStarten,
+  KEINE_FIRMA_HINWEIS,
+  KOSTEN_ALT_HINWEIS,
+  kostenAbweichungHinweis,
   basisText,
   buchenKnopfZeigen,
   dauerText,
@@ -402,8 +411,34 @@ describe("gefahrenText", () => {
     expect(gefahrenText("e1", "Ali", [])).toBeNull();
   });
 
-  it("Spritgeld für die Person", () => {
+  it("Spritgeld für die Person (Lohn war schon da)", () => {
     expect(gefahrenText("e1", "Ali", [{ employeeId: "e1", employeeName: "Ali", spritgeld: true }])).toBe("Spritgeld für Ali gebucht.");
+    expect(gefahrenText("e1", "Ali", [{ employeeId: "e1", employeeName: "Ali", spritgeld: true }], { hatteLohn: true, uebersprungen: [] })).toBe(
+      "Spritgeld für Ali gebucht."
+    );
+  });
+
+  it("Lohn und Spritgeld für dieselbe Person", () => {
+    // Aus der Antwort, wenn der Server `lohn` mitschickt.
+    expect(gefahrenText("e1", "Ali", [{ employeeId: "e1", employeeName: "Ali", spritgeld: true, lohn: true }])).toBe("Lohn und Spritgeld für Ali gebucht.");
+    // Sonst erschlossen: vorher keine Lohnzeile und nicht ohne Zeile übersprungen.
+    expect(gefahrenText("e1", "Ali", [{ employeeId: "e1", employeeName: "Ali", spritgeld: true }], { hatteLohn: false, uebersprungen: [] })).toBe(
+      "Lohn und Spritgeld für Ali gebucht."
+    );
+  });
+
+  it("nur Spritgeld, wenn der Lohn übersprungen wurde oder die Antwort es sagt", () => {
+    const ueber = [{ dealId: "d1", dealName: "A", employeeId: "e1", employeeName: "Ali", grund: "KEIN_SATZ" as const, ledgerId: null }];
+    expect(gefahrenText("e1", "Ali", [{ employeeId: "e1", employeeName: "Ali", spritgeld: true }], { hatteLohn: false, uebersprungen: ueber })).toBe(
+      "Spritgeld für Ali gebucht."
+    );
+    expect(
+      gefahrenText("e1", "Ali", [{ employeeId: "e1", employeeName: "Ali", spritgeld: true, lohn: false }], { hatteLohn: false, uebersprungen: [] })
+    ).toBe("Spritgeld für Ali gebucht.");
+  });
+
+  it("nur Lohn", () => {
+    expect(gefahrenText("e1", "Ali", [{ employeeId: "e1", employeeName: "Ali", spritgeld: false }])).toBe("Lohn für Ali gebucht.");
   });
 
   it("nebenbei andere gebucht: in einem Text", () => {
@@ -460,5 +495,81 @@ describe("fussAus", () => {
       margeText: "-300 €",
       negativ: true,
     });
+  });
+});
+
+describe("alter Auftrag (vor der neuen Lohnabrechnung)", () => {
+  it("jeder Buchen-Knopf fragt erst; nach „Trotzdem buchen“ wird gesendet", () => {
+    // „Lohn jetzt buchen“, „Lohn buchen“ und „Erneut buchen“ gehen alle über diese Entscheidung.
+    expect(buchenWeg(true, false)).toBe("frage");
+    expect(buchenWeg(true, true)).toBe("senden");
+    expect(buchenWeg(false, false)).toBe("senden");
+  });
+
+  it("veraltete Daten: 409 ALTAUFTRAG ohne Bestätigung öffnet die Rückfrage, sonst Fehlertext", () => {
+    expect(buchenFehlerWeg({ status: 409, code: "ALTAUFTRAG" }, false)).toBe("frage");
+    expect(buchenFehlerWeg({ status: 409, code: "ALTAUFTRAG" }, true)).toBe("fehler");
+    expect(buchenFehlerWeg({ status: 409, code: null }, false)).toBe("fehler");
+    expect(buchenFehlerWeg({ status: 400, code: "ALTAUFTRAG" }, false)).toBe("fehler");
+  });
+
+  it("„ist gefahren“ startet an einem alten Auftrag nie einen Lauf", () => {
+    expect(gefahrenLaufStarten(true, true, true)).toBe(false);
+    expect(gefahrenLaufStarten(true, false, true)).toBe(false);
+    expect(gefahrenLaufStarten(true, true, false)).toBe(true);
+    expect(gefahrenLaufStarten(true, false, false)).toBe(false);
+    expect(gefahrenLaufStarten(false, true, false)).toBe(false);
+    expect(GEFAHREN_ALTAUFTRAG_TEXT).toBe("Gespeichert. Spritgeld wird bei alten Aufträgen nicht automatisch gebucht.");
+  });
+
+  it("Texte der Rückfrage und des Hinweises, ohne Gedankenstrich", () => {
+    expect(ALTAUFTRAG_FRAGE.titel).toBe("Lohn für einen alten Auftrag buchen?");
+    expect(ALTAUFTRAG_FRAGE.knopf).toBe("Trotzdem buchen");
+    expect(ALTAUFTRAG_FRAGE.abbrechen).toBe("Abbrechen");
+    expect(ALTAUFTRAG_HINWEIS).toBe("Auftrag aus der Zeit vor der neuen Lohnabrechnung. Löhne von damals stehen eventuell nur im Mitarbeiterkonto.");
+    for (const t of [ALTAUFTRAG_FRAGE.text, ALTAUFTRAG_HINWEIS, GEFAHREN_ALTAUFTRAG_TEXT, KEINE_FIRMA_HINWEIS, KOSTEN_ALT_HINWEIS]) {
+      expect(t).not.toMatch(/[–—]/);
+    }
+  });
+});
+
+describe("Auftrag ohne Firma", () => {
+  const keineFirma = (employeeId: string): LohnPruefung =>
+    ({ dealId: "d1", dealName: "A", employeeId, employeeName: employeeId, grund: "KEINE_FIRMA", ledgerId: null }) as unknown as LohnPruefung;
+
+  it("Person mit KEINE_FIRMA: kein Knopf, Grundtext", () => {
+    const p = personenAus("d1", [zeile({ employeeId: "e9" })], [person()], [], [keineFirma("e1")]);
+    expect(p[0]).toMatchObject({ keineFirma: true, knopf: null, grund: "Auftrag hat keine Firma" });
+  });
+
+  it("Kopfknopf weg, wenn jede ungedeckte Person an der Firma hängt", () => {
+    expect(buchenKnopfZeigen([person(), person({ employeeId: "e2" })], [], new Set(["e1", "e2"]))).toBe(false);
+    expect(buchenKnopfZeigen([person(), person({ employeeId: "e2", altbuchung: true })], [], new Set(["e1"]))).toBe(false);
+    expect(buchenKnopfZeigen([person(), person({ employeeId: "e2" })], [], new Set(["e1"]))).toBe(true);
+  });
+
+  it("Akte ohne Firma: alle ungedeckten Teammitglieder gelten als ohne Firma, kein Knopf", () => {
+    const p = personenAus("d1", [], [person(), person({ employeeId: "e2", lohnStorniert: true }), person({ employeeId: "e3", altbuchung: true })], [], [], {
+      ohneFirma: true,
+    });
+    expect(p.map((x) => [x.keineFirma, x.knopf])).toEqual([
+      [true, null],
+      [true, null],
+      [false, null],
+    ]);
+    expect(KEINE_FIRMA_HINWEIS).toBe("Auftrag hat keine Firma. Bitte zuerst die Firma am Auftrag eintragen.");
+  });
+
+  it("mit aktiver Lohnzeile zählt die fehlende Firma nicht", () => {
+    const p = personenAus("d1", [zeile()], [person()], [], [], { ohneFirma: true });
+    expect(p[0].keineFirma).toBe(false);
+  });
+});
+
+describe("kostenAbweichungHinweis", () => {
+  it("nur wenn Lohn plus Ausgaben nicht die Kosten im Fuß ergeben", () => {
+    expect(kostenAbweichungHinweis(12000, 3000, 15000)).toBeNull();
+    expect(kostenAbweichungHinweis(12000, 3000, 17500)).toBe("enthält auch Sachbezüge und Erstattungen aus der alten Erfassung");
+    expect(kostenAbweichungHinweis(0, 0, 0)).toBeNull();
   });
 });

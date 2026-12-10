@@ -5,6 +5,13 @@ import "@/styles/neu-akte-kosten.css";
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
+import { GlassButton } from "@/components/glassyui/glass-button";
+import {
+  GlassDialog,
+  GlassDialogContent,
+  GlassDialogDescription,
+  GlassDialogTitle,
+} from "@/components/glassyui/glass-dialog";
 import { GlassPanel } from "@/components/glassyui/glass-panel";
 import { GlassSwitch } from "@/components/glassyui/glass-switch";
 import { AusgabeDialog } from "@/components/neu/geld/ausgabe-dialog";
@@ -14,12 +21,20 @@ import { EXPENSE_CATEGORIES } from "@/lib/expense-categories";
 import type { LohnPruefung, LohnZeile } from "@/services/lohn";
 import { apiAufruf, jsonAufruf } from "./api";
 import {
+  ALTAUFTRAG_FRAGE,
+  ALTAUFTRAG_HINWEIS,
   basisText,
+  buchenFehlerWeg,
   buchenKnopfZeigen,
+  buchenWeg,
   ERNEUT_GRUND_TEXT,
   erneutGrund,
   fussAus,
+  GEFAHREN_ALTAUFTRAG_TEXT,
+  gefahrenLaufStarten,
   gefahrenText,
+  KEINE_FIRMA_HINWEIS,
+  kostenAbweichungHinweis,
   LOHN_KNOPF_TEXT,
   lohnSummeCents,
   ohneLohnAnzeige,
@@ -56,11 +71,16 @@ type Daten = {
 
 type Zustand = { art: "laden" } | { art: "fehler"; meldung: string } | ({ art: "fertig" } & Daten);
 
+/** Was nach „Trotzdem buchen“ an einem alten Auftrag gesendet wird. */
+type Buchen = { art: "auftrag" } | { art: "person"; person: KostenPerson };
+
 type Offen =
   | { art: "korrektur"; zeile: LohnZeile; name: string }
   | { art: "ausgabe" }
   /** Betrag und Forderungen dieses Auftrags, damit die Auszahlung hier landet und nicht beim ältesten Auftrag. */
-  | { art: "bezahlen"; employeeId: string; betragCents: number; forderungIds: string[] };
+  | { art: "bezahlen"; employeeId: string; betragCents: number; forderungIds: string[] }
+  /** Rückfrage vor dem Buchen an einem alten Auftrag (oder nach 409 ALTAUFTRAG). */
+  | { art: "altauftrag"; buchen: Buchen };
 
 const KATEGORIE = new Map(EXPENSE_CATEGORIES.map((k) => [k.value, k.label]));
 const ausgabeCent = (betrag: string) => Math.round(Number(betrag) * 100) || 0;
@@ -173,20 +193,48 @@ export function KostenPanel({
     }
   }
 
-  /** `POST …/lohn`; Fehler als Toast, bei 409 und 404 lädt der Abschnitt neu. Liefert die Daten oder null. */
-  async function lohnPost<T>(body: unknown): Promise<T | null> {
+  /**
+   * `POST …/lohn`; Fehler mit dem Text des Servers als Toast (auch „Die
+   * Lohnabrechnung ist noch nicht eingerichtet …“), bei 409 und 404 lädt der
+   * Abschnitt neu. Mit `buchen`: 409 ALTAUFTRAG ohne Bestätigung öffnet die
+   * Rückfrage statt eines Fehlers (die Daten wussten es noch nicht).
+   * Liefert die Daten oder null.
+   */
+  async function lohnPost<T>(body: Record<string, unknown>, buchen?: { was: Buchen; bestaetigt: boolean }): Promise<T | null> {
     const r = await apiAufruf<T>(`/api/v1/deals/${dealId}/lohn`, jsonAufruf("POST", body));
     if (r.ok) return r.data;
+    if (buchen && buchenFehlerWeg(r, buchen.bestaetigt) === "frage") {
+      setOffen({ art: "altauftrag", buchen: buchen.was });
+      await laden();
+      return null;
+    }
     toast.error(r.message);
     if (r.status === 409 || r.status === 404) await laden();
     return null;
   }
 
+  /** Bei `bestaetigt` geht `bestaetigt: true` mit (nur nach „Trotzdem buchen“). */
+  const mitBestaetigung = (body: Record<string, unknown>, bestaetigt: boolean) => (bestaetigt ? { ...body, bestaetigt: true } : body);
+
+  /** Klick auf einen Buchen-Knopf: alter Auftrag ohne Bestätigung fragt erst. */
+  function buchenKlick(was: Buchen, altauftrag: boolean) {
+    if (buchenWeg(altauftrag, false) === "frage") {
+      setOffen({ art: "altauftrag", buchen: was });
+      return;
+    }
+    void (was.art === "auftrag" ? lohnJetztBuchen(false) : personBuchen(was.person, false));
+  }
+
+  function trotzdemBuchen(was: Buchen) {
+    setOffen(null);
+    void (was.art === "auftrag" ? lohnJetztBuchen(true) : personBuchen(was.person, true));
+  }
+
   type Lauf = { gebucht: number; uebersprungen: PruefEintrag[]; gebuchtFuer?: GebuchtFuer[] };
 
-  const lohnJetztBuchen = () =>
+  const lohnJetztBuchen = (bestaetigt: boolean) =>
     ablauf("buchen", async () => {
-      const d = await lohnPost<Lauf>({ aktion: "buchen" });
+      const d = await lohnPost<Lauf>(mitBestaetigung({ aktion: "buchen" }, bestaetigt), { was: { art: "auftrag" }, bestaetigt });
       if (!d) return;
       setLauf(d.uebersprungen);
       if (d.gebucht > 0) toast.success(d.gebucht === 1 ? "Eine Zeile gebucht." : `${d.gebucht} Zeilen gebucht.`);
@@ -194,29 +242,35 @@ export function KostenPanel({
       await nachAenderung();
     });
 
-  const gefahren = (p: KostenPerson, wert: boolean, hatZeilen: boolean) =>
+  const gefahren = (p: KostenPerson, wert: boolean, hatZeilen: boolean, altauftrag: boolean) =>
     ablauf(`gefahren:${p.employeeId}`, async () => {
       const ok = await lohnPost({ aktion: "team", employeeId: p.employeeId, istGefahren: wert });
       if (!ok) return;
-      // Spritgeld bucht nur ein Buchungslauf. Vor dem ersten Lauf (noch keine Zeile) kommt es mit dem Lohn.
-      if (wert && hatZeilen) {
+      // Spritgeld bucht nur ein Buchungslauf. Vor dem ersten Lauf (noch keine Zeile) kommt es mit dem Lohn;
+      // an einem alten Auftrag nie (sonst würde dort ohne Rückfrage gebucht).
+      if (gefahrenLaufStarten(wert, hatZeilen, altauftrag)) {
         const d = await lohnPost<Lauf>({ aktion: "buchen" });
         if (d) {
           setLauf(d.uebersprungen);
           // Der Lauf gilt dem ganzen Auftrag: sagen, für wen er gebucht hat (ältere Antwort ohne Liste: still wie bisher).
-          const text = gefahrenText(p.employeeId, p.name, d.gebuchtFuer);
+          const text = gefahrenText(p.employeeId, p.name, d.gebuchtFuer, { hatteLohn: !!p.lohn, uebersprungen: d.uebersprungen });
           if (text) toast.success(text);
         }
+      } else if (wert && altauftrag) {
+        toast.message(GEFAHREN_ALTAUFTRAG_TEXT);
       }
       if (!wert && p.sprit) toast.message("Spritgeld bleibt gebucht.", { description: "Zum Streichen: Betrag ändern und dort stornieren." });
       await nachAenderung();
     });
 
   /** „Lohn buchen“ und „Erneut buchen“ je Person, beide über `erneut`. Grund ohne Buchung steht danach bei der Person. */
-  const personBuchen = (p: KostenPerson) =>
+  const personBuchen = (p: KostenPerson, bestaetigt: boolean) =>
     ablauf(`erneut:${p.employeeId}`, async () => {
       type Antwort = { gebucht: boolean; spritgeld?: boolean; grund?: string };
-      const d = await lohnPost<Antwort>({ aktion: "erneut", employeeId: p.employeeId });
+      const d = await lohnPost<Antwort>(mitBestaetigung({ aktion: "erneut", employeeId: p.employeeId }, bestaetigt), {
+        was: { art: "person", person: p },
+        bestaetigt,
+      });
       if (!d) return;
       const ohne = (liste: PruefEintrag[]) => liste.filter((x) => x.employeeId !== p.employeeId);
       const grund = d.gebucht ? null : erneutGrund(d.grund);
@@ -282,12 +336,16 @@ export function KostenPanel({
   const leer = lohn.team.length === 0 && lohn.zeilen.length === 0 && alt.length === 0 && ausgaben.length === 0;
   if (leer && !auftrag) return null;
 
-  const personen = personenAus(dealId, lohn.zeilen, lohn.team, pruefliste, lauf);
+  const altauftrag = lohn.altauftrag === true;
+  const personen = personenAus(dealId, lohn.zeilen, lohn.team, pruefliste, lauf, { ohneFirma: !firmaId });
+  const keineFirma = personen.filter((p) => p.keineFirma);
+  const kopfKnopf = buchenKnopfZeigen(lohn.team, lohn.zeilen, new Set(keineFirma.map((p) => p.employeeId)));
   // Nur neue Zeilen: erst nach dem ersten Lauf bucht „ist gefahren“ das Spritgeld per Lauf nach.
   const hatZeilen = lohn.zeilen.length > 0;
   const lohnSumme = lohnSummeCents(lohn.zeilen, alt);
   const ausgabenSumme = ausgaben.reduce((s, a) => s + ausgabeCent(a.amount), 0);
   const fuss = profit ? fussAus(profit) : null;
+  const kostenZusatz = fuss ? kostenAbweichungHinweis(lohnSumme, ausgabenSumme, fuss.kostenCents) : null;
   const gesperrt = beschaeftigt !== null;
 
   const dialoge = (
@@ -329,6 +387,22 @@ export function KostenPanel({
           }}
         />
       ) : null}
+      {offen?.art === "altauftrag" ? (
+        <GlassDialog open onOpenChange={(o) => !o && setOffen(null)}>
+          <GlassDialogContent container={portalZiel} closeLabel="Schließen">
+            <GlassDialogTitle className="akte-dialog-titel">{ALTAUFTRAG_FRAGE.titel}</GlassDialogTitle>
+            <GlassDialogDescription className="akte-dialog-text">{ALTAUFTRAG_FRAGE.text}</GlassDialogDescription>
+            <div className="akte-dialog-knoepfe">
+              <GlassButton type="button" variant="ghost" onClick={() => setOffen(null)}>
+                {ALTAUFTRAG_FRAGE.abbrechen}
+              </GlassButton>
+              <GlassButton type="button" disabled={gesperrt} onClick={() => trotzdemBuchen(offen.buchen)}>
+                {ALTAUFTRAG_FRAGE.knopf}
+              </GlassButton>
+            </div>
+          </GlassDialogContent>
+        </GlassDialog>
+      ) : null}
     </>
   );
 
@@ -359,18 +433,20 @@ export function KostenPanel({
         <div className="kosten-abschnitt-kopf">
           <h3>Lohn</h3>
           <span className="kosten-abschnitt-summe">{hatZeilen || alt.length > 0 ? euroText(lohnSumme) : null}</span>
-          {buchenKnopfZeigen(lohn.team, lohn.zeilen) ? (
+          {kopfKnopf ? (
             <button
               type="button"
               className="akte-ablauf-knopf geld-knopf-klein"
               disabled={gesperrt}
               aria-busy={beschaeftigt === "buchen" || undefined}
-              onClick={() => void lohnJetztBuchen()}
+              onClick={() => buchenKlick({ art: "auftrag" }, altauftrag)}
             >
               {beschaeftigt === "buchen" ? "Wird gebucht …" : "Lohn jetzt buchen"}
             </button>
           ) : null}
         </div>
+        {altauftrag ? <p className="geld-leer">{ALTAUFTRAG_HINWEIS}</p> : null}
+        {keineFirma.length > 0 ? <p className="geld-leer">{KEINE_FIRMA_HINWEIS}</p> : null}
         {personen.length === 0 ? (
           alt.length === 0 ? <p className="geld-leer">Kein bestätigtes Team.</p> : null
         ) : (
@@ -388,7 +464,7 @@ export function KostenPanel({
                         disabled={gesperrt}
                         aria-label={`${p.name} ist gefahren`}
                         aria-busy={beschaeftigt === `gefahren:${p.employeeId}` || undefined}
-                        onCheckedChange={(v) => void gefahren(p, v, hatZeilen)}
+                        onCheckedChange={(v) => void gefahren(p, v, hatZeilen, altauftrag)}
                       />
                       {beschaeftigt === `gefahren:${p.employeeId}` ? "Wird gespeichert …" : "ist gefahren"}
                     </label>
@@ -415,7 +491,7 @@ export function KostenPanel({
                         disabled={gesperrt}
                         aria-label={`${LOHN_KNOPF_TEXT[p.knopf]} für ${p.name}`}
                         aria-busy={beschaeftigt === `erneut:${p.employeeId}` || undefined}
-                        onClick={() => void personBuchen(p)}
+                        onClick={() => buchenKlick({ art: "person", person: p }, altauftrag)}
                       >
                         {beschaeftigt === `erneut:${p.employeeId}` ? "Wird gebucht …" : LOHN_KNOPF_TEXT[p.knopf]}
                       </button>
@@ -520,6 +596,7 @@ export function KostenPanel({
           <div>
             <dt>Kosten</dt>
             <dd>{euroText(fuss.kostenCents)}</dd>
+            {kostenZusatz ? <dd className="kosten-fuss-zusatz">{kostenZusatz}</dd> : null}
           </div>
           <div data-ton={fuss.negativ ? "rose" : undefined}>
             <dt>Marge</dt>
