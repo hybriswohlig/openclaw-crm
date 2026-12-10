@@ -24,6 +24,7 @@ import { GeldortBuchungFehler, zahlendeFirmaMitGeldort } from "@/lib/geldorte";
 import { euroZuCent } from "@/lib/kosten-aufteilen";
 import { geldortFuerBuchung, personGeldort } from "./geldorte";
 import { umbuchungBuchen } from "./umbuchung";
+import { personalkostenFilter } from "./auftragskosten";
 import { aktualisiereWartet } from "./wartet";
 import {
   GeldFehler,
@@ -2047,9 +2048,9 @@ export async function getProfitSummary(dealRecordId: string) {
     .where(
       and(
         eq(employeeLedger.dealRecordId, dealRecordId),
-        // Earnings + reimbursements + in-kind purchases count as labour cost.
-        // `payment` rows are mere settlements of an already-recognised cost.
-        inArray(employeeLedger.kind, COST_LEDGER_KINDS)
+        // Gemeinsame Regel mit der Statistik (services/auftragskosten.ts): Auslagen
+        // mit verknüpfter Ausgabe zählen nur über die Ausgabe.
+        personalkostenFilter()
       )
     );
 
@@ -2063,7 +2064,7 @@ export async function getProfitSummary(dealRecordId: string) {
     .where(
       and(
         eq(employeeLedger.dealRecordId, dealRecordId),
-        inArray(employeeLedger.kind, COST_LEDGER_KINDS)
+        personalkostenFilter()
       )
     )
     .groupBy(employees.name);
