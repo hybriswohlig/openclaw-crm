@@ -51,12 +51,12 @@ export function lohnRechnen(e: LohnEingabe): LohnErgebnis {
 
 /** Text für 409, wenn auf einem Altauftrag ohne Bestätigung gebucht werden soll. */
 export const ALTAUFTRAG_TEXT =
-  "Dieser Auftrag wurde vor dem Start der neuen Lohnabrechnung durchgeführt. Wurde der Lohn schon auf dem alten Weg gebucht oder bezahlt, dann bitte nicht noch einmal buchen.";
+  "Dieser Auftrag liegt vor dem Start der neuen Lohnabrechnung (Auftragsdatum). Wurde der Lohn schon auf dem alten Weg gebucht oder bezahlt, dann bitte nicht noch einmal buchen.";
 
 /**
- * Lohn auf einem Altauftrag (Stufe „Durchgeführt“ oder „Bezahlt“ vor dem Start
- * der neuen Lohnabrechnung erreicht) ohne ausdrückliche Bestätigung. Alte Löhne
- * ohne Auftrag sind dort nicht erkennbar. Route 409 `ALTAUFTRAG`, der Hook schluckt es still.
+ * Lohn auf einem Altauftrag (Auftragsdatum vor dem Starttag der neuen
+ * Lohnabrechnung, services/auftrags-datum.ts) ohne ausdrückliche Bestätigung.
+ * Alte Löhne ohne Auftrag sind dort nicht erkennbar. Route 409 `ALTAUFTRAG`, der Hook schluckt es still.
  */
 export class LohnAltauftrag extends Error {
   readonly code = "ALTAUFTRAG" as const;

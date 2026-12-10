@@ -16,11 +16,11 @@ import { zeilen } from "@/lib/db-werte";
 import type { GeldortArt } from "@/lib/geldorte";
 import { centZuDezimal } from "@/lib/kosten-aufteilen";
 import { LohnAltauftrag, lohnRechnen, stundenBetragCents, type LohnBasis } from "@/lib/lohn";
-import { dealTerminLesen, teamLohnLesen, type TeamLohnZeile } from "./einsatz";
+import { teamLohnLesen, type TeamLohnZeile } from "./einsatz";
 import type { DbExecutor } from "./einsatz-personen";
 import { vorschussAnwenden, zuordnungenSperren } from "./auszahlung";
 import { resolveDealOperatingCompany } from "./financial";
-import { auftragsDatumOhneTerminSql, auftragsDatumSql } from "./auftrags-datum";
+import { auftragsDatum, auftragsDatumSql } from "./auftrags-datum";
 import { featureStart, startPruefen } from "./geldorte";
 import { ladeDealKopf } from "./kalkulations-ansicht-db";
 
@@ -238,18 +238,8 @@ export async function ladeAltbuchungen(ws: string, dealId: string): Promise<Lohn
   }));
 }
 
-/**
- * Auftragsdatum (JJJJ-MM-TT) eines Auftrags dieses Workspace: der Termin wie
- * für die Lohnzeile (`dealTerminLesen`: Terminwahl des Kunden, sonst
- * `move_date`), ohne Termin `move_completed_at` als Tag in Berlin, sonst der
- * Tag, an dem der Auftrag angelegt wurde. null: kein Auftrag dieses Workspace.
- * Gleiche Regel als SQL: `auftragsDatumSql` (services/auftrags-datum.ts).
- */
-export async function auftragsDatum(ws: string, dealId: string, ex: DbExecutor = db): Promise<string | null> {
-  const [r] = zeilen<{ datum: string | null }>(await ex.execute(auftragsDatumOhneTerminSql(ws, dealId)));
-  if (!r) return null;
-  return (await dealTerminLesen(ws, dealId, ex)) ?? r.datum;
-}
+/** Auftragsdatum der Lohnlogik (eine Regel, services/auftrags-datum.ts): `move_date`, Kundenwahl, `move_completed_at`, Anlage. */
+export { auftragsDatum };
 
 /**
  * Altauftrag: das Auftragsdatum (`auftragsDatum`) liegt vor dem Starttag der
@@ -271,7 +261,8 @@ async function auftragKontext(ws: string, dealId: string, ids: string[]) {
   const [kopf, firmaId, termin, stempel] = await Promise.all([
     ladeDealKopf(ws, dealId),
     resolveDealOperatingCompany(ws, dealId),
-    dealTerminLesen(ws, dealId).catch(() => null),
+    // Datum der Lohn- und Spritgeldzeilen: Auftragsdatum der Lohnlogik (wie Kalender und Altauftrag).
+    auftragsDatum(ws, dealId).catch(() => null),
     stempelJePerson(ws, dealId, ids),
   ]);
   return {
@@ -783,16 +774,17 @@ export async function ladeLohnZeilen(ws: string, dealId: string): Promise<LohnZe
 /**
  * „Zu prüfen“: aktive, markierte Lohn- und Spritgeldzeilen; dazu bestätigte
  * Teammitglieder ohne Lohnzeile in Aufträgen „Durchgeführt“ oder „Bezahlt“
- * (Auftragsdatum in den letzten 60 Tagen): mit dem Grund aus `lohnRechnen`,
+ * (siehe Fenster unten): mit dem Grund aus `lohnRechnen`,
  * oder `NICHT_GEBUCHT`, wenn der Lohn berechenbar wäre (Lauf fehlt, etwa weil
  * der Auftrag direkt auf „Bezahlt“ ging). Wer eine stornierte Lohnzeile hat,
  * erscheint dort nicht (bewusst storniert). Mit `dealId` nur dieser Auftrag
  * (in beiden Abfragen per SQL eingegrenzt, für die Akte).
  *
  * Personen ohne Lohnzeile erscheinen nur für Aufträge, die keine Altaufträge
- * sind: Auftragsdatum (`auftragsDatumSql`, wie `istAltauftrag`) ab dem Starttag
- * der neuen Logik (`featureStart`) und höchstens 60 Tage zurück; ohne Start gar
- * nicht. Auch „direkt auf Bezahlt“ (der Hook lief nie) erscheint so als NICHT_GEBUCHT. Wer eine Altbuchung am Auftrag hat (alter Lohn ohne
+ * sind (Auftragsdatum `auftragsDatumSql` ab dem Starttag, wie `istAltauftrag`),
+ * und nur, wenn der spätere von Auftragsdatum und Tag der heutigen Stufe in den
+ * letzten 60 Tagen liegt; ohne Start gar nicht. Auch „direkt auf Bezahlt“ (der
+ * Hook lief nie) und spät abgerechnete Aufträge erscheinen so als NICHT_GEBUCHT. Wer eine Altbuchung am Auftrag hat (alter Lohn ohne
  * `quelle`), erscheint nie. Auftrag ohne Firma: Grund `KEINE_FIRMA`.
  */
 export async function ladePruefliste(ws: string, dealId?: string, jetzt: Date = new Date()): Promise<LohnPruefung[]> {
@@ -818,31 +810,38 @@ export async function ladePruefliste(ws: string, dealId?: string, jetzt: Date = 
     );
 
   const start = await featureStart(ws);
-  // Auftragsdatum ab dem späteren von beiden Tagen: Starttag (sonst Altauftrag) und 60-Tage-Grenze.
+  // Nicht-Altauftrag: Auftragsdatum ab dem Starttag. Fenster: der spätere von Auftragsdatum und dem Tag,
+  // an dem die heutige Stufe betreten wurde, liegt in den letzten 60 Tagen (die Stufenzeit zählt nur fürs
+  // Fenster, nie für alt oder neu). So erscheint auch ein Auftrag, der erst Monate später abgerechnet wird.
+  const startTag = start ? berlinDateString(start) : null;
   const grenzeTag = berlinDateString(new Date(jetzt.getTime() - PRUEF_TAGE * 24 * 60 * 60 * 1000));
-  const abTag = start && berlinDateString(start) > grenzeTag ? berlinDateString(start) : grenzeTag;
-  const kandidaten = !start
+  const kandidaten = !startTag
     ? []
     : zeilen<{ deal_id: string; employee_id: string }>(
         await db.execute(sql`
-      SELECT DISTINCT de.deal_record_id AS deal_id, de.employee_id AS employee_id
-      FROM deal_employees de
-      INNER JOIN employees e ON e.id = de.employee_id AND e.workspace_id = ${ws}
-      INNER JOIN records r ON r.id = de.deal_record_id AND r.deleted_at IS NULL
-      INNER JOIN objects o ON o.id = r.object_id AND o.workspace_id = ${ws} AND o.slug = 'deals'
-      INNER JOIN record_values sv ON sv.record_id = r.id
-      INNER JOIN attributes sa ON sa.id = sv.attribute_id AND sa.slug = 'stage' AND sa.object_id = r.object_id
-      INNER JOIN statuses st ON st.attribute_id = sa.id AND st.id = sv.text_value
-      WHERE de.confirmed_at IS NOT NULL
-        ${dealId ? sql`AND de.deal_record_id = ${dealId}` : sql``}
-        AND st.stage_category IN ('done_unpaid', 'paid')
-        AND ${auftragsDatumSql(ws, "r")} >= ${abTag}
-        AND NOT EXISTS (
-          SELECT 1 FROM employee_ledger l
-          WHERE l.workspace_id = ${ws} AND l.employee_id = de.employee_id
-            AND l.deal_record_id = de.deal_record_id
-            AND (l.quelle = 'lohn' OR (l.quelle IS NULL AND l.kind = 'earning'))
-        )
+      SELECT DISTINCT x.deal_id, x.employee_id FROM (
+        SELECT de.deal_record_id AS deal_id, de.employee_id AS employee_id,
+          ${auftragsDatumSql(ws, "r")} AS datum,
+          to_char((COALESCE(w.stage_entered_at, r.updated_at) AT TIME ZONE 'UTC') AT TIME ZONE 'Europe/Berlin', 'YYYY-MM-DD') AS stufe_tag
+        FROM deal_employees de
+        INNER JOIN employees e ON e.id = de.employee_id AND e.workspace_id = ${ws}
+        INNER JOIN records r ON r.id = de.deal_record_id AND r.deleted_at IS NULL
+        INNER JOIN objects o ON o.id = r.object_id AND o.workspace_id = ${ws} AND o.slug = 'deals'
+        INNER JOIN record_values sv ON sv.record_id = r.id
+        INNER JOIN attributes sa ON sa.id = sv.attribute_id AND sa.slug = 'stage' AND sa.object_id = r.object_id
+        INNER JOIN statuses st ON st.attribute_id = sa.id AND st.id = sv.text_value
+        LEFT JOIN deal_workflow_state w ON w.record_id = r.id
+        WHERE de.confirmed_at IS NOT NULL
+          ${dealId ? sql`AND de.deal_record_id = ${dealId}` : sql``}
+          AND st.stage_category IN ('done_unpaid', 'paid')
+          AND NOT EXISTS (
+            SELECT 1 FROM employee_ledger l
+            WHERE l.workspace_id = ${ws} AND l.employee_id = de.employee_id
+              AND l.deal_record_id = de.deal_record_id
+              AND (l.quelle = 'lohn' OR (l.quelle IS NULL AND l.kind = 'earning'))
+          )
+      ) x
+      WHERE x.datum >= ${startTag} AND GREATEST(x.datum, x.stufe_tag) >= ${grenzeTag}
     `)
       );
 

@@ -16,7 +16,7 @@
  * 404, wenn Auftrag, Zeile oder Person nicht zu diesem Auftrag gehören; 409, wenn schon storniert
  * oder die Zeile während der Korrektur geändert wurde, und für „buchen“ und „erneut“, solange die
  * Lohnabrechnung nicht eingerichtet ist (kein Geldort außer Art person). „buchen“ und „erneut“
- * auf einem Altauftrag (vor dem Start durchgeführt) ohne `bestaetigt: true`: 409 `ALTAUFTRAG`.
+ * auf einem Altauftrag (Auftragsdatum vor dem Start) ohne `bestaetigt: true`: 409 `ALTAUFTRAG`.
  * GET ?mit=team liefert dazu `altauftrag`.
  */
 import { NextRequest, NextResponse } from "next/server";

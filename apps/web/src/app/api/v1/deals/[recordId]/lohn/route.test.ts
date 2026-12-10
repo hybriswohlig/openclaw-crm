@@ -149,7 +149,7 @@ describe("/api/v1/deals/[recordId]/lohn", () => {
   it("Altauftrag: buchen und erneut ohne Bestätigung 409 ALTAUFTRAG, mit bestaetigt durchgereicht", async () => {
     const { LohnAltauftrag } = await import("@/lib/lohn");
     const text =
-      "Dieser Auftrag wurde vor dem Start der neuen Lohnabrechnung durchgeführt. Wurde der Lohn schon auf dem alten Weg gebucht oder bezahlt, dann bitte nicht noch einmal buchen.";
+      "Dieser Auftrag liegt vor dem Start der neuen Lohnabrechnung (Auftragsdatum). Wurde der Lohn schon auf dem alten Weg gebucht oder bezahlt, dann bitte nicht noch einmal buchen.";
     m.buchen.mockRejectedValueOnce(new LohnAltauftrag());
     const b = await POST(req("POST", { aktion: "buchen" }), params);
     expect(b.status).toBe(409);

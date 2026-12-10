@@ -707,39 +707,52 @@ describe.skipIf(!url)("Geld-Start auf Postgres", { timeout: 60_000 }, () => {
     expect(nachher.plan).toBe(vorher.plan);
   });
 
-  it("Abschnitt 5: Aufträge der letzten 30 Tage ohne Lohnbuchung (Information, nicht im Plan-Code)", async () => {
+  it("Abschnitt 5: Aufträge der letzten 30 Tage ohne Lohnbuchung (jede Stufe außer verloren, vor heute) und offene ohne Datum", async () => {
     const B = await aufbau("Ohne Lohn 30 Tage");
     const heute = (await import("@/lib/berlin-date")).berlinDateString();
-    const [stufeAttr, datumAttr, nameAttr, done, geplant] = [randomUUID(), randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+    const [stufeAttr, datumAttr, nameAttr, done, geplant, verloren] = Array.from({ length: 6 }, () => randomUUID());
     const [obj] = await sql`select object_id from records where id = ${await B.deal(B.k)}`;
     await sql`insert into attributes (id, object_id, slug, title, type) values
       (${stufeAttr}, ${obj.object_id}, 'stage', 'Stufe', 'status'), (${datumAttr}, ${obj.object_id}, 'move_date', 'Umzug', 'date'),
       (${nameAttr}, ${obj.object_id}, 'name', 'Name', 'text')`;
-    await sql`insert into statuses (id, attribute_id, title, stage_category) values (${done}, ${stufeAttr}, 'Durchgeführt', 'done_unpaid'), (${geplant}, ${stufeAttr}, 'Geplant', 'booked')`;
+    await sql`insert into statuses (id, attribute_id, title, stage_category) values
+      (${done}, ${stufeAttr}, 'Durchgeführt', 'done_unpaid'), (${geplant}, ${stufeAttr}, 'Geplant', 'booked'), (${verloren}, ${stufeAttr}, 'Verloren', 'lost')`;
     const [vera, walt, xenia] = [await B.person("Vera"), await B.person("Walt"), await B.person("Xenia")];
-    const auftrag = async (name: string, datum: string, stufe: string, team: string[]) => {
-      const d = await B.deal(B.k);
-      await sql`insert into record_values (id, record_id, attribute_id, text_value, date_value) values
-        (${randomUUID()}, ${d}, ${stufeAttr}, ${stufe}, null), (${randomUUID()}, ${d}, ${datumAttr}, null, ${datum}), (${randomUUID()}, ${d}, ${nameAttr}, ${name}, null)`;
+    const auftrag = async (name: string, datum: string | null, stufe: string, team: string[], angelegt?: string) => {
+      const d = randomUUID();
+      await sql`insert into records (id, object_id, created_at) values (${d}, ${obj.object_id}, ${angelegt ?? new Date().toISOString()})`;
+      await sql`insert into record_values (id, record_id, attribute_id, text_value) values (${randomUUID()}, ${d}, ${stufeAttr}, ${stufe}), (${randomUUID()}, ${d}, ${nameAttr}, ${name})`;
+      if (datum) await sql`insert into record_values (id, record_id, attribute_id, date_value) values (${randomUUID()}, ${d}, ${datumAttr}, ${datum})`;
       for (const p of team) await sql`insert into deal_employees (id, deal_record_id, employee_id, confirmed_at) values (gen_random_uuid()::text, ${d}, ${p}, now())`;
       return d;
     };
     const vor5 = skript.tagMinus(heute, 5);
     const offen = await auftrag("Umzug Offen", vor5, done, [vera, walt]);
     const gedeckt = await auftrag("Umzug Gedeckt", vor5, done, [xenia]);
-    await auftrag("Umzug Alt", skript.tagMinus(heute, 40), done, [vera]);
     await auftrag("Umzug Geplant", vor5, geplant, [vera]);
+    await auftrag("Umzug Grenze 30", skript.tagMinus(heute, 30), geplant, [vera]);
+    await auftrag("Umzug Zu Alt", skript.tagMinus(heute, 31), done, [vera]);
+    await auftrag("Umzug Heute", heute, geplant, [vera]);
+    await auftrag("Umzug Verloren", vor5, verloren, [vera]);
     // Vera hat am offenen Auftrag einen alten Lohn, Xenia am gedeckten einen neuen: beide gedeckt.
     await zeile(vera, "earning", "100.00", B.k, { w: B.w, deal: offen, datum: vor5 });
     await zeile(xenia, "earning", "100.00", B.k, { w: B.w, deal: gedeckt, datum: vor5, quelle: "lohn", text: "Lohn neu" });
+    // Offene Aufträge ohne Datum: vor heute angelegt zählt, heute angelegt und durchgeführt nicht.
+    const gestern = new Date(Date.now() - 36 * 60 * 60 * 1000).toISOString();
+    await auftrag("Ohne Datum Offen", null, geplant, [], gestern);
+    await auftrag("Ohne Datum Heute", null, geplant, []);
+    await auftrag("Ohne Datum Fertig", null, done, [], gestern);
+    const de = (d: string) => d.split("-").reverse().join(".");
     const gelesen = await lesePlan({ ...B.env, STICHTAG: heute });
     expect(gelesen.text).toContain(
-      `Aufträge der letzten 30 Tage ohne Lohnbuchung: 1\n    Umzug Offen · ${vor5.split("-").reverse().join(".")} · ohne Lohn: Walt`,
+      `Aufträge der letzten 30 Tage ohne Lohnbuchung: 3\n` +
+        `    Umzug Grenze 30 · ${de(skript.tagMinus(heute, 30))} · Geplant · ohne Lohn: Vera\n` +
+        `    Umzug Geplant · ${de(vor5)} · Geplant · ohne Lohn: Vera\n` +
+        `    Umzug Offen · ${de(vor5)} · Durchgeführt · ohne Lohn: Walt\n` +
+        "    Diese Aufträge liegen vor dem Start. Nach dem Start wird ihr Lohn nicht automatisch gebucht. Falls er noch fehlt, bitte in der Akte unter Kosten nachbuchen (die Akte fragt vorher nach).\n" +
+        "  Offene Aufträge ganz ohne Datum, angelegt vor heute: 1",
     );
-    expect(gelesen.text).toContain(
-      "Nach dem Start gelten diese Aufträge als alt: Der Lohn wird dort nicht automatisch gebucht. Falls er noch fehlt, bitte in der Akte unter Kosten nachbuchen (die Akte fragt vorher nach).",
-    );
-    // Ein weiterer solcher Auftrag ändert den Plan-Code nicht.
+    // Information, nicht im Plan-Code.
     await auftrag("Umzug Offen 2", vor5, done, [walt]);
     expect((await lesePlan({ ...B.env, STICHTAG: heute })).plan).toBe(gelesen.plan);
   });

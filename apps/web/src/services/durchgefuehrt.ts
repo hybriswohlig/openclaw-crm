@@ -64,7 +64,7 @@ export async function markiereDurchgefuehrt(input: {
     const { lohnFuerAuftragBuchen } = await import("./lohn");
     await lohnFuerAuftragBuchen(input.workspaceId, input.recordId, input.updatedBy);
   } catch (err) {
-    // Altauftrag (vor dem Start durchgeführt): der Hook bucht dort nie, auch nicht beim Hin- und Herstellen der Stufe.
+    // Altauftrag (Auftragsdatum vor dem Start): der Hook bucht dort nie, auch nicht beim Hin- und Herstellen der Stufe.
     if (!(err instanceof LohnNichtEingerichtet) && !(err instanceof LohnAltauftrag)) console.error("[durchgefuehrt] Lohn fehlgeschlagen:", err);
   }
 }

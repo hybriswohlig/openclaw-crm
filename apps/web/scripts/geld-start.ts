@@ -301,8 +301,13 @@ export interface Bericht {
     geaendertSeitUebertrag: LedgerZeile[];
     /** Alte Löhne ohne Auftrag aus den letzten 90 Tagen (nur Information). */
     ohneAuftrag90: LedgerZeile[];
-    /** Aufträge der letzten 30 Tage (Auftragsdatum) auf Durchgeführt/Bezahlt mit Teammitgliedern ganz ohne Lohnbuchung (nur Information). */
-    ohneLohn30: { dealId: string; name: string; datum: string; personen: string[] }[];
+    /**
+     * Aufträge mit Auftragsdatum in den 30 Tagen vor heute (heute nicht), jede Stufe außer verloren/kein Lead,
+     * mit bestätigten Personen ganz ohne Lohnbuchung (nur Information): nach dem Start Altaufträge.
+     */
+    ohneLohn30: { dealId: string; name: string; datum: string; stufe: string; personen: string[] }[];
+    /** Offene Aufträge ganz ohne Datum (kein move_date, keine Kundenwahl, kein move_completed_at), angelegt vor heute. */
+    ohneDatumOffen: number;
     /** Stichtag vor der jüngsten Altbuchung bei OHNE_UEBERTRAG=j: nur ein Hinweis. */
     stichtagHinweis: string | null;
     /** Anlagezeit der frühesten aktiven Übertragszeile; null: noch kein Übertrag. */
@@ -478,7 +483,8 @@ export async function lesen(ex: DbExecutor, o: StartOptionen): Promise<Bericht> 
   }
 
   // Aufträge der letzten 30 Tage ohne Lohnbuchung (Information): nach dem Start sind sie Altaufträge.
-  const ohneLohnRoh = await lies<{ deal_id: string; name: string | null; datum: string; person: string | null }>(
+  // Jede Stufe außer verloren/kein Lead, auch „Geplant“: wer morgen auf „Durchgeführt“ geht, bucht nicht mehr von selbst.
+  const ohneLohnRoh = await lies<{ deal_id: string; name: string | null; datum: string; stufe: string | null; person: string | null }>(
     ex,
     sql`
       SELECT * FROM (
@@ -487,6 +493,7 @@ export async function lesen(ex: DbExecutor, o: StartOptionen): Promise<Bericht> 
              INNER JOIN attributes a ON a.id = v.attribute_id AND a.slug = 'name' AND a.object_id = r.object_id
              WHERE v.record_id = r.id ORDER BY v.id LIMIT 1) AS name,
           ${auftragsDatumSql(o.ws, "r")} AS datum,
+          st.title AS stufe,
           e.name AS person
         FROM records r
         INNER JOIN objects ob ON ob.id = r.object_id AND ob.workspace_id = ${o.ws} AND ob.slug = 'deals'
@@ -495,14 +502,14 @@ export async function lesen(ex: DbExecutor, o: StartOptionen): Promise<Bericht> 
         INNER JOIN statuses st ON st.attribute_id = sa.id AND st.id = sv.text_value
         INNER JOIN deal_employees de ON de.deal_record_id = r.id AND de.confirmed_at IS NOT NULL
         INNER JOIN employees e ON e.id = de.employee_id AND e.workspace_id = ${o.ws}
-        WHERE r.deleted_at IS NULL AND st.stage_category IN ('done_unpaid', 'paid')
+        WHERE r.deleted_at IS NULL AND st.stage_category IS DISTINCT FROM 'lost' AND st.stage_category IS DISTINCT FROM 'kein_lead'
           AND NOT EXISTS (
             SELECT 1 FROM employee_ledger l
             WHERE l.workspace_id = ${o.ws} AND l.employee_id = de.employee_id AND l.deal_record_id = r.id
               AND ((l.quelle IS NULL AND l.kind = 'earning') OR (l.quelle = 'lohn' AND l.storniert_von_id IS NULL))
           )
       ) x
-      WHERE x.datum >= ${tagMinus(o.heute, 30)} AND x.datum <= ${o.heute}
+      WHERE x.datum >= ${tagMinus(o.heute, 30)} AND x.datum < ${o.heute}
       ORDER BY x.datum, x.name, x.deal_id, x.person
     `,
   );
@@ -510,11 +517,30 @@ export async function lesen(ex: DbExecutor, o: StartOptionen): Promise<Bericht> 
   for (const z of ohneLohnRoh) {
     let d = ohneLohn30.find((x) => x.dealId === z.deal_id);
     if (!d) {
-      d = { dealId: z.deal_id, name: z.name ?? "Ohne Namen", datum: z.datum, personen: [] };
+      d = { dealId: z.deal_id, name: z.name ?? "Ohne Namen", datum: z.datum, stufe: z.stufe?.trim() || "ohne Stufe", personen: [] };
       ohneLohn30.push(d);
     }
     d.personen.push(z.person?.trim() || "Ohne Namen");
   }
+  // Offene Aufträge ganz ohne Datum: ihr Auftragsdatum ist der Tag der Anlage, vor heute also alt.
+  const [ohneDatum] = await lies<{ n: number }>(
+    ex,
+    sql`
+      SELECT COUNT(DISTINCT r.id)::int AS n
+      FROM records r
+      INNER JOIN objects ob ON ob.id = r.object_id AND ob.workspace_id = ${o.ws} AND ob.slug = 'deals'
+      INNER JOIN record_values sv ON sv.record_id = r.id
+      INNER JOIN attributes sa ON sa.id = sv.attribute_id AND sa.slug = 'stage' AND sa.object_id = r.object_id
+      INNER JOIN statuses st ON st.attribute_id = sa.id AND st.id = sv.text_value
+      WHERE r.deleted_at IS NULL
+        AND (st.stage_category IS NULL OR st.stage_category NOT IN ('done_unpaid', 'paid', 'lost', 'kein_lead'))
+        AND to_char((r.created_at AT TIME ZONE 'UTC') AT TIME ZONE 'Europe/Berlin', 'YYYY-MM-DD') < ${o.heute}
+        AND NOT EXISTS (SELECT 1 FROM record_values v INNER JOIN attributes a ON a.id = v.attribute_id AND a.object_id = r.object_id
+          AND a.slug IN ('move_date', 'move_completed_at') WHERE v.record_id = r.id AND (v.date_value IS NOT NULL OR v.timestamp_value IS NOT NULL))
+        AND NOT EXISTS (SELECT 1 FROM customer_date_selections s WHERE s.workspace_id = ${o.ws} AND s.deal_record_id = r.id)
+    `,
+  );
+  const ohneDatumOffen = ohneDatum?.n ?? 0;
 
   // Altbuchungen
   const alt = ledger.filter((z) => z.quelle === null);
@@ -682,6 +708,7 @@ export async function lesen(ex: DbExecutor, o: StartOptionen): Promise<Bericht> 
       geaendertSeitUebertrag,
       ohneAuftrag90: alt.filter((z) => z.kind === "earning" && z.dealId === null && z.datum >= tagMinus(o.heute, 90) && z.datum <= o.heute),
       ohneLohn30,
+      ohneDatumOffen,
       stichtagHinweis,
       uebertragAb,
     },
@@ -782,13 +809,14 @@ export function drucke(b: Bericht, o: StartOptionen, log: Log = console.log): vo
     log("    Diese Löhne erkennt die Akte nicht als gebucht. Bei Aufträgen aus dieser Zeit fragt sie deshalb vor dem Buchen nach.");
   }
   log(`  Aufträge der letzten 30 Tage ohne Lohnbuchung: ${b.alt.ohneLohn30.length}`);
-  for (const d of b.alt.ohneLohn30.slice(0, LISTE_MAX)) log(`    ${d.name} · ${deDatum(d.datum)} · ohne Lohn: ${d.personen.join(", ")}`);
+  for (const d of b.alt.ohneLohn30.slice(0, LISTE_MAX)) log(`    ${d.name} · ${deDatum(d.datum)} · ${d.stufe} · ohne Lohn: ${d.personen.join(", ")}`);
   if (b.alt.ohneLohn30.length > LISTE_MAX) log(`    … und ${b.alt.ohneLohn30.length - LISTE_MAX} weitere`);
   if (b.alt.ohneLohn30.length > 0) {
     log(
-      "    Nach dem Start gelten diese Aufträge als alt: Der Lohn wird dort nicht automatisch gebucht. Falls er noch fehlt, bitte in der Akte unter Kosten nachbuchen (die Akte fragt vorher nach).",
+      "    Diese Aufträge liegen vor dem Start. Nach dem Start wird ihr Lohn nicht automatisch gebucht. Falls er noch fehlt, bitte in der Akte unter Kosten nachbuchen (die Akte fragt vorher nach).",
     );
   }
+  log(`  Offene Aufträge ganz ohne Datum, angelegt vor heute: ${b.alt.ohneDatumOffen}`);
   if (b.alt.stichtagHinweis) log(`  Hinweis (OHNE_UEBERTRAG=j, daher kein Abbruch): ${b.alt.stichtagHinweis}`);
 
   log(`\n6. Übertrag der Altsalden (Stichtag ${deDatum(o.stichtag)})`);

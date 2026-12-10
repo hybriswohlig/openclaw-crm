@@ -44,6 +44,14 @@ describe.skipIf(!url)("Altauftrag nach Auftragsdatum, echter Stufenwechsel", { t
       where workspace_id = ${ws} and deal_record_id = ${deal} order by quelle`) as postgres.RowList<postgres.Row[]>;
 
   // Zeitstempel als ISO mit Z: postgres.js wandelt Text für timestamp-Spalten über `new Date()` (sonst Ortszeit).
+  /** Terminwahl des Kunden im Portal (mit Link und Angebot, wegen der Fremdschlüssel). */
+  const kundenwahl = async (deal: string, datum: string) => {
+    const [link, angebot] = [randomUUID(), randomUUID()];
+    await sql`insert into customer_status_links (id, workspace_id, deal_record_id, token) values (${link}, ${ws}, ${deal}, ${randomUUID()})`;
+    await sql`insert into quotation_date_offers (id, workspace_id, deal_record_id, offer_date) values (${angebot}, ${ws}, ${deal}, ${datum})`;
+    await sql`insert into customer_date_selections (id, workspace_id, deal_record_id, customer_link_id, date_offer_id, selected_date) values
+      (${randomUUID()}, ${ws}, ${deal}, ${link}, ${angebot}, ${datum})`;
+  };
   /** Auftrag mit einer bestätigten Person (Pauschale 150 €, gefahren), ohne Stufe; Datum optional. */
   const auftrag = async (name: string, e: { datum?: string | null; angelegt?: string; fertigAm?: string } = {}) => {
     const [deal, person] = [randomUUID(), randomUUID()];
@@ -179,5 +187,40 @@ describe.skipIf(!url)("Altauftrag nach Auftragsdatum, echter Stufenwechsel", { t
     an("2026-12-15T17:00:00Z");
     await stufe(deal, durch);
     expect((await zeilenAm(deal)).map((z) => z.quelle)).toEqual(["lohn", "spritgeld"]);
+  });
+
+  it("I1: Kundenwahl 12.12., im Plan auf 18.12. verschoben (move_date), am 18.12. Durchgeführt: kein Altauftrag, Lohn mit Datum 18.12.", async () => {
+    const { deal } = await auftrag("Verschoben Später", { datum: "2026-12-18" });
+    await kundenwahl(deal, "2026-12-12");
+    expect(await lohn.auftragsDatum(ws, deal)).toBe("2026-12-18");
+    expect(await lohn.istAltauftrag(ws, deal)).toBe(false);
+    an("2026-12-18T16:00:00Z");
+    await stufe(deal, durch);
+    expect((await zeilenAm(deal)).map((z) => [z.quelle, z.date])).toEqual([
+      ["lohn", "2026-12-18"],
+      ["spritgeld", "2026-12-18"],
+    ]);
+  });
+
+  it("I1 umgekehrt: Kundenwahl 18.12., move_date 12.12.: Altauftrag; ohne move_date zählt die Kundenwahl", async () => {
+    const { deal } = await auftrag("Verschoben Früher", { datum: "2026-12-12" });
+    await kundenwahl(deal, "2026-12-18");
+    expect(await lohn.istAltauftrag(ws, deal)).toBe(true);
+    const { deal: nurWahl } = await auftrag("Nur Kundenwahl", { datum: null, angelegt: "2026-11-01T10:00:00Z" });
+    await kundenwahl(nurWahl, "2026-12-18");
+    expect(await lohn.auftragsDatum(ws, nurWahl)).toBe("2026-12-18");
+    expect(await lohn.istAltauftrag(ws, nurWahl)).toBe(false);
+  });
+
+  it("I3: Auftrag vom 21.12. (nach dem Start), erst am 01.03. auf Bezahlt ohne Lohn: in Zu prüfen; Stufe damals betreten: nicht", async () => {
+    const spaet = await auftrag("Spät Abgerechnet", { datum: "2026-12-21" });
+    const frueh = await auftrag("Früh Abgerechnet", { datum: "2026-12-21" });
+    an("2026-12-21T12:00:00Z");
+    await stufe(frueh.deal, bezahlt);
+    an("2027-03-01T09:00:00Z");
+    await stufe(spaet.deal, bezahlt);
+    expect((await lohn.ladePruefliste(ws, spaet.deal)).map((p) => [p.employeeId, p.grund])).toEqual([[spaet.person, "NICHT_GEBUCHT"]]);
+    // 70 Tage her, Stufe auch damals betreten: außerhalb des Fensters.
+    expect(await lohn.ladePruefliste(ws, frueh.deal)).toEqual([]);
   });
 });
