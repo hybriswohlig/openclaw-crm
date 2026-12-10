@@ -4,7 +4,7 @@
  * (`personAendern`, `personAnlegen`), also mit denselben Prüfungen.
  */
 import { csvLesen, importPlan, type ImportZeile } from "@/lib/mitarbeiter-csv";
-import { istTelefonDoppelt, ladePersonen, personAendern, personAnlegen } from "./einsatz-personen";
+import { StammdatenAbgelehnt, istTelefonDoppelt, ladePersonen, personAendern, personAnlegen } from "./einsatz-personen";
 
 export const IMPORT_MAX_ZEICHEN = 500_000;
 
@@ -32,6 +32,10 @@ export async function mitarbeiterImport(ws: string, csv: string, uebernehmen: bo
       }
     } catch (err) {
       z.art = "fehler";
+      if (err instanceof StammdatenAbgelehnt) {
+        z.fehler.push({ feld: "Pauschale", text: "Bei Lohnart Pauschale braucht es einen Betrag." });
+        continue;
+      }
       z.fehler.push({
         feld: istTelefonDoppelt(err) ? "Telefon" : "",
         text: istTelefonDoppelt(err) ? "Diese Nummer hat schon jemand anderes." : "Nicht gespeichert, bitte noch einmal versuchen.",

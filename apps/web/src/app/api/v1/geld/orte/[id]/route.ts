@@ -4,7 +4,7 @@
  * Ändern nur mit Admin-Rolle (wie die Einstellungen).
  */
 import { NextRequest } from "next/server";
-import { badRequest, forbidden, getAuthContext, isReadOnlyApiKey, notFound, requireAdmin, success, unauthorized } from "@/lib/api-utils";
+import { badRequest, forbidden, getAuthContext, isReadOnlyApiKey, notFound, success, unauthorized } from "@/lib/api-utils";
 import { mitarbeiterImWorkspace } from "@/services/einsatz-personen";
 import { geldortAendern } from "@/services/geldorte";
 import { pruefeGeldortPatch } from "../eingabe";
@@ -15,8 +15,8 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
   const ctx = await getAuthContext(req);
   if (!ctx) return unauthorized(req);
   if (isReadOnlyApiKey(ctx)) return forbidden("Nur-Lese-Schlüssel darf keine Geldorte ändern.");
-  const denied = requireAdmin(ctx);
-  if (denied) return denied;
+  // Rolle hier prüfen statt mit `requireAdmin`: dessen Text ist englisch.
+  if (ctx.workspaceRole !== "admin") return forbidden("Das dürfen nur Admins.");
 
   let body: unknown;
   try {
@@ -33,6 +33,6 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
   }
   const { id } = await params;
   const ort = await geldortAendern(ctx.workspaceId, id, patch);
-  if (!ort) return notFound();
+  if (!ort) return notFound("Diesen Geldort gibt es nicht.");
   return success(ort);
 }

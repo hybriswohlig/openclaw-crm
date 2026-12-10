@@ -41,7 +41,9 @@ describe("/api/v1/geld/orte", () => {
 
   it("POST: Mitglied 403, nichts angelegt", async () => {
     m.ctx = mitglied;
-    expect((await POST(post(neu))).status).toBe(403);
+    const r = await POST(post(neu));
+    expect(r.status).toBe(403);
+    expect((await r.json()).error.message).toBe("Das dürfen nur Admins.");
     expect(m.anlegen).not.toHaveBeenCalled();
   });
 

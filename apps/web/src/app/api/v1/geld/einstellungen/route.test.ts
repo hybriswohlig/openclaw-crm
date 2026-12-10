@@ -48,7 +48,9 @@ describe("/api/v1/geld/einstellungen", () => {
     m.ctx = { userId: "u1", workspaceId: "w1", workspaceRole: "admin", authMethod: "api_key", apiKeyAccess: "read" };
     expect((await PATCH(patch(body))).status).toBe(403);
     m.ctx = { userId: "u1", workspaceId: "w1", workspaceRole: "member", authMethod: "cookie" };
-    expect((await PATCH(patch(body))).status).toBe(403);
+    const r = await PATCH(patch(body));
+    expect(r.status).toBe(403);
+    expect((await r.json()).error.message).toBe("Das dürfen nur Admins.");
     expect(m.setzen).not.toHaveBeenCalled();
   });
 

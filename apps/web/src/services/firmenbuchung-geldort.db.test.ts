@@ -22,7 +22,7 @@ vi.mock("./nach-zahlung", () => ({ nachZahlung: async () => ({}) }));
 vi.mock("./rechnungen", () => ({ erinnerungenStoppen: async () => {} }));
 
 import { berlinDateString } from "@/lib/berlin-date";
-import { createCompanyBooking, createPayment, listCompanyBookings, stornierePayment, updateCompanyBooking } from "./financial";
+import { createCompanyBooking, createPayment, deleteCompanyBooking, listCompanyBookings, stornierePayment, updateCompanyBooking } from "./financial";
 import { ladeBewegungen, ladeGeldUebersicht } from "./geld-bewegungen";
 import { geldortAendern, geldortAnlegen } from "./geldorte";
 import { umbuchungBuchen, umbuchungStornieren } from "./umbuchung";
@@ -185,5 +185,30 @@ describe.skipIf(!url)("Firmenbuchung mit Geldort auf Postgres", { timeout: 30_00
     const alle = await ladeBewegungen(ws, {});
     expect(alle.find((b) => b.id === z.id)).toMatchObject({ storniert: true, umbuchungArt: null });
     expect(alle.find((b) => b.id === s.id)).toMatchObject({ storniert: false, umbuchungArt: null });
+  });
+
+  it("Einnahme ohne Auftrag löschen: mit Belegnummer nur Storno, mit geltender Abgabe abgelehnt, sonst wie bisher", async () => {
+    const mitBeleg = await einnahme({ amount: "70.00" });
+    // Die Testfirma hat keinen Namen, also keine Nummer; hier wie vergeben setzen.
+    await sql`update payments set receipt_number = 'K-E-2026-0999' where id = ${mitBeleg.id}`;
+    const fehler = await deleteCompanyBooking(mitBeleg.id, "income", ws).catch((e: unknown) => e);
+    expect(fehler).toMatchObject({ code: "NUR_STORNO", status: 409 });
+    expect(await sql`select id from payments where id = ${mitBeleg.id}`).toHaveLength(1);
+
+    // Ohne Belegnummer (nicht steuerbar), aber Bargeld schon umgebucht (geltende Umbuchung zur Zahlung).
+    const ohneBeleg = await einnahme({ amount: "30.00", taxTreatment: "nicht_steuerbar", geldortId: barK });
+    expect(ohneBeleg.receiptNumber).toBeNull();
+    const u = await umbuchungBuchen(ws, { datum: heute, betragCents: 3000, vonGeldortId: barK, nachGeldortId: bankK, art: "einzahlung", paymentId: ohneBeleg.id }, "u1");
+    expect(await fehlerCode(deleteCompanyBooking(ohneBeleg.id, "income", ws))).toBe("ABGEGEBEN");
+    // Nach dem Storno der Umbuchung geht das Löschen.
+    await umbuchungStornieren(ws, u.id, "u1");
+    expect(await deleteCompanyBooking(ohneBeleg.id, "income", ws)).toEqual({ id: ohneBeleg.id });
+
+    // Fremder Workspace und Einnahme mit Auftrag: nicht gefunden.
+    const frei = await einnahme({ amount: "5.00", taxTreatment: "nicht_steuerbar" });
+    expect(await deleteCompanyBooking(frei.id, "income", fremdWs)).toBeNull();
+    const mitAuftrag = await createPayment(ws, dealK, { date: heute, amount: "5.00", quelle: "hand", taxTreatment: "nicht_steuerbar" });
+    expect(await deleteCompanyBooking(mitAuftrag.id, "income", ws)).toBeNull();
+    expect(await deleteCompanyBooking(frei.id, "income", ws)).toEqual({ id: frei.id });
   });
 });

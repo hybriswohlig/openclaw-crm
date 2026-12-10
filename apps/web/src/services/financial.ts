@@ -1753,7 +1753,10 @@ export async function updateCompanyBooking(
 
 /**
  * Delete a deal-less booking. Scoped to rows with dealRecordId NULL.
- * Returns { id } or null when no deal-less row matched.
+ * Returns { id } or null when no deal-less row matched. Einnahmen mit den
+ * Sperren von `deletePayment`: mit Belegnummer, als Storno oder storniert →
+ * `GeldFehler("NUR_STORNO")`; mit geltender Bargeldabgabe →
+ * `GeldortBuchungFehler("ABGEGEBEN")`.
  */
 export async function deleteCompanyBooking(
   id: string,
@@ -1761,17 +1764,35 @@ export async function deleteCompanyBooking(
   workspaceId: string
 ) {
   if (type === "income") {
-    const [row] = await db
-      .delete(payments)
-      .where(
-        and(
-          eq(payments.id, id),
-          eq(payments.workspaceId, workspaceId),
-          isNull(payments.dealRecordId)
+    return db.transaction(async (tx) => {
+      const [z] = await tx
+        .select()
+        .from(payments)
+        .where(
+          and(
+            eq(payments.id, id),
+            eq(payments.workspaceId, workspaceId),
+            isNull(payments.dealRecordId)
+          )
         )
-      )
-      .returning({ id: payments.id });
-    return row ?? null;
+        .for("update")
+        .limit(1);
+      if (!z) return null;
+      const [gegen] = await tx
+        .select({ id: payments.id })
+        .from(payments)
+        .where(eq(payments.stornoVonPaymentId, id))
+        .limit(1);
+      if (z.receiptNumber || z.stornoVonPaymentId || z.quelle === "storno" || gegen) {
+        throw new GeldFehler("NUR_STORNO");
+      }
+      if (await hatGeltendeUmbuchung(tx, workspaceId, id)) throw new GeldortBuchungFehler("ABGEGEBEN");
+      const [row] = await tx
+        .delete(payments)
+        .where(and(eq(payments.id, id), eq(payments.workspaceId, workspaceId)))
+        .returning({ id: payments.id });
+      return row ?? null;
+    });
   }
   const [row] = await db
     .delete(expenses)

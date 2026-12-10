@@ -20,6 +20,12 @@ vi.mock("@/lib/api-utils", async (importOriginal) => {
   return { ...actual, getAuthContext: mocks.getAuthContext };
 });
 vi.mock("@/services/einsatz-personen", () => ({
+  StammdatenAbgelehnt: class StammdatenAbgelehnt extends Error {
+    constructor(readonly feld: string) {
+      super(feld);
+    }
+  },
+  istTelefonDoppelt: () => false,
   ladePersonen: mocks.ladePersonen,
   personAnlegen: mocks.personAnlegen,
   personAendern: mocks.personAendern,
@@ -105,7 +111,34 @@ describe("Einsatz-Routen: nur Menschen", () => {
   });
 });
 
+describe("Einsatz-Routen: kein MCP-Werkzeug", () => {
+  it("Sitzung mit Header x-crm-mcp-tool → 403 NUR_MENSCH, nichts gelesen", async () => {
+    const mitMcp = (url: string, method: string) => new NextRequest(url, { method, headers: { "x-crm-mcp-tool": "crm_api" } });
+    const antworten = await Promise.all([
+      GET(mitMcp("http://localhost/api/v1/einsatz/mitarbeiter", "GET")),
+      absenzenGet(mitMcp("http://localhost/api/v1/einsatz/mitarbeiter/e1/abwesenheiten", "GET"), pPerson()),
+    ]);
+    for (const res of antworten) {
+      expect(res.status).toBe(403);
+      expect((await res.json()).error.code).toBe("NUR_MENSCH");
+    }
+    expect(mocks.ladePersonen).not.toHaveBeenCalled();
+    expect(mocks.ladeAbwesenheitenPerson).not.toHaveBeenCalled();
+    // Ohne den Header geht es wie bisher.
+    expect((await GET(mitarbeiter("GET"))).status).toBe(200);
+  });
+});
+
 describe("POST/PATCH Mitarbeiter", () => {
+  it("Pauschale leeren bei gespeicherter Lohnart Pauschale → 400 STAMMDATEN_UNGUELTIG / PAUSCHALE_UNGUELTIG", async () => {
+    const { StammdatenAbgelehnt } = (await import("@/services/einsatz-personen")) as unknown as { StammdatenAbgelehnt: new (f: string) => Error };
+    mocks.personAendern.mockRejectedValueOnce(new StammdatenAbgelehnt("PAUSCHALE_UNGUELTIG"));
+    const res = await PATCH(eine("PATCH", { pauschaleCent: null }), pPerson());
+    expect(res.status).toBe(400);
+    expect((await res.json()).error).toMatchObject({ code: "STAMMDATEN_UNGUELTIG", feld: "PAUSCHALE_UNGUELTIG" });
+    expect(mocks.personAendern).toHaveBeenCalledWith("ws_1", "e1", { pauschaleCent: null });
+  });
+
   it("PLZ 7017 → 400 STAMMDATEN_UNGUELTIG", async () => {
     const res = await POST(mitarbeiter("POST", { name: "Ada", plz: "7017" }));
     expect(res.status).toBe(400);

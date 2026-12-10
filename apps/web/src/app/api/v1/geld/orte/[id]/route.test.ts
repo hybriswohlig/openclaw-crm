@@ -27,7 +27,9 @@ describe("PATCH /api/v1/geld/orte/[id]", () => {
     m.ctx = null;
     expect((await PATCH(patch({ startbestandCents: 5000 }), params)).status).toBe(401);
     m.ctx = { ...admin, workspaceRole: "member" };
-    expect((await PATCH(patch({ startbestandCents: 5000 }), params)).status).toBe(403);
+    const r = await PATCH(patch({ startbestandCents: 5000 }), params);
+    expect(r.status).toBe(403);
+    expect((await r.json()).error.message).toBe("Das dürfen nur Admins.");
     m.ctx = { ...admin, authMethod: "api_key", apiKeyAccess: "read" };
     expect((await PATCH(patch({ startbestandCents: 5000 }), params)).status).toBe(403);
     expect(m.aendern).not.toHaveBeenCalled();
@@ -42,6 +44,8 @@ describe("PATCH /api/v1/geld/orte/[id]", () => {
 
   it("fremder Geldort 404", async () => {
     m.aendern.mockResolvedValueOnce(null);
-    expect((await PATCH(patch({ aktiv: false }), params)).status).toBe(404);
+    const r = await PATCH(patch({ aktiv: false }), params);
+    expect(r.status).toBe(404);
+    expect((await r.json()).error.message).toBe("Diesen Geldort gibt es nicht.");
   });
 });

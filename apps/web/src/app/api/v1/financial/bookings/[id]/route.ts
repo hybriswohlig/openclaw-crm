@@ -8,6 +8,7 @@ import {
 } from "@/services/financial";
 import { EXPENSE_CATEGORIES } from "@/lib/expense-categories";
 import { GELDORT_FELD_FEHLER, geldortFehlerAntwort, idFeld } from "@/lib/geldort-feld";
+import { GeldFehler } from "@/lib/geld";
 import { db } from "@/db";
 import { objects } from "@/db/schema/objects";
 import { records } from "@/db/schema/records";
@@ -259,7 +260,18 @@ export async function DELETE(
   if (!type) return badRequest("Query-Parameter type muss income oder expense sein");
 
   const { id } = await params;
-  const row = await deleteCompanyBooking(id, type, ctx.workspaceId);
+  let row;
+  try {
+    row = await deleteCompanyBooking(id, type, ctx.workspaceId);
+  } catch (err) {
+    // Einnahme mit Belegnummer oder abgegebenem Bargeld: 409 wie beim Löschen einer Zahlung.
+    if (err instanceof GeldFehler) {
+      return Response.json({ error: { code: err.code, message: err.message } }, { status: err.status });
+    }
+    const antwort = geldortFehlerAntwort(err);
+    if (antwort) return antwort;
+    throw err;
+  }
   if (!row) return notFound("Buchung nicht gefunden");
   return success({ deleted: true });
 }

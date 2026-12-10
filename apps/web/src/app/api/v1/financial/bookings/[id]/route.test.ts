@@ -143,3 +143,34 @@ describe("PATCH und DELETE /api/v1/financial/bookings/[id] mit API-Schlüssel", 
     expect(mocks.deleteCompanyBooking).toHaveBeenCalledWith(BOOKING_ID, "expense", WORKSPACE_ID);
   });
 });
+
+describe("DELETE /api/v1/financial/bookings/[id] für Einnahmen", () => {
+  const loeschen = () =>
+    DELETE(new NextRequest(`https://crm.test/api/v1/financial/bookings/${BOOKING_ID}?type=income`, { method: "DELETE" }), {
+      params: Promise.resolve({ id: BOOKING_ID }),
+    });
+
+  it("mit Belegnummer: 409 NUR_STORNO", async () => {
+    const { GeldFehler } = await import("@/lib/geld");
+    mocks.deleteCompanyBooking.mockRejectedValueOnce(new GeldFehler("NUR_STORNO"));
+    const r = await loeschen();
+    expect(r.status).toBe(409);
+    expect((await r.json()).error).toEqual({
+      code: "NUR_STORNO",
+      message: "Gestellte Rechnungen und Zahlungen mit Belegnummer werden storniert, nicht gelöscht.",
+    });
+  });
+
+  it("mit abgegebenem Bargeld: 409 ABGEGEBEN", async () => {
+    mocks.deleteCompanyBooking.mockRejectedValueOnce(new GeldortBuchungFehler("ABGEGEBEN"));
+    const r = await loeschen();
+    expect(r.status).toBe(409);
+    expect((await r.json()).error.code).toBe("ABGEGEBEN");
+  });
+
+  it("sonst gelöscht", async () => {
+    mocks.deleteCompanyBooking.mockResolvedValueOnce({ id: BOOKING_ID });
+    expect((await loeschen()).status).toBe(200);
+    expect(mocks.deleteCompanyBooking).toHaveBeenCalledWith(BOOKING_ID, "income", WORKSPACE_ID);
+  });
+});

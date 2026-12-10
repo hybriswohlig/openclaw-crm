@@ -17,6 +17,7 @@ import {
   type AbwesenheitArt,
   type EinsatzPerson,
   type StammdatenEingabe,
+  type StammdatenFehler,
 } from "@/lib/einsatz";
 import type { CrewLocale } from "@/lib/crew/contract";
 import { istCrewLocale, telefonE164 } from "@/lib/crew/telefon";
@@ -170,13 +171,26 @@ export async function personAnlegen(ws: string, e: StammdatenEingabe, ex: DbExec
 }
 
 /** Nur gesetzte Felder. `satzArbeitCent` schreibt auch `hourly_rate`. null, wenn die Id nicht im Workspace liegt. */
+/** Änderung passt nicht zum gespeicherten Stand der Person (Route: 400 STAMMDATEN_UNGUELTIG mit `feld`). */
+export class StammdatenAbgelehnt extends Error {
+  constructor(readonly feld: StammdatenFehler) {
+    super(feld);
+    this.name = "StammdatenAbgelehnt";
+  }
+}
+
 export async function personAendern(ws: string, id: string, e: StammdatenEingabe, ex: DbExecutor = db): Promise<EinsatzPerson | null> {
   const [aktuell] = await ex
-    .select({ active: employees.active, photoConsentAt: employees.photoConsentAt })
+    .select({ active: employees.active, photoConsentAt: employees.photoConsentAt, lohnart: employees.lohnart })
     .from(employees)
     .where(and(eq(employees.id, id), eq(employees.workspaceId, ws)))
     .limit(1);
   if (!aktuell) return null;
+  // Pauschale leeren, während die gespeicherte Lohnart Pauschale bleibt: der Lohnlauf fände
+  // keinen Satz. `pruefeStammdaten` sieht nur die Anfrage, darum hier gegen den Bestand.
+  if (e.pauschaleCent === null && e.lohnart !== "stunden" && (e.lohnart ?? aktuell.lohnart) === "pauschale") {
+    throw new StammdatenAbgelehnt("PAUSCHALE_UNGUELTIG");
+  }
 
   const set: {
     updatedAt: Date;
