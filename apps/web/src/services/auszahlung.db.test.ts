@@ -494,4 +494,27 @@ describe.skipIf(!url)("Auszahlung auf Postgres", { timeout: 20_000 }, () => {
     expect(gegen).toMatchObject({ storniert: false, gegenzeile: true, text: "Storno", betragCents: 8000 });
     expect(konto!.gesamtCents).toBe(8000);
   });
+
+  it("vor dem Start (nur Geldort einer Person): Auszahlung gesperrt; ab Bank-Geldort geht sie", async () => {
+    const { LohnNichtEingerichtet } = await import("@/lib/geldorte");
+    const w = randomUUID();
+    const [obj, firma, person, ort] = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+    await sql`insert into workspaces (id, name, slug) values (${w}, 'Vor dem Start', ${`t-${w}`})`;
+    await sql`insert into objects (id, workspace_id, slug, singular_name, plural_name) values (${obj}, ${w}, 'operating_companies', 'Firma', 'Firmen')`;
+    await sql`insert into records (id, object_id) values (${firma}, ${obj})`;
+    await sql`insert into employees (id, workspace_id, name, hourly_rate) values (${person}, ${w}, 'Pit', '20.00')`;
+    await sql`insert into geldorte (id, workspace_id, operating_company_id, art, name, employee_id) values (${ort}, ${w}, ${firma}, 'person', 'Bargeld bei Pit', ${person})`;
+    const e = { employeeId: person, firmaId: firma, betragCents: 1000, datum: "2026-12-10", geldortId: ort };
+    try {
+      await expect(svc.auszahlungBuchen(w, e, null)).rejects.toBeInstanceOf(LohnNichtEingerichtet);
+      await expect(svc.sammelAuszahlungBuchen(w, { empfaengerEmployeeId: person, firmaId: firma, datum: "2026-12-10", geldortId: ort, teile: [{ employeeId: person, betragCents: 1000 }] }, null)).rejects.toBeInstanceOf(LohnNichtEingerichtet);
+      expect((await sql`select count(*)::int as n from employee_ledger where workspace_id = ${w}`)[0].n).toBe(0);
+      await sql`insert into geldorte (id, workspace_id, operating_company_id, art, name) values (${randomUUID()}, ${w}, ${firma}, 'bank', 'Bank')`;
+      expect((await svc.auszahlungBuchen(w, e, null)).vorschussCents).toBe(1000);
+    } finally {
+      await sql`delete from employee_ledger where workspace_id = ${w}`;
+      await sql`delete from geldorte where workspace_id = ${w}`;
+      await sql`delete from workspaces where id = ${w}`;
+    }
+  });
 });

@@ -212,3 +212,21 @@ export class GeldortBuchungFehler extends Error {
     this.status = code === "ABGEGEBEN" || code === "STORNIERT" || code === "KEINE_BARKASSE" ? 409 : 400;
   }
 }
+
+// ─── Start der Lohn- und Geldlogik ────────────────────────────────────────────
+
+/** Text für 409, solange der Workspace keinen echten Geldort hat (`featureStart` null). */
+export const NICHT_EINGERICHTET_TEXT =
+  "Die Lohnabrechnung ist noch nicht eingerichtet. Zuerst müssen die Geldorte angelegt sein (Einstellungen › Geld).";
+
+/**
+ * Lohn oder Auszahlung buchen, bevor die neue Logik gestartet ist (kein Geldort
+ * außer Art person). Routen antworten 409, der Hook „Durchgeführt“ schluckt es still.
+ */
+export class LohnNichtEingerichtet extends Error {
+  readonly code = "NICHT_EINGERICHTET" as const;
+  constructor() {
+    super(NICHT_EINGERICHTET_TEXT);
+    this.name = "LohnNichtEingerichtet";
+  }
+}

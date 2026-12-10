@@ -7,6 +7,9 @@ import {
   firmaAbweichend,
   firmaAbweichungHindernisse,
   geloeschteFirmaHindernisse,
+  lohnDoppelt,
+  lohnDoppeltText,
+  planOhnePersonen,
   GEGENBUCHUNG_TEXT,
   saldenJe,
   saldenVergleichen,
@@ -552,6 +555,46 @@ describe("Hindernis: Altsaldo bei gelöschter Firma", () => {
       "Altsaldo bei unbekannter Firma (fremd): Bea · -3,00 €. Für diese Person wird nichts geschrieben.",
     ]);
     expect(geloeschteFirmaHindernisse([{ employeeId: "b", firmaId: K, saldoCents: 500 }], stand, person, firmaName)).toEqual([]);
+  });
+});
+
+describe("Lohn doppelt erfasst (alt und neu)", () => {
+  const l = (employeeId: string, dealId: string | null, betrag: string, quelle: string | null, extra: { kind?: AltZeile["kind"]; storniertVonId?: string | null } = {}) => ({
+    employeeId,
+    dealId,
+    kind: extra.kind ?? ("earning" as const),
+    betrag,
+    quelle,
+    storniertVonId: extra.storniertVonId ?? null,
+  });
+
+  it("nur Person und Auftrag mit aktivem neuem und altem Lohn", () => {
+    const zeilen = [
+      l("ali", "d1", "180.00", "lohn"),
+      l("ali", "d1", "180.00", null),
+      l("bea", "d1", "90.00", "lohn", { storniertVonId: "g1" }),
+      l("bea", "d1", "90.00", null),
+      l("cem", "d2", "50.00", "lohn"),
+      l("cem", "d2", "50.00", null, { kind: "payment" }),
+      l("cem", "d3", "50.00", null),
+      l("dana", null, "40.00", null),
+      l("dana", null, "40.00", "lohn"),
+    ];
+    expect(lohnDoppelt(zeilen)).toEqual([{ employeeId: "ali", dealId: "d1", neuCents: 18000, altCents: 18000 }]);
+    expect(lohnDoppeltText({ employeeId: "ali", dealId: "d1", neuCents: 18000, altCents: 15000 }, () => "Ali")).toBe(
+      "Lohn doppelt erfasst (alt und neu): Ali · Auftrag d1 · neu 180,00 € · alt 150,00 €. Für diese Person wird nichts geschrieben.",
+    );
+  });
+
+  it("planOhnePersonen nimmt die Paare und Summen der Personen heraus", () => {
+    const plan = uebertragPlanen([z("ali", K, "earning", "180.00"), z("bea", K, "earning", "20.00"), z("bea", C, "payment", "5.00")], []);
+    const ohne = planOhnePersonen(plan, new Set(["ali"]));
+    expect(ohne.zuSchreiben.map((p) => p.employeeId)).toEqual(["bea", "bea"]);
+    expect(ohne.summenJeFirma).toEqual([
+      { firmaId: C, schuldCents: 0, vorschussCents: 500 },
+      { firmaId: K, schuldCents: 2000, vorschussCents: 0 },
+    ]);
+    expect(planOhnePersonen(plan, new Set())).toBe(plan);
   });
 });
 

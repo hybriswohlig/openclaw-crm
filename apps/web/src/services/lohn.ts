@@ -20,7 +20,7 @@ import { dealTerminLesen, teamLohnLesen, type TeamLohnZeile } from "./einsatz";
 import type { DbExecutor } from "./einsatz-personen";
 import { vorschussAnwenden, zuordnungenSperren } from "./auszahlung";
 import { resolveDealOperatingCompany } from "./financial";
-import { featureStart } from "./geldorte";
+import { featureStart, startPruefen } from "./geldorte";
 import { ladeDealKopf } from "./kalkulations-ansicht-db";
 
 export interface LohnZeile {
@@ -329,11 +329,15 @@ async function spritgeldEinfuegen(tx: DbExecutor, ws: string, dealId: string, em
  * Auftrag eine Altbuchung hat (alter Lohn ohne `quelle`), bekommt weder Lohn
  * noch Spritgeld (`ALTBUCHUNG`). Ohne Firma am Auftrag bucht der Lauf nichts
  * (`KEINE_FIRMA`). `gebuchtFuer`: wer in diesem Lauf wirklich eine Zeile bekam.
+ * Vor dem Start der neuen Logik (`featureStart` null) wirft der Lauf
+ * `LohnNichtEingerichtet`, ohne etwas zu buchen.
  */
 export async function lohnFuerAuftragBuchen(ws: string, dealId: string, _userId: string | null): Promise<LohnLauf> {
   const uebersprungen: LohnPruefung[] = [];
   const gebuchtFuer: LohnGebuchtFuer[] = [];
   if (!(await auftragImWorkspace(ws, dealId))) return { gebucht: 0, uebersprungen, gebuchtFuer };
+  // Vor dem Start (kein echter Geldort) bucht der Lauf nichts: `LohnNichtEingerichtet`.
+  await startPruefen(ws);
   const team = await teamLohnLesen(ws, dealId);
   if (team.length === 0) return { gebucht: 0, uebersprungen, gebuchtFuer };
 
@@ -440,7 +444,8 @@ export async function lohnFuerAuftragBuchen(ws: string, dealId: string, _userId:
  * storniert) und das Spritgeld der Firma über 0 liegt. Stornierte Zeilen
  * bleiben, wie sie sind. Gibt es schon eine aktive Lohnzeile, passiert nichts
  * (`SCHON_GEBUCHT`); ebenso bei einer Altbuchung der Person an diesem Auftrag
- * (`ALTBUCHUNG`) und bei einem Auftrag ohne Firma (`KEINE_FIRMA`).
+ * (`ALTBUCHUNG`) und bei einem Auftrag ohne Firma (`KEINE_FIRMA`). Vor dem
+ * Start wirft er `LohnNichtEingerichtet`.
  * `spritgeld`: true, wenn dieser Aufruf Spritgeld gebucht hat.
  */
 export async function lohnErneutBuchen(
@@ -450,6 +455,7 @@ export async function lohnErneutBuchen(
   _userId: string | null
 ): Promise<{ gebucht: boolean; spritgeld: boolean; grund?: "KEINE_ZEITEN" | "KEIN_SATZ" | "SCHON_GEBUCHT" | "NICHT_IM_TEAM" | "ALTBUCHUNG" | "KEINE_FIRMA" }> {
   if (!(await auftragImWorkspace(ws, dealId))) return { gebucht: false, spritgeld: false, grund: "NICHT_IM_TEAM" };
+  await startPruefen(ws);
   const p = (await teamLohnLesen(ws, dealId)).find((t) => t.employeeId === employeeId);
   if (!p) return { gebucht: false, spritgeld: false, grund: "NICHT_IM_TEAM" };
 

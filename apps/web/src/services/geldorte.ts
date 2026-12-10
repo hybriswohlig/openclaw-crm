@@ -7,7 +7,7 @@ import { and, asc, eq, isNull, ne, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { attributes, employees, geldorte, objects, recordValues, records } from "@/db/schema";
 import { berlinDateString } from "@/lib/berlin-date";
-import { GeldortBuchungFehler, type GeldortArt } from "@/lib/geldorte";
+import { GeldortBuchungFehler, LohnNichtEingerichtet, type GeldortArt } from "@/lib/geldorte";
 import type { DbExecutor } from "@/services/einsatz-personen";
 
 export type GeldortZeile = typeof geldorte.$inferSelect;
@@ -167,6 +167,11 @@ export async function featureStart(ws: string, ex: DbExecutor = db): Promise<Dat
   if (!row?.start) return null;
   const d = row.start instanceof Date ? row.start : new Date(row.start);
   return Number.isNaN(d.getTime()) ? null : d;
+}
+
+/** Wirft `LohnNichtEingerichtet`, solange `featureStart(ws)` null ist. */
+export async function startPruefen(ws: string, ex: DbExecutor = db): Promise<void> {
+  if (!(await featureStart(ws, ex))) throw new LohnNichtEingerichtet();
 }
 
 /** Lebende Betriebsfirmen des Workspace mit Namen, nach Namen sortiert. */

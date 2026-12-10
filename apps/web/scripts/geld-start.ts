@@ -22,6 +22,8 @@
  * zurückgerollt. Bestehende Zeilen werden nie geändert oder gelöscht. Wer schon
  * einen Übertrag hat, bekommt nie einen zweiten; weicht sein Altsaldo seitdem
  * ab, bricht das Schreiben ab (außer ABWEICHUNG_OK=j: dann nur die anderen).
+ * Ebenso bei Lohn, der für dieselbe Person und denselben Auftrag alt (`quelle`
+ * leer) und neu (`quelle` lohn) erfasst ist: diese Personen stehen nie im Plan.
  * Sperre und serializable schützen nur vor einem zweiten Lauf dieses Skripts,
  * nicht vor gleichzeitigen Buchungen in der App: darum zu einer ruhigen Zeit
  * schreiben.
@@ -65,6 +67,9 @@ import {
   geloeschteFirmaHindernisse,
   GRUND_GEAENDERT,
   istGepoolt,
+  lohnDoppelt,
+  lohnDoppeltText,
+  planOhnePersonen,
   saldenJe,
   planCode,
   saldenVergleichen,
@@ -74,6 +79,7 @@ import {
   uebertragPlanen,
   uebertragsZeilen,
   type Abweichung,
+  type LohnDoppelt,
   type UebertragPlan,
 } from "@/lib/geld-uebertrag";
 import type { GeldortArt } from "@/lib/geldorte";
@@ -287,6 +293,8 @@ export interface Bericht {
   planCode: string;
   /** Widersprüche in den neuen Daten (Abschnitt 7). */
   widersprueche: string[];
+  /** Lohn alt und neu am selben Auftrag (Abschnitt 7): nie im Plan, Schreiben bricht ab außer ABWEICHUNG_OK=j. */
+  lohnDoppelt: LohnDoppelt[];
   /** Alles, was das Schreiben verhindert (Widersprüche und Mehrdeutigkeiten). */
   hindernisse: string[];
 }
@@ -496,7 +504,7 @@ export async function lesen(ex: DbExecutor, o: StartOptionen): Promise<Bericht> 
 
   // Übertrag
   const schonRoh = ledger.filter((z) => z.quelle === "uebertrag" && z.storniertVonId === null);
-  const plan = uebertragPlanen(
+  const planRoh = uebertragPlanen(
     alt.map((z) => ({ employeeId: z.employeeId, firmaId: uebertragsFirma(z, dealFirma), kind: z.kind, betrag: z.betrag, quelle: null })),
     ledger
       .filter((z) => z.quelle === "uebertrag" || z.quelle === "korrektur")
@@ -511,6 +519,10 @@ export async function lesen(ex: DbExecutor, o: StartOptionen): Promise<Bericht> 
         beschreibung: z.beschreibung,
       })),
   );
+
+  // Lohn alt und neu am selben Auftrag: diese Personen bekommen keinen Übertrag.
+  const lohnAltUndNeu = lohnDoppelt(ledger);
+  const plan = planOhnePersonen(planRoh, new Set(lohnAltUndNeu.map((d) => d.employeeId)));
 
   // Gegenprobe der neuen Daten
   const widersprueche: string[] = [];
@@ -613,6 +625,7 @@ export async function lesen(ex: DbExecutor, o: StartOptionen): Promise<Bericht> 
       paare: plan.zuSchreiben,
     }),
     widersprueche,
+    lohnDoppelt: lohnAltUndNeu,
     hindernisse,
   };
 }
@@ -720,6 +733,10 @@ export function drucke(b: Bericht, o: StartOptionen, log: Log = console.log): vo
     druckeAbweichungen(b.plan.abweichungen, firmaName, person, log);
     log("  Beim Schreiben bricht das Skript deshalb ab. Nur mit ABWEICHUNG_OK=j schreibt es die anderen Personen.");
   }
+  if (b.lohnDoppelt.length > 0) {
+    const n = new Set(b.lohnDoppelt.map((d) => d.employeeId)).size;
+    log(`  Lohn doppelt erfasst bei ${n} Person(en): ihr Übertrag wird NICHT geschrieben (siehe Abschnitt 7).`);
+  }
   if (b.plan.ohneFirma.length > 0) {
     log("  Ohne Firma (wird NICHT geschrieben):");
     for (const p of [...b.plan.ohneFirma].sort((a, c) => person(a.employeeId).localeCompare(person(c.employeeId), "de"))) {
@@ -729,8 +746,13 @@ export function drucke(b: Bericht, o: StartOptionen, log: Log = console.log): vo
   }
 
   log("\n7. Gegenprobe der neuen Daten (Zuordnungen, Lohn- und Spritgeldzeilen)");
-  if (b.widersprueche.length === 0) log("  ✓ Keine Widersprüche.");
+  if (b.widersprueche.length === 0 && b.lohnDoppelt.length === 0) log("  ✓ Keine Widersprüche.");
   for (const w of b.widersprueche) log(`  ✗ ${w}`);
+  for (const d of b.lohnDoppelt) log(`  ✗ ${lohnDoppeltText(d, person)}`);
+  if (b.lohnDoppelt.length > 0) {
+    log("  Der alte Lohn käme in den Altsaldo, der neue bliebe offen: die Person stünde doppelt im Plus. Bitte eine der beiden Buchungen zurücknehmen.");
+    log("  Beim Schreiben bricht das Skript deshalb ab. Nur mit ABWEICHUNG_OK=j schreibt es die anderen Personen.");
+  }
   const sonstige = b.hindernisse.filter((h) => !b.widersprueche.includes(h));
   for (const h of sonstige) log(`  ✗ ${h}`);
   if (b.hindernisse.length > 0) log("  Mit diesen Punkten schreibt das Skript nichts.");
@@ -853,6 +875,12 @@ async function schreibenInTx(
         throw new GeldStartFehler(`Nichts geschrieben. Erst diese Punkte klären:\n  - ${b.hindernisse.join("\n  - ")}`);
       }
       if (b.planCode !== o.plan) throw new GeldStartFehler(planGeaendertText(o));
+      if (b.lohnDoppelt.length > 0 && !o.abweichungOk) {
+        throw new GeldStartFehler(
+          `${b.lohnDoppelt.length}-mal Lohn doppelt erfasst (alt und neu), siehe Abschnitt 7. Nichts geschrieben. ` +
+            `Bitte eine der Buchungen zurücknehmen. Nur wenn die anderen Personen trotzdem jetzt geschrieben werden sollen: ${befehl(o, "schreiben", o.plan, { abweichungOk: true })}`,
+        );
+      }
       if (b.plan.abweichungen.length > 0 && !o.abweichungOk) {
         throw new GeldStartFehler(
           `Abweichung seit dem Übertrag bei ${b.plan.abweichungen.length} Person(en), siehe Abschnitt 6. Nichts geschrieben. ` +
@@ -1000,8 +1028,9 @@ export async function main(
   log(`\nPlan-Code: ${b.planCode}`);
   if (!schreib) {
     log(`\nNichts geschrieben. Zum Schreiben: ${befehl(o, "schreiben", b.planCode)}`);
-    if (b.plan.abweichungen.length > 0 && !o.abweichungOk) {
-      log(`Wegen der Abweichung seit dem Übertrag bricht dieser Befehl ab. Nur wenn die anderen Personen trotzdem jetzt geschrieben werden sollen: ${befehl(o, "schreiben", b.planCode, { abweichungOk: true })}`);
+    if ((b.plan.abweichungen.length > 0 || b.lohnDoppelt.length > 0) && !o.abweichungOk) {
+      const grund = b.plan.abweichungen.length > 0 ? "der Abweichung seit dem Übertrag" : "des doppelt erfassten Lohns";
+      log(`Wegen ${grund} bricht dieser Befehl ab. Nur wenn die anderen Personen trotzdem jetzt geschrieben werden sollen: ${befehl(o, "schreiben", b.planCode, { abweichungOk: true })}`);
     }
     log(RUHIGE_ZEIT);
     return;
@@ -1031,6 +1060,10 @@ export async function main(
         `\nWeiterhin offen${o.abweichungOk ? " (ABWEICHUNG_OK=j)" : ""}, für diese Personen wurde nichts geschrieben:`,
       );
       druckeAbweichungen(n.plan.abweichungen, (id) => n.firmen.get(id) ?? `Firma ${id}`, (id) => n.personen.get(id) ?? id, log);
+    }
+    if (n.lohnDoppelt.length > 0) {
+      log("\nWeiterhin offen (ABWEICHUNG_OK=j), Lohn doppelt erfasst, für diese Personen wurde nichts geschrieben:");
+      for (const d of n.lohnDoppelt) log(`    ${lohnDoppeltText(d, (id) => n.personen.get(id) ?? id)}`);
     }
     log("Fertig.");
   } catch (err) {

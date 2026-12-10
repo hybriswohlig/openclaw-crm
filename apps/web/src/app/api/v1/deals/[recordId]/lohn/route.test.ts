@@ -126,6 +126,20 @@ describe("/api/v1/deals/[recordId]/lohn", () => {
     expect(m.team).not.toHaveBeenCalled();
   });
 
+  it("vor dem Start der Lohnabrechnung: buchen und erneut 409, korrigieren geht weiter", async () => {
+    const { LohnNichtEingerichtet } = await import("@/lib/geldorte");
+    const text = "Die Lohnabrechnung ist noch nicht eingerichtet. Zuerst müssen die Geldorte angelegt sein (Einstellungen › Geld).";
+    m.buchen.mockRejectedValueOnce(new LohnNichtEingerichtet());
+    const b = await POST(req("POST", { aktion: "buchen" }), params);
+    expect(b.status).toBe(409);
+    expect((await b.json()).error).toEqual({ code: "NICHT_EINGERICHTET", message: text });
+    m.erneut.mockRejectedValueOnce(new LohnNichtEingerichtet());
+    const e = await POST(req("POST", { aktion: "erneut", employeeId: "e1" }), params);
+    expect(e.status).toBe(409);
+    expect((await e.json()).error.message).toBe(text);
+    expect((await POST(req("POST", { aktion: "korrigieren", ledgerId: "l1", basis: pauschale }), params)).status).toBe(200);
+  });
+
   it("buchen liefert auch, wer gebucht wurde", async () => {
     const r = await POST(req("POST", { aktion: "buchen" }), params);
     expect(r.status).toBe(200);

@@ -91,6 +91,18 @@ describe("POST /api/v1/geld/auszahlung", () => {
     }
   });
 
+  it("vor dem Start der Lohnabrechnung: einzeln und sammel 409, Storno geht", async () => {
+    const { LohnNichtEingerichtet } = await import("@/lib/geldorte");
+    const text = "Die Lohnabrechnung ist noch nicht eingerichtet. Zuerst müssen die Geldorte angelegt sein (Einstellungen › Geld).";
+    m.einzeln.mockRejectedValueOnce(new LohnNichtEingerichtet());
+    const r = await POST(req(einzeln));
+    expect(r.status).toBe(409);
+    expect((await r.json()).error).toEqual({ code: "NICHT_EINGERICHTET", message: text });
+    m.sammel.mockRejectedValueOnce(new LohnNichtEingerichtet());
+    expect((await POST(req(sammel))).status).toBe(409);
+    expect((await POST(req({ art: "stornieren", ledgerId: "l1" }))).status).toBe(200);
+  });
+
   it("einzeln bucht im Workspace ohne art-Feld", async () => {
     const r = await POST(req({ ...einzeln, zuordnungen: [{ forderungId: "x", betragCents: 100 }] }));
     expect(r.status).toBe(201);

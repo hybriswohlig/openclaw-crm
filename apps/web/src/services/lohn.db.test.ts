@@ -720,32 +720,48 @@ describe.skipIf(!url)("Lohn auf Postgres", { timeout: 20_000 }, () => {
     ]);
   });
 
-  it("Zu prüfen: ohne Geldort oder nur mit Geldort einer Person keine ungebuchten Personen; ab Bank oder Kasse schon", async () => {
+  it("vor dem Start (kein Geldort oder nur der einer Person): Lauf und Lohn buchen gesperrt, Prüfliste leer; ab Bank-Geldort alles wie sonst", async () => {
+    const { LohnNichtEingerichtet } = await import("@/lib/geldorte");
     const ohne = randomUUID();
-    const [obj, aSt, st, deal, person] = [randomUUID(), randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+    const [obj, aSt, aFi, st, deal, person] = [randomUUID(), randomUUID(), randomUUID(), randomUUID(), randomUUID(), randomUUID()];
     await sql`insert into workspaces (id, name, slug) values (${ohne}, 'Ohne Geldort', ${`t-${ohne}`})`;
     await sql`insert into objects (id, workspace_id, slug, singular_name, plural_name) values (${obj}, ${ohne}, 'deals', 'Deal', 'Deals')`;
-    await sql`insert into attributes (id, object_id, slug, title, type) values (${aSt}, ${obj}, 'stage', 'Stufe', 'status')`;
+    await sql`insert into attributes (id, object_id, slug, title, type) values
+      (${aSt}, ${obj}, 'stage', 'Stufe', 'status'), (${aFi}, ${obj}, 'operating_company', 'Firma', 'record_reference')`;
     await sql`insert into statuses (id, attribute_id, title, stage_category) values (${st}, ${aSt}, 'Durchgeführt', 'done_unpaid')`;
-    await sql`insert into records (id, object_id) values (${deal}, ${obj})`;
-    await sql`insert into record_values (id, record_id, attribute_id, text_value) values (${randomUUID()}, ${deal}, ${aSt}, ${st})`;
-    await sql`insert into deal_workflow_state (record_id, stage_entered_at) values (${deal}, now())`;
-    await sql`insert into employees (id, workspace_id, name, hourly_rate, lohnart, pauschale_cents) values (${person}, ${ohne}, 'Olaf', '20.00', 'pauschale', 10000)`;
-    await sql`insert into deal_employees (id, deal_record_id, employee_id, confirmed_at) values (gen_random_uuid()::text, ${deal}, ${person}, now())`;
     const [okObj, firma] = [randomUUID(), randomUUID()];
     await sql`insert into objects (id, workspace_id, slug, singular_name, plural_name) values (${okObj}, ${ohne}, 'operating_companies', 'Firma', 'Firmen')`;
-    await sql`insert into records (id, object_id) values (${firma}, ${okObj})`;
+    await sql`insert into records (id, object_id) values (${firma}, ${okObj}), (${deal}, ${obj})`;
+    await sql`insert into record_values (id, record_id, attribute_id, text_value, referenced_record_id) values
+      (${randomUUID()}, ${deal}, ${aSt}, ${st}, null), (${randomUUID()}, ${deal}, ${aFi}, null, ${firma})`;
+    await sql`insert into deal_workflow_state (record_id, stage_entered_at) values (${deal}, now())`;
+    await sql`insert into employees (id, workspace_id, name, hourly_rate, lohnart, pauschale_cents) values (${person}, ${ohne}, 'Olaf', '20.00', 'pauschale', 10000)`;
+    await sql`insert into deal_employees (id, deal_record_id, employee_id, confirmed_at, ist_gefahren) values (gen_random_uuid()::text, ${deal}, ${person}, now(), true)`;
+    const zeilenOhne = async () => (await sql`select count(*)::int as n from employee_ledger where workspace_id = ${ohne}`)[0].n as number;
     try {
-      expect(await svc.ladePruefliste(ohne)).toEqual([]);
+      const gesperrt = async () => {
+        const lauf = await svc.lohnFuerAuftragBuchen(ohne, deal, null).catch((e: unknown) => e);
+        expect(lauf).toBeInstanceOf(LohnNichtEingerichtet);
+        expect((lauf as Error).message).toBe("Die Lohnabrechnung ist noch nicht eingerichtet. Zuerst müssen die Geldorte angelegt sein (Einstellungen › Geld).");
+        await expect(svc.lohnErneutBuchen(ohne, deal, person, null)).rejects.toBeInstanceOf(LohnNichtEingerichtet);
+        expect(await zeilenOhne()).toBe(0);
+        expect(await svc.ladePruefliste(ohne)).toEqual([]);
+      };
+      await gesperrt();
       // Bar kassiert legt den Geldort der Person automatisch an: das schaltet nichts ein.
       await sql`insert into geldorte (id, workspace_id, operating_company_id, art, name, employee_id, created_at) values
         (${randomUUID()}, ${ohne}, ${firma}, 'person', 'Bargeld bei Olaf', ${person}, now() - interval '2 hours')`;
-      expect(await svc.ladePruefliste(ohne)).toEqual([]);
+      await gesperrt();
       // Erster echter Geldort (Bank), vor dem Stufenwechsel angelegt: ab jetzt zählt der Auftrag.
       await sql`insert into geldorte (id, workspace_id, operating_company_id, art, name, created_at) values
         (${randomUUID()}, ${ohne}, ${firma}, 'bank', 'Bank', now() - interval '1 hour')`;
-      expect((await svc.ladePruefliste(ohne)).map((p) => [p.employeeId, p.grund])).toEqual([[person, "KEINE_FIRMA"]]);
+      expect((await svc.ladePruefliste(ohne)).map((p) => [p.employeeId, p.grund])).toEqual([[person, "NICHT_GEBUCHT"]]);
+      expect((await svc.lohnFuerAuftragBuchen(ohne, deal, null)).gebuchtFuer).toEqual([{ employeeId: person, employeeName: "Olaf", spritgeld: true }]);
+      expect(await zeilenOhne()).toBe(2);
+      expect(await svc.ladePruefliste(ohne)).toEqual([]);
     } finally {
+      await sql`delete from ledger_zuordnungen where workspace_id = ${ohne}`;
+      await sql`delete from employee_ledger where workspace_id = ${ohne}`;
       await sql`delete from geldorte where workspace_id = ${ohne}`;
       await sql`delete from workspaces where id = ${ohne}`;
     }

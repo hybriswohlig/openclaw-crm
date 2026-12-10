@@ -14,10 +14,12 @@
  *   `{ aktion: "geprueft", ledgerId }` → `{ geprueft: true }` (Markierung „zu prüfen“ weg)
  *   `{ aktion: "team", employeeId, istGefahren?, lohnartOverride?, pauschaleOverrideCents? }` → Teamfelder
  * 404, wenn Auftrag, Zeile oder Person nicht zu diesem Auftrag gehören; 409, wenn schon storniert
- * oder die Zeile während der Korrektur geändert wurde.
+ * oder die Zeile während der Korrektur geändert wurde, und für „buchen“ und „erneut“, solange die
+ * Lohnabrechnung nicht eingerichtet ist (kein Geldort außer Art person).
  */
 import { NextRequest, NextResponse } from "next/server";
 import { badRequest, conflict, forbidden, getAuthContext, isReadOnlyApiKey, notFound, success, unauthorized } from "@/lib/api-utils";
+import { LohnNichtEingerichtet } from "@/lib/geldorte";
 import { dealImWorkspace } from "@/lib/kalkulation-versionen-antwort";
 import { teamLohnSetzen } from "@/services/einsatz";
 import {
@@ -52,6 +54,12 @@ function fehlerAntwort(err: unknown): NextResponse {
     case "GEAENDERT":
       return conflict(LOHN_GEAENDERT_TEXT);
   }
+}
+
+/** Vor dem Start der Lohnabrechnung: 409 mit Hinweis auf die Geldorte; alles andere weiterwerfen. */
+function nichtEingerichtet(err: unknown): NextResponse {
+  if (err instanceof LohnNichtEingerichtet) return NextResponse.json({ error: { code: err.code, message: err.message } }, { status: 409 });
+  throw err;
 }
 
 export async function GET(req: NextRequest, { params }: Params): Promise<NextResponse> {
@@ -93,7 +101,11 @@ export async function POST(req: NextRequest, { params }: Params): Promise<NextRe
 
   switch (a.aktion) {
     case "buchen":
-      return success(await lohnFuerAuftragBuchen(ws, recordId, userId));
+      try {
+        return success(await lohnFuerAuftragBuchen(ws, recordId, userId));
+      } catch (err) {
+        return nichtEingerichtet(err);
+      }
     case "korrigieren":
     case "stornieren": {
       // Nur aktive Zeilen genau dieses Auftrags.
@@ -108,7 +120,12 @@ export async function POST(req: NextRequest, { params }: Params): Promise<NextRe
       }
     }
     case "erneut": {
-      const r = await lohnErneutBuchen(ws, recordId, a.employeeId, userId);
+      let r: Awaited<ReturnType<typeof lohnErneutBuchen>>;
+      try {
+        r = await lohnErneutBuchen(ws, recordId, a.employeeId, userId);
+      } catch (err) {
+        return nichtEingerichtet(err);
+      }
       if (r.grund === "NICHT_IM_TEAM") return notFound("Die Person ist nicht im Team dieses Auftrags.");
       return success(r);
     }

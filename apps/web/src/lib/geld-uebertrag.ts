@@ -439,6 +439,68 @@ export function geloeschteFirmaHindernisse(
   return out.sort(vgl);
 }
 
+export const LOHN_DOPPELT_TEXT = "Lohn doppelt erfasst (alt und neu)";
+
+/** Person und Auftrag mit aktivem neuem Lohn (`quelle` lohn) und altem Lohn (`quelle` leer, earning). */
+export interface LohnDoppelt {
+  employeeId: string;
+  dealId: string;
+  /** Summe der aktiven Lohnzeilen (nicht storniert). */
+  neuCents: number;
+  /** Summe der alten Lohnzeilen. */
+  altCents: number;
+}
+
+/**
+ * Findet Lohn, der für dieselbe Person und denselben Auftrag alt und neu
+ * erfasst ist. Der Übertrag nähme den alten Lohn in den Altsaldo, der neue
+ * bliebe Forderung: die Person stünde doppelt im Plus.
+ */
+export function lohnDoppelt(
+  zeilen: readonly { employeeId: string; dealId: string | null; kind: EmployeeLedgerKind; betrag: string; quelle: string | null; storniertVonId: string | null }[],
+): LohnDoppelt[] {
+  const je = new Map<string, LohnDoppelt & { hatNeu: boolean; hatAlt: boolean }>();
+  for (const z of zeilen) {
+    if (z.dealId === null) continue;
+    const neu = z.quelle === "lohn" && z.storniertVonId === null;
+    const alt = z.quelle === null && z.kind === "earning";
+    if (!neu && !alt) continue;
+    const k = `${z.employeeId}|${z.dealId}`;
+    const e = je.get(k) ?? { employeeId: z.employeeId, dealId: z.dealId, neuCents: 0, altCents: 0, hatNeu: false, hatAlt: false };
+    if (neu) {
+      e.neuCents += betragCents(z.betrag);
+      e.hatNeu = true;
+    } else {
+      e.altCents += betragCents(z.betrag);
+      e.hatAlt = true;
+    }
+    je.set(k, e);
+  }
+  return [...je.values()]
+    .filter((e) => e.hatNeu && e.hatAlt)
+    .map(({ employeeId, dealId, neuCents, altCents }) => ({ employeeId, dealId, neuCents, altCents }))
+    .sort((a, b) => vgl(a.employeeId, b.employeeId) || vgl(a.dealId, b.dealId));
+}
+
+/** Zeile für die Ausgabe: Person, Auftrag, beide Beträge. */
+export function lohnDoppeltText(d: LohnDoppelt, person: (id: string) => string): string {
+  return `${LOHN_DOPPELT_TEXT}: ${person(d.employeeId)} · Auftrag ${d.dealId} · neu ${centZuEuroText(d.neuCents)} · alt ${centZuEuroText(d.altCents)}. Für diese Person wird nichts geschrieben.`;
+}
+
+/** Plan ohne diese Personen: ihre Paare fallen aus `zuSchreiben` und aus den Summen. */
+export function planOhnePersonen(plan: UebertragPlan, personen: ReadonlySet<string>): UebertragPlan {
+  if (personen.size === 0) return plan;
+  const zuSchreiben = plan.zuSchreiben.filter((p) => !personen.has(p.employeeId));
+  const summen = new Map<string, FirmenSumme>();
+  for (const p of zuSchreiben) {
+    const s = summen.get(p.firmaId) ?? { firmaId: p.firmaId, schuldCents: 0, vorschussCents: 0 };
+    if (p.saldoCents > 0) s.schuldCents += p.saldoCents;
+    else s.vorschussCents += -p.saldoCents;
+    summen.set(p.firmaId, s);
+  }
+  return { ...plan, zuSchreiben, summenJeFirma: [...summen.values()].sort((a, b) => vgl(a.firmaId, b.firmaId)) };
+}
+
 /** Name für den Vergleich von Geldorten: ohne Rand, klein. */
 export function geldortNameKey(name: string): string {
   return name.trim().toLocaleLowerCase("de");

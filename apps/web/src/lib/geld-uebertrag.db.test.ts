@@ -653,4 +653,35 @@ describe.skipIf(!url)("Geld-Start auf Postgres", { timeout: 60_000 }, () => {
     const o = skript.optionenAusUmgebung({ OHNE_UEBERTRAG: "j" }, "2026-12-10");
     expect(o).toMatchObject({ ohneUebertrag: true, stichtag: "2026-12-10", ws: skript.STANDARD.ws });
   });
+
+  it("Lohn alt und neu am selben Auftrag: Hindernis in Abschnitt 7; ohne ABWEICHUNG_OK nichts, mit nur die anderen", async () => {
+    const D = await aufbau("Doppelt");
+    const [rita, sam] = [await D.person("Rita"), await D.person("Sam")];
+    const auftrag = await D.deal(D.k);
+    // Rita: alter Lohn 180 € und neuer Lohn 180 € für denselben Auftrag; Sam: normale Altbuchung.
+    await zeile(rita, "earning", "180.00", D.k, { w: D.w, deal: auftrag });
+    await zeile(rita, "earning", "180.00", D.k, { w: D.w, deal: auftrag, quelle: "lohn", datum: "2026-11-20", text: "Lohn neu" });
+    await zeile(sam, "earning", "30.00", D.k, { w: D.w });
+    const gelesen = await lesePlan(D.env);
+    expect(gelesen.text).toContain(
+      `✗ Lohn doppelt erfasst (alt und neu): Rita · Auftrag ${auftrag} · neu 180,00 € · alt 180,00 €. Für diese Person wird nichts geschrieben.`,
+    );
+    expect(gelesen.text).not.toContain("✓ Keine Widersprüche.");
+    expect(gelesen.text).toContain("Lohn doppelt erfasst bei 1 Person(en): ihr Übertrag wird NICHT geschrieben");
+    expect(gelesen.text).toContain("Zu schreiben: 1 Paare (2 Zeilen)");
+    expect(gelesen.text).toMatch(/Wegen des doppelt erfassten Lohns bricht dieser Befehl ab\. .*ABWEICHUNG_OK=j /);
+
+    const vorher = await anzahl(sql`select count(*)::int as n from employee_ledger where workspace_id = ${D.w}`);
+    await expect(skript.main({ ...D.env, SCHREIBEN: "j", PLAN: gelesen.plan }, () => {})).rejects.toThrow("1-mal Lohn doppelt erfasst (alt und neu)");
+    expect(await anzahl(sql`select count(*)::int as n from employee_ledger where workspace_id = ${D.w}`)).toBe(vorher);
+    expect(await anzahl(sql`select count(*)::int as n from geldorte where workspace_id = ${D.w}`)).toBe(0);
+
+    const l: string[] = [];
+    await skript.main({ ...D.env, SCHREIBEN: "j", PLAN: gelesen.plan, ABWEICHUNG_OK: "j" }, (x) => l.push(x));
+    const t = l.join("\n");
+    expect(t).toContain("✓ 1 Paare geschrieben, 1 geplant");
+    expect(t).toContain("Weiterhin offen (ABWEICHUNG_OK=j), Lohn doppelt erfasst, für diese Personen wurde nichts geschrieben:");
+    const uebertraege = await sql`select employee_id, amount::text from employee_ledger where workspace_id = ${D.w} and quelle = 'uebertrag'`;
+    expect(uebertraege.map((r) => [r.employee_id, r.amount])).toEqual([[sam, "30.00"]]);
+  });
 });

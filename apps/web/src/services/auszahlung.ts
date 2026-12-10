@@ -25,7 +25,7 @@ import { centZuDezimal, euroZuCent } from "@/lib/kosten-aufteilen";
 import { betragCentAus } from "./geld-bewegungen";
 import { pruefeZuordnung, verteile, type OffeneForderung, type Zuordnung, type ZuordnungFehler } from "@/lib/zuordnung";
 import type { DbExecutor } from "./einsatz-personen";
-import { geldortImWorkspace, type GeldortZeile } from "./geldorte";
+import { geldortImWorkspace, startPruefen, type GeldortZeile } from "./geldorte";
 
 /** Obergrenze je Betrag, passt sicher in die integer-Spalte `betrag_cents`. */
 export const AUSZAHLUNG_MAX_CENTS = 1_000_000_000;
@@ -250,11 +250,13 @@ async function buchenInTx(
 /**
  * Auszahlung buchen. Ohne `zuordnungen` verteilt sie sich auf die offenen
  * Forderungen (älteste zuerst), sonst wird die Zuordnung geprüft. Der nicht
- * zugeordnete Rest ist Vorschuss. Person und Firma prüft die Route.
+ * zugeordnete Rest ist Vorschuss. Person und Firma prüft die Route. Vor dem
+ * Start der neuen Logik (kein echter Geldort): `LohnNichtEingerichtet`.
  */
 export async function auszahlungBuchen(ws: string, e: AuszahlungEingabe, _userId: string | null): Promise<{ ledgerId: string; vorschussCents: number }> {
   if (!betragGueltig(e.betragCents)) throw new AuszahlungFehler("BETRAG_UNGUELTIG");
   const ort = await geldortFuerAuszahlung(ws, e.geldortId);
+  await startPruefen(ws);
   return db.transaction((tx) => buchenInTx(tx, ws, e, ort, null));
 }
 
@@ -275,6 +277,7 @@ export async function sammelAuszahlungBuchen(ws: string, e: SammelEingabe, _user
     throw new AuszahlungFehler("TEILE_UNGUELTIG");
   }
   const ort = await geldortFuerAuszahlung(ws, e.geldortId);
+  await startPruefen(ws);
   const sammelId = crypto.randomUUID();
 
   return db.transaction(async (tx) => {

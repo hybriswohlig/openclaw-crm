@@ -7,9 +7,11 @@
  *   `{ art: "stornieren", ledgerId, gruppe? }` → 200 `{ storniert }` (Gegenzeile je Auszahlung;
  *     `gruppe: true` storniert die ganze Sammelauszahlung)
  * Fehler mit deutschem Text: Eingabe 400, unbekannte Auszahlung 404, schon storniert
- * oder nicht stornierbar 409.
+ * oder nicht stornierbar 409; einzeln und sammel 409, solange die Lohnabrechnung nicht
+ * eingerichtet ist (kein Geldort außer Art person).
  */
 import { NextRequest, NextResponse } from "next/server";
+import { LohnNichtEingerichtet } from "@/lib/geldorte";
 import { badRequest, forbidden, getAuthContext, isReadOnlyApiKey, notFound, success, unauthorized } from "@/lib/api-utils";
 import {
   AuszahlungFehler,
@@ -90,6 +92,8 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     return success(await sammelAuszahlungBuchen(ws, eingabe, userId), 201);
   } catch (err) {
     if (err instanceof AuszahlungFehler) return fehlerAntwort(err.code);
+    // Vor dem Start der Lohnabrechnung (kein echter Geldort) keine Auszahlung; Storno geht immer.
+    if (err instanceof LohnNichtEingerichtet) return NextResponse.json({ error: { code: err.code, message: err.message } }, { status: 409 });
     throw err;
   }
 }
