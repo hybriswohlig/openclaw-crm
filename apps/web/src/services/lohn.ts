@@ -742,7 +742,7 @@ export async function ladeLohnZeilen(ws: string, dealId: string): Promise<LohnZe
  * (in beiden Abfragen per SQL eingegrenzt, für die Akte).
  *
  * Personen ohne Lohnzeile erscheinen nur für Aufträge, deren Stufe ab dem
- * Start der neuen Logik (`featureStart`, frühester Geldort) betreten wurde;
+ * Start der neuen Logik (`featureStart`, frühester Geldort außer Art person) betreten wurde;
  * ohne Geldort gar nicht. Wer eine Altbuchung am Auftrag hat (alter Lohn ohne
  * `quelle`), erscheint nie. Auftrag ohne Firma: Grund `KEINE_FIRMA`.
  */

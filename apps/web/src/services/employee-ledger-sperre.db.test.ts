@@ -128,7 +128,7 @@ describe.skipIf(!url)("Mitarbeiterkonto frei ändern auf Postgres", { timeout: 2
     expect(await fin.updateEmployeeLedgerEntry(cemAlt, ws, { amount: "55.00" })).toMatchObject({ amount: "55.00" });
   });
 
-  it("alte Erfassung nach dem Start: Lohn und Auszahlung abgelehnt, Erstattung und Sachbezug erlaubt", async () => {
+  it("alte Erfassung: nur Geldort einer Person startet nichts; nach dem Start Lohn und Auszahlung abgelehnt, Erstattung und Sachbezug erlaubt", async () => {
     const neu = randomUUID();
     const dana = randomUUID();
     await sql`insert into workspaces (id, name, slug) values (${neu}, 'Start-Test', ${`t-${neu}`})`;
@@ -148,6 +148,11 @@ describe.skipIf(!url)("Mitarbeiterkonto frei ändern auf Postgres", { timeout: 2
       // Vor dem Start (kein Geldort): alles wie bisher.
       expect(await fin.createEmployeeLedgerEntry(neu, eingabe("earning"))).toMatchObject({ kind: "earning", quelle: null });
       expect(await fin.createEmployeeLedgerEntry(neu, eingabe("payment"))).toMatchObject({ kind: "payment" });
+
+      // Nur der automatisch angelegte Geldort der Person: noch kein Start, alte Erfassung geht weiter.
+      await sql`insert into geldorte (id, workspace_id, operating_company_id, art, name, employee_id) values
+        (${randomUUID()}, ${neu}, ${firma}, 'person', 'Bargeld bei Dana', ${dana})`;
+      expect(await fin.createEmployeeLedgerEntry(neu, eingabe("earning"))).toMatchObject({ kind: "earning", quelle: null });
 
       await sql`insert into geldorte (id, workspace_id, operating_company_id, art, name) values (${randomUUID()}, ${neu}, ${firma}, 'bar', 'Barkasse')`;
       const anzahl = async () => (await sql`select count(*)::int as n from employee_ledger where workspace_id = ${neu}`)[0].n as number;

@@ -3,7 +3,7 @@
  * ändern und den Geldort einer Person bei Bedarf anlegen. Jede Abfrage ist
  * auf den Workspace beschränkt. Die Routen prüfen die Eingaben vorher.
  */
-import { and, asc, eq, isNull, sql } from "drizzle-orm";
+import { and, asc, eq, isNull, ne, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { attributes, employees, geldorte, objects, recordValues, records } from "@/db/schema";
 import { berlinDateString } from "@/lib/berlin-date";
@@ -153,15 +153,17 @@ export async function personGeldort(ws: string, firmaId: string, employeeId: str
 
 /**
  * Start der neuen Lohn- und Geldlogik in diesem Workspace: der früheste
- * `created_at` aller Geldorte (auch stillgelegter). null, solange der
- * Workspace keinen Geldort hat. Ab dann gelten Altbuchungen als
- * abgeschlossen (Prüfliste, alte Lohnerfassung gesperrt).
+ * `created_at` der Geldorte, die nicht Art `person` sind (auch stillgelegter).
+ * Personen-Geldorte entstehen automatisch beim Kassieren (`personGeldort`) und
+ * schalten nichts ein; die echten Geldorte legt das Startskript oder ein Admin
+ * an. null, solange es keinen solchen Geldort gibt. Ab dann gelten
+ * Altbuchungen als abgeschlossen (Prüfliste, alte Lohnerfassung gesperrt).
  */
 export async function featureStart(ws: string, ex: DbExecutor = db): Promise<Date | null> {
   const [row] = await ex
     .select({ start: sql<Date | string | null>`min(${geldorte.createdAt})` })
     .from(geldorte)
-    .where(eq(geldorte.workspaceId, ws));
+    .where(and(eq(geldorte.workspaceId, ws), ne(geldorte.art, "person")));
   if (!row?.start) return null;
   const d = row.start instanceof Date ? row.start : new Date(row.start);
   return Number.isNaN(d.getTime()) ? null : d;

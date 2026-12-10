@@ -2142,8 +2142,8 @@ export class AlteLohnerfassungGesperrt extends Error {
 /**
  * Create a ledger entry (earning / reimbursement / payment). If
  * `operatingCompanyId` is omitted but a deal is given, it is resolved from the
- * deal's operating company. Sobald der Workspace einen Geldort hat
- * (`featureStart`), wirft `kind` earning oder payment `AlteLohnerfassungGesperrt`;
+ * deal's operating company. Sobald der Workspace einen Geldort hat, der
+ * nicht Art `person` ist (`featureStart`), wirft `kind` earning oder payment `AlteLohnerfassungGesperrt`;
  * Erstattung und Sachbezug bleiben erlaubt.
  */
 export async function createEmployeeLedgerEntry(

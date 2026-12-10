@@ -720,7 +720,7 @@ describe.skipIf(!url)("Lohn auf Postgres", { timeout: 20_000 }, () => {
     ]);
   });
 
-  it("Zu prüfen: Workspace ohne Geldort listet keine ungebuchten Personen", async () => {
+  it("Zu prüfen: ohne Geldort oder nur mit Geldort einer Person keine ungebuchten Personen; ab Bank oder Kasse schon", async () => {
     const ohne = randomUUID();
     const [obj, aSt, st, deal, person] = [randomUUID(), randomUUID(), randomUUID(), randomUUID(), randomUUID()];
     await sql`insert into workspaces (id, name, slug) values (${ohne}, 'Ohne Geldort', ${`t-${ohne}`})`;
@@ -732,9 +732,21 @@ describe.skipIf(!url)("Lohn auf Postgres", { timeout: 20_000 }, () => {
     await sql`insert into deal_workflow_state (record_id, stage_entered_at) values (${deal}, now())`;
     await sql`insert into employees (id, workspace_id, name, hourly_rate, lohnart, pauschale_cents) values (${person}, ${ohne}, 'Olaf', '20.00', 'pauschale', 10000)`;
     await sql`insert into deal_employees (id, deal_record_id, employee_id, confirmed_at) values (gen_random_uuid()::text, ${deal}, ${person}, now())`;
+    const [okObj, firma] = [randomUUID(), randomUUID()];
+    await sql`insert into objects (id, workspace_id, slug, singular_name, plural_name) values (${okObj}, ${ohne}, 'operating_companies', 'Firma', 'Firmen')`;
+    await sql`insert into records (id, object_id) values (${firma}, ${okObj})`;
     try {
       expect(await svc.ladePruefliste(ohne)).toEqual([]);
+      // Bar kassiert legt den Geldort der Person automatisch an: das schaltet nichts ein.
+      await sql`insert into geldorte (id, workspace_id, operating_company_id, art, name, employee_id, created_at) values
+        (${randomUUID()}, ${ohne}, ${firma}, 'person', 'Bargeld bei Olaf', ${person}, now() - interval '2 hours')`;
+      expect(await svc.ladePruefliste(ohne)).toEqual([]);
+      // Erster echter Geldort (Bank), vor dem Stufenwechsel angelegt: ab jetzt zählt der Auftrag.
+      await sql`insert into geldorte (id, workspace_id, operating_company_id, art, name, created_at) values
+        (${randomUUID()}, ${ohne}, ${firma}, 'bank', 'Bank', now() - interval '1 hour')`;
+      expect((await svc.ladePruefliste(ohne)).map((p) => [p.employeeId, p.grund])).toEqual([[person, "KEINE_FIRMA"]]);
     } finally {
+      await sql`delete from geldorte where workspace_id = ${ohne}`;
       await sql`delete from workspaces where id = ${ohne}`;
     }
   });
