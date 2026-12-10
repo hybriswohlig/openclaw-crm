@@ -38,6 +38,8 @@ describe.skipIf(!url)("Geld-Start auf Postgres", { timeout: 60_000 }, () => {
   const [ali, bea, cem, dana, emil, fritz, gabi, hans, ida, zoe] = Array.from({ length: 10 }, () => randomUUID());
   const STICHTAG = "2026-12-01";
   const env = { WORKSPACE: ws, FIRMA_KOTTKE: K, FIRMA_CEYLAN: C, STICHTAG };
+  /** Hans' Altzeile hat eine abweichende Firma: Schreiben nur mit FIRMA_ABWEICHUNG_OK=j. */
+  const envOk = { ...env, FIRMA_ABWEICHUNG_OK: "j" };
   const logs: string[] = [];
   const log = (z: string) => logs.push(z);
   const extraWs: string[] = [];
@@ -217,7 +219,13 @@ describe.skipIf(!url)("Geld-Start auf Postgres", { timeout: 60_000 }, () => {
     expect(text).toContain("Summe Ceylan Operations: schuldet den Leuten 70,00 € · zu viel gezahlt (Vorschuss) 0,00 €");
     expect(text).toContain("Dana: Saldo 50,00 € aus 2 Buchungen");
     expect(text).toContain("Diese Buchungen haben keine Firma. Bitte zuerst zuordnen, sonst bleiben sie außerhalb der neuen Abrechnung.");
-    expect(text).toContain("Hinweis: 1 Altbuchungen haben eine gespeicherte Firma, die nicht mehr die Firma ihres Auftrags ist.");
+    expect(text).toContain(
+      "Gespeicherte Firma weicht von der Firma des Auftrags ab: 1 Altbuchungen\n    Hans · 28.11.2026 · Verdienst (earning) · 25,00 € · gespeichert Kottke-Umzüge, Auftrag Ceylan Operations",
+    );
+    expect(text).toContain(
+      "✗ Gespeicherte Firma weicht von der Firma des Auftrags ab: Hans (1 Buchung, Liste in Abschnitt 5). Für diese Person wird nichts geschrieben.",
+    );
+    expect(text).toContain("Mit diesen Punkten schreibt das Skript nichts.");
     // Gabis Übertrag steht im Fixture vor Hans' Altzeile: die zählt als seitdem neu angelegt.
     expect(text).toContain("Seit dem Übertrag neu angelegte Altbuchungen: 1\n    Hans · 28.11.2026 · Verdienst (earning) · 25,00 €");
     expect(text).toContain("Seit dem Übertrag geänderte Altbuchungen: 0");
@@ -225,19 +233,55 @@ describe.skipIf(!url)("Geld-Start auf Postgres", { timeout: 60_000 }, () => {
     const wrapper = path.resolve(process.cwd(), "scripts/geld-start.sh");
     const m = /Plan-Code: ([0-9a-f]{10})/.exec(text);
     expect(m).not.toBeNull();
-    expect(logs.at(-1)).toBe(
+    expect(text).toContain(
+      `Nur wenn der Übertrag trotzdem bei der gespeicherten Firma landen soll, neu lesen mit: STICHTAG=2026-12-01 FIRMA_ABWEICHUNG_OK=j WORKSPACE=${ws} FIRMA_KOTTKE=${K} FIRMA_CEYLAN=${C} bash ${wrapper}`,
+    );
+    expect(logs.at(-2)).toBe(
       `\nNichts geschrieben. Zum Schreiben: SCHREIBEN=j PLAN=${m![1]} STICHTAG=2026-12-01 WORKSPACE=${ws} FIRMA_KOTTKE=${K} FIRMA_CEYLAN=${C} bash ${wrapper}`,
     );
+    expect(logs.at(-1)).toBe("Bitte zu einer ruhigen Zeit schreiben: Während des Schreibens sollte niemand Löhne oder Auszahlungen buchen.");
     expect(text).not.toMatch(/—/);
 
     // Ohne STICHTAG steht der Tag trotzdem ausdrücklich im Befehl; den Wrapper-Pfad gibt der Wrapper mit.
     const heute = (await import("@/lib/berlin-date")).berlinDateString();
     const ohne = await lesePlan({ WORKSPACE: ws, FIRMA_KOTTKE: K, FIRMA_CEYLAN: C, GELD_START_SKRIPT: "/x/y/geld-start.sh" });
-    expect(ohne.text).toMatch(new RegExp(`Zum Schreiben: SCHREIBEN=j PLAN=[0-9a-f]{10} STICHTAG=${heute} WORKSPACE=${ws} FIRMA_KOTTKE=${K} FIRMA_CEYLAN=${C} bash /x/y/geld-start\\.sh$`));
+    expect(ohne.text).toMatch(new RegExp(`Zum Schreiben: SCHREIBEN=j PLAN=[0-9a-f]{10} STICHTAG=${heute} WORKSPACE=${ws} FIRMA_KOTTKE=${K} FIRMA_CEYLAN=${C} bash /x/y/geld-start\\.sh$`, "m"));
 
     expect(await salden(ws)).toEqual(vorher);
     expect((await sql`select count(*)::int as n from geldorte where workspace_id = ${ws}`)[0].n).toBe(0);
     expect((await sql`select count(*)::int as n from lohn_einstellungen where workspace_id = ${ws}`)[0].n).toBe(0);
+  });
+
+  it("Gespeicherte Firma weicht ab: ohne FIRMA_ABWEICHUNG_OK bricht das Schreiben ab; mit dem Flag ändert sich der Plan", async () => {
+    const { plan } = await lesePlan(env);
+    await expect(skript.main({ ...env, SCHREIBEN: "j", PLAN: plan }, () => {})).rejects.toThrow(
+      /Nichts geschrieben\. Erst diese Punkte klären:\n  - Gespeicherte Firma weicht von der Firma des Auftrags ab: Hans/,
+    );
+    expect(await neue()).toEqual([]);
+    expect(await anzahl(sql`select count(*)::int as n from geldorte where workspace_id = ${ws}`)).toBe(0);
+    // Mit dem Flag: anderer Plan-Code, kein Hindernis, Flag im Schreibbefehl.
+    const mit = await lesePlan(envOk);
+    expect(mit.plan).not.toBe(plan);
+    expect(mit.text).toContain("FIRMA_ABWEICHUNG_OK=j: der Übertrag wird trotzdem bei der gespeicherten Firma geschrieben.");
+    expect(mit.text).not.toContain("✗ Gespeicherte Firma");
+    expect(mit.text).toMatch(/Zum Schreiben: SCHREIBEN=j PLAN=[0-9a-f]{10} STICHTAG=2026-12-01 FIRMA_ABWEICHUNG_OK=j /);
+    // Plan ohne Flag gelesen, mit Flag geschrieben (oder umgekehrt): passt nicht.
+    await expect(skript.main({ ...envOk, SCHREIBEN: "j", PLAN: plan }, () => {})).rejects.toThrow("Der Plan hat sich seit der Lesephase geändert");
+    expect(await neue()).toEqual([]);
+  });
+
+  it("Altsaldo bei gelöschter Firma: Hindernis, nichts geschrieben", async () => {
+    const G = await aufbau("Gelöschte Firma");
+    const [obj] = await sql`select object_id from records where id = ${G.k}`;
+    const weg = randomUUID();
+    await sql`insert into records (id, object_id, deleted_at) values (${weg}, ${obj.object_id}, now())`;
+    const olga = await G.person("Olga");
+    await zeile(olga, "earning", "12.50", weg, { w: G.w });
+    const gelesen = await lesePlan(G.env);
+    expect(gelesen.text).toMatch(/✗ Altsaldo bei gelöschter Firma .*: Olga · 12,50 €\. Für diese Person wird nichts geschrieben\./);
+    await expect(skript.main({ ...G.env, SCHREIBEN: "j", PLAN: gelesen.plan }, () => {})).rejects.toThrow("Nichts geschrieben. Erst diese Punkte klären");
+    expect(await anzahl(sql`select count(*)::int as n from employee_ledger where workspace_id = ${G.w} and quelle is not null`)).toBe(0);
+    expect(await anzahl(sql`select count(*)::int as n from geldorte where workspace_id = ${G.w}`)).toBe(0);
   });
 
   it("Firma des Auftrags wie resolveDealOperatingCompany", async () => {
@@ -254,31 +298,31 @@ describe.skipIf(!url)("Geld-Start auf Postgres", { timeout: 60_000 }, () => {
     expect(l.join("\n")).toContain(
       "Hinweis (OHNE_UEBERTRAG=j, daher kein Abbruch): Der Stichtag liegt vor der jüngsten Altbuchung (28.11.2026).",
     );
-    expect(l.at(-1)).toMatch(/Zum Schreiben: SCHREIBEN=j PLAN=[0-9a-f]{10} STICHTAG=2026-11-27 OHNE_UEBERTRAG=j /);
+    expect(l.at(-2)).toMatch(/Zum Schreiben: SCHREIBEN=j PLAN=[0-9a-f]{10} STICHTAG=2026-11-27 OHNE_UEBERTRAG=j /);
   });
 
   it("Schreiben ohne PLAN oder mit veraltetem PLAN: Abbruch, nichts geschrieben", async () => {
-    const { plan } = await lesePlan(env);
-    const lesenBefehl = `STICHTAG=2026-12-01 WORKSPACE=${ws} FIRMA_KOTTKE=${K} FIRMA_CEYLAN=${C} bash ${path.resolve(process.cwd(), "scripts/geld-start.sh")}`;
-    await expect(skript.main({ ...env, SCHREIBEN: "j" }, () => {})).rejects.toThrow(
+    const { plan } = await lesePlan(envOk);
+    const lesenBefehl = `STICHTAG=2026-12-01 FIRMA_ABWEICHUNG_OK=j WORKSPACE=${ws} FIRMA_KOTTKE=${K} FIRMA_CEYLAN=${C} bash ${path.resolve(process.cwd(), "scripts/geld-start.sh")}`;
+    await expect(skript.main({ ...envOk, SCHREIBEN: "j" }, () => {})).rejects.toThrow(
       `Der Plan hat sich seit der Lesephase geändert (oder PLAN fehlt). Nichts geschrieben. Bitte zuerst noch einmal lesen: ${lesenBefehl}`,
     );
     // Nach der Lesephase kommt eine Altbuchung dazu: der gelesene Plan ist veraltet.
     await zeile(ida, "earning", "5.00", K);
-    await expect(skript.main({ ...env, SCHREIBEN: "j", PLAN: plan }, () => {})).rejects.toThrow("Der Plan hat sich seit der Lesephase geändert");
-    await expect(skript.schreiben(skript.optionenAusUmgebung({ ...env, PLAN: plan }), () => {})).rejects.toThrow("Der Plan hat sich seit der Lesephase geändert");
+    await expect(skript.main({ ...envOk, SCHREIBEN: "j", PLAN: plan }, () => {})).rejects.toThrow("Der Plan hat sich seit der Lesephase geändert");
+    await expect(skript.schreiben(skript.optionenAusUmgebung({ ...envOk, PLAN: plan }), () => {})).rejects.toThrow("Der Plan hat sich seit der Lesephase geändert");
     // Anderer Stichtag ergibt einen anderen Plan.
-    const neu = await lesePlan(env);
+    const neu = await lesePlan(envOk);
     expect(neu.plan).not.toBe(plan);
-    await expect(skript.main({ ...env, STICHTAG: "2026-11-30", SCHREIBEN: "j", PLAN: neu.plan }, () => {})).rejects.toThrow("Der Plan hat sich seit der Lesephase geändert");
+    await expect(skript.main({ ...envOk, STICHTAG: "2026-11-30", SCHREIBEN: "j", PLAN: neu.plan }, () => {})).rejects.toThrow("Der Plan hat sich seit der Lesephase geändert");
     expect(await neue()).toEqual([]);
     expect(await anzahl(sql`select count(*)::int as n from geldorte where workspace_id = ${ws}`)).toBe(0);
     expect(await anzahl(sql`select count(*)::int as n from lohn_einstellungen where workspace_id = ${ws}`)).toBe(0);
   });
 
   it("Gegenprobe schlägt fehl: alles zurückgerollt", async () => {
-    const { plan } = await lesePlan(env);
-    const o = skript.optionenAusUmgebung({ ...env, PLAN: plan });
+    const { plan } = await lesePlan(envOk);
+    const o = skript.optionenAusUmgebung({ ...envOk, PLAN: plan });
     await expect(
       skript.schreiben(o, () => {}, {
         nachDemSchreiben: async (tx) => {
@@ -295,11 +339,16 @@ describe.skipIf(!url)("Geld-Start auf Postgres", { timeout: 60_000 }, () => {
   it("Schreibphase: Geldorte, Spritgeld, Paare; Salden gleich; zweiter Lauf ändert nichts", async () => {
     const vorher = await salden(ws);
     const altVorher = await altZeilen();
-    const { plan } = await lesePlan(env);
+    const { plan } = await lesePlan(envOk);
     logs.length = 0;
-    await skript.main({ ...env, SCHREIBEN: "j", PLAN: plan }, log);
+    await skript.main({ ...envOk, SCHREIBEN: "j", PLAN: plan }, log);
     const text = logs.join("\n");
     expect(text).toContain(`Plan-Code: ${plan}`);
+    // Die abweichende Firma steht am Ende noch einmal da; Hans' Übertrag liegt bei der gespeicherten Firma.
+    const ende = text.slice(text.indexOf("✓ Nach dem Festschreiben neu gelesen"));
+    expect(ende).toContain(
+      "Gespeicherte Firma weicht von der Firma des Auftrags ab (FIRMA_ABWEICHUNG_OK=j), der Übertrag liegt bei der gespeicherten Firma:\n    Hans · 28.11.2026 · Verdienst (earning) · 25,00 € · gespeichert Kottke-Umzüge, Auftrag Ceylan Operations",
+    );
     expect(text).toContain("✓ Saldo je Person und Firma unverändert (gespeicherte Firma (offene Löhne)");
     expect(text).toContain("✓ Saldo je Person und Firma unverändert (Firma wie im Mitarbeiterkonto");
     expect(text).toContain("✓ 7 Paare geschrieben, 7 geplant");
@@ -529,7 +578,7 @@ describe.skipIf(!url)("Geld-Start auf Postgres", { timeout: 60_000 }, () => {
     expect(abgelehnt).toHaveLength(1);
     expect(abgelehnt[0].reason.message).toBe(skript.DAZWISCHEN);
     expect(skript.fehlerText(abgelehnt[0].reason)).toBe(
-      "ABBRUCH: Ein anderer Lauf oder eine gleichzeitige Buchung kam dazwischen. Nichts geschrieben. Bitte noch einmal lesen und dann schreiben.",
+      "ABBRUCH: Ein anderer Lauf des Skripts kam dazwischen. Nichts geschrieben. Bitte noch einmal lesen und dann schreiben.",
     );
 
     const paare = await sql`select employee_id, operating_company_id as firma, quelle, count(*)::int as n from employee_ledger

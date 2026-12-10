@@ -22,6 +22,15 @@
  * zurückgerollt. Bestehende Zeilen werden nie geändert oder gelöscht. Wer schon
  * einen Übertrag hat, bekommt nie einen zweiten; weicht sein Altsaldo seitdem
  * ab, bricht das Schreiben ab (außer ABWEICHUNG_OK=j: dann nur die anderen).
+ * Sperre und serializable schützen nur vor einem zweiten Lauf dieses Skripts,
+ * nicht vor gleichzeitigen Buchungen in der App: darum zu einer ruhigen Zeit
+ * schreiben.
+ *
+ * Hindernisse (nichts wird geschrieben): Widersprüche in den neuen Daten,
+ * Aufträge mit mehreren Firmen, Altsaldo bei einer gelöschten Firma und
+ * Altbuchungen, deren gespeicherte Firma nicht die Firma ihres Auftrags ist
+ * (bei Personen, die jetzt einen Übertrag bekämen). Letzteres nur ohne
+ * FIRMA_ABWEICHUNG_OK=j; damit landet der Übertrag bei der gespeicherten Firma.
  *
  * Steuerung über Umgebung:
  *   SCHREIBEN=j          schreiben (sonst nur lesen)
@@ -29,6 +38,7 @@
  *   STICHTAG=JJJJ-MM-TT  Datum der Übertragszeilen (Standard heute, Berlin; nicht in der Zukunft)
  *   OHNE_UEBERTRAG=j     nur Geldorte und Spritgeld schreiben, keinen Übertrag
  *   ABWEICHUNG_OK=j      trotz Abweichung seit dem Übertrag die anderen Personen schreiben
+ *   FIRMA_ABWEICHUNG_OK=j  Übertrag trotz abweichender Firma, bei der gespeicherten Firma (geht in den Plan-Code ein)
  *   WORKSPACE, FIRMA_KOTTKE, FIRMA_CEYLAN  andere IDs (Standard: die echten)
  *   GELD_START_SKRIPT    absoluter Pfad des Wrappers (setzt der Wrapper selbst)
  *
@@ -49,6 +59,10 @@ import {
   betragCents,
   deDatum,
   fehlendeGeldorte,
+  firmaAbweichend,
+  firmaAbweichungHindernisse,
+  FIRMA_ABWEICHUNG_TEXT,
+  geloeschteFirmaHindernisse,
   GRUND_GEAENDERT,
   istGepoolt,
   saldenJe,
@@ -91,9 +105,13 @@ export class NachCommitFehler extends Error {}
 
 /** Meldung, wenn eine andere Schreibphase gerade läuft. */
 export const LAEUFT_SCHON = "Das Skript läuft gerade schon (anderes Fenster?). Nichts geschrieben.";
-/** Meldung bei SQLSTATE 40001 (serializable): ein anderer Lauf oder eine Buchung kam dazwischen. */
-export const DAZWISCHEN =
-  "Ein anderer Lauf oder eine gleichzeitige Buchung kam dazwischen. Nichts geschrieben. Bitte noch einmal lesen und dann schreiben.";
+/**
+ * Meldung bei SQLSTATE 40001 (serializable): ein zweiter Lauf dieses Skripts kam
+ * dazwischen. Buchungen der App laufen nicht serializable und lösen das nicht aus.
+ */
+export const DAZWISCHEN = "Ein anderer Lauf des Skripts kam dazwischen. Nichts geschrieben. Bitte noch einmal lesen und dann schreiben.";
+/** Letzte Zeile der Lesephase. */
+export const RUHIGE_ZEIT = "Bitte zu einer ruhigen Zeit schreiben: Während des Schreibens sollte niemand Löhne oder Auszahlungen buchen.";
 /** Meldung, wenn zum Schreiben nur eine gepoolte Adresse da ist. */
 export const NUR_GEPOOLT =
   "Zum Schreiben braucht das Skript die direkte Datenbank-Adresse (nicht die gepoolte). Nichts geschrieben. Bitte Claude Bescheid sagen.";
@@ -131,6 +149,8 @@ export interface StartOptionen {
   /** Plan-Code aus der Lesephase (nur beim Schreiben), klein geschrieben; null: fehlt. */
   plan: string | null;
   abweichungOk: boolean;
+  /** FIRMA_ABWEICHUNG_OK=j: Übertrag trotz abweichender Firma bei der gespeicherten Firma. */
+  firmaAbweichungOk: boolean;
   /** Absoluter Pfad des Wrappers für die gedruckten Befehle. */
   wrapper: string;
 }
@@ -156,6 +176,7 @@ export function optionenAusUmgebung(env: Umgebung = process.env, heute: string =
     ohneUebertrag: ja(env.OHNE_UEBERTRAG),
     plan: env.PLAN?.trim().toLowerCase() || null,
     abweichungOk: ja(env.ABWEICHUNG_OK),
+    firmaAbweichungOk: ja(env.FIRMA_ABWEICHUNG_OK),
     wrapper: wrapper && path.isAbsolute(wrapper) ? wrapper : wrapperNebenan(),
   };
 }
@@ -173,15 +194,22 @@ function zuweisung(name: string, wert: string): string {
 /**
  * Vollständiger Befehl für den Wrapper, ohne Platzhalter. Lesen: nur die
  * Optionen. Schreiben: SCHREIBEN=j PLAN=… STICHTAG=… und die übrigen gesetzten
- * Optionen. STICHTAG steht immer ausdrücklich da.
+ * Optionen. STICHTAG steht immer ausdrücklich da. FIRMA_ABWEICHUNG_OK geht in
+ * den Plan-Code ein und steht darum in beiden Befehlen.
  */
-export function befehl(o: StartOptionen, art: "lesen" | "schreiben", plan?: string, extra: { abweichungOk?: boolean } = {}): string {
+export function befehl(
+  o: StartOptionen,
+  art: "lesen" | "schreiben",
+  plan?: string,
+  extra: { abweichungOk?: boolean; firmaAbweichungOk?: boolean } = {},
+): string {
   const teile = [
     art === "schreiben" ? zuweisung("SCHREIBEN", "j") : null,
     art === "schreiben" ? zuweisung("PLAN", plan ?? "") : null,
     zuweisung("STICHTAG", o.stichtag),
     o.ohneUebertrag ? zuweisung("OHNE_UEBERTRAG", "j") : null,
     art === "schreiben" && (extra.abweichungOk ?? o.abweichungOk) ? zuweisung("ABWEICHUNG_OK", "j") : null,
+    (extra.firmaAbweichungOk ?? o.firmaAbweichungOk) ? zuweisung("FIRMA_ABWEICHUNG_OK", "j") : null,
     o.ws !== STANDARD.ws ? zuweisung("WORKSPACE", o.ws) : null,
     o.kottkeId !== STANDARD.kottkeId ? zuweisung("FIRMA_KOTTKE", o.kottkeId) : null,
     o.ceylanId !== STANDARD.ceylanId ? zuweisung("FIRMA_CEYLAN", o.ceylanId) : null,
@@ -333,6 +361,7 @@ export async function lesen(ex: DbExecutor, o: StartOptionen): Promise<Bericht> 
     `,
   );
   const firmen = new Map(firmenRoh.map((f) => [f.id, f.name ?? "Ohne Namen"]));
+  const geloeschteFirmen = new Set(firmenRoh.filter((f) => f.geloescht).map((f) => f.id));
   for (const [id, wer] of [
     [o.kottkeId, "Kottke"],
     [o.ceylanId, "Ceylan"],
@@ -430,9 +459,7 @@ export async function lesen(ex: DbExecutor, o: StartOptionen): Promise<Bericht> 
   for (const z of alt) jeKind[z.kind] += 1;
   const ohneFirma = alt.filter((z) => uebertragsFirma(z, dealFirma) === null);
   const ueberAuftrag = alt.filter((z) => z.firmaId === null && z.dealId !== null && dealFirma.has(z.dealId)).length;
-  const abweichend = alt
-    .filter((z) => z.firmaId !== null && z.dealId !== null && dealFirma.has(z.dealId) && dealFirma.get(z.dealId) !== z.firmaId)
-    .map((z) => ({ zeile: z, dealFirma: dealFirma.get(z.dealId!)! }));
+  const abweichend = firmaAbweichend(alt, dealFirma);
   // Altbuchungen, die nach dem ersten Übertrag noch auf die alte Art angelegt wurden (Vergleich in SQL, gleiche Spalte).
   const [ab] = await lies<{ ab: string | null }>(
     ex,
@@ -489,6 +516,13 @@ export async function lesen(ex: DbExecutor, o: StartOptionen): Promise<Bericht> 
   const widersprueche: string[] = [];
   const name = (id: string | null | undefined) => (id ? personen.get(id) ?? id : "?");
   const firmaName = (id: string | null | undefined) => (id ? firmen.get(id) ?? `Firma ${id}` : "ohne Firma");
+
+  // Übertrag, der bei der falschen Firma landen würde: gelöschte Firma immer, abweichende ohne FIRMA_ABWEICHUNG_OK.
+  const geschriebenWuerde = o.ohneUebertrag ? [] : plan.zuSchreiben;
+  hindernisse.push(
+    ...geloeschteFirmaHindernisse(geschriebenWuerde, (id) => (geloeschteFirmen.has(id) ? "geloescht" : firmen.has(id) ? "da" : "unbekannt"), name, firmaName),
+    ...firmaAbweichungHindernisse(abweichend, geschriebenWuerde, o.firmaAbweichungOk, name),
+  );
   for (const seite of ["auszahlung", "forderung"] as const) {
     const spalte = seite === "auszahlung" ? sql.raw("auszahlung_id") : sql.raw("forderung_id");
     const rows = await lies<{ id: string; summe: string; betrag: string | null; kind: string | null; lws: string | null; emp: string | null; quelle: string | null }>(
@@ -573,6 +607,7 @@ export async function lesen(ex: DbExecutor, o: StartOptionen): Promise<Bericht> 
       ws: o.ws,
       stichtag: o.stichtag,
       ohneUebertrag: o.ohneUebertrag,
+      firmaAbweichungOk: o.firmaAbweichungOk,
       geldorte: vergleich.fehlt.map((g) => ({ firmaId: g.firmaId, name: g.name, art: g.art, liegtBeiText: g.liegtBeiText, startDatum: o.heute })),
       einstellungen: einstellungen.fehlt.map((f) => ({ firmaId: f, cents: SPRITGELD_CENTS })),
       paare: plan.zuSchreiben,
@@ -630,13 +665,16 @@ export function drucke(b: Bericht, o: StartOptionen, log: Log = console.log): vo
   }
   if (b.alt.ohneFirma.length > LISTE_MAX) log(`    … und ${b.alt.ohneFirma.length - LISTE_MAX} weitere`);
   if (b.alt.abweichend.length > 0) {
-    log(`  Hinweis: ${b.alt.abweichend.length} Altbuchungen haben eine gespeicherte Firma, die nicht mehr die Firma ihres Auftrags ist.`);
-    log("    Der Übertrag nimmt die gespeicherte Firma. Das Mitarbeiterkonto zeigt diese Zeilen bei der Firma des Auftrags.");
-    for (const a of b.alt.abweichend.slice(0, LISTE_MAX)) {
-      const z = a.zeile;
-      log(`    ${person(z.employeeId)} · ${deDatum(z.datum)} · ${kindText(z.kind)} · ${euro(betragCents(z.betrag))} · gespeichert ${firmaName(z.firmaId!)}, Auftrag ${firmaName(a.dealFirma)}`);
+    log(`  ${FIRMA_ABWEICHUNG_TEXT}: ${b.alt.abweichend.length} Altbuchungen`);
+    druckeFirmaAbweichung(b, log);
+    log("    Der Übertrag nimmt die gespeicherte Firma, das Mitarbeiterkonto zeigt diese Zeilen aber bei der Firma des Auftrags.");
+    if (o.firmaAbweichungOk) {
+      log("    FIRMA_ABWEICHUNG_OK=j: der Übertrag wird trotzdem bei der gespeicherten Firma geschrieben.");
+    } else {
+      log("    Wer davon jetzt einen Übertrag bekäme, ist ein Hindernis (Abschnitt 7): dann schreibt das Skript nichts.");
+      log("    Am besten zuerst die Firma der Buchung oder des Auftrags richtigstellen und neu lesen.");
+      log(`    Nur wenn der Übertrag trotzdem bei der gespeicherten Firma landen soll, neu lesen mit: ${befehl({ ...o, firmaAbweichungOk: true }, "lesen")}`);
     }
-    if (b.alt.abweichend.length > LISTE_MAX) log(`    … und ${b.alt.abweichend.length - LISTE_MAX} weitere`);
   }
   if (b.alt.uebertragAb === null) {
     log("  Seit dem Übertrag neu angelegte Altbuchungen: 0 (es gibt noch keinen Übertrag)");
@@ -696,6 +734,20 @@ export function drucke(b: Bericht, o: StartOptionen, log: Log = console.log): vo
   const sonstige = b.hindernisse.filter((h) => !b.widersprueche.includes(h));
   for (const h of sonstige) log(`  ✗ ${h}`);
   if (b.hindernisse.length > 0) log("  Mit diesen Punkten schreibt das Skript nichts.");
+}
+
+/** Altbuchungen mit abweichender Firma: Person, Datum, Art, Betrag, gespeicherte Firma, Firma des Auftrags. */
+export function druckeFirmaAbweichung(b: Pick<Bericht, "alt" | "firmen" | "personen">, log: Log = console.log): void {
+  const firmaName = (id: string) => b.firmen.get(id) ?? `Firma ${id}`;
+  const person = (id: string) => b.personen.get(id) ?? id;
+  const liste = [...b.alt.abweichend].sort(
+    (x, y) => person(x.zeile.employeeId).localeCompare(person(y.zeile.employeeId), "de") || (x.zeile.datum < y.zeile.datum ? -1 : x.zeile.datum > y.zeile.datum ? 1 : 0),
+  );
+  for (const a of liste.slice(0, LISTE_MAX)) {
+    const z = a.zeile;
+    log(`    ${person(z.employeeId)} · ${deDatum(z.datum)} · ${kindText(z.kind)} · ${euro(betragCents(z.betrag))} · gespeichert ${firmaName(z.firmaId!)}, Auftrag ${firmaName(a.dealFirma)}`);
+  }
+  if (liste.length > LISTE_MAX) log(`    … und ${liste.length - LISTE_MAX} weitere`);
 }
 
 /** Liste der Abweichungen seit dem Übertrag, je Person alle Firmen und die Summe. */
@@ -763,7 +815,7 @@ export async function schreiben(
       if (haken?.nachDerSperre) await haken.nachDerSperre();
       return await schreibenInTx(o, log, haken);
     } catch (err) {
-      // Serializable: ein anderer Lauf (oder eine Buchung) hat dieselben Daten gelesen und geschrieben.
+      // Serializable: ein zweiter Lauf dieses Skripts hat dieselben Daten gelesen und geschrieben (Buchungen der App nicht).
       if (typeof err === "object" && err !== null && (err as { code?: unknown }).code === "40001") throw new GeldStartFehler(DAZWISCHEN);
       throw err;
     } finally {
@@ -911,7 +963,8 @@ async function schreibenInTx(
       }
       return { ergebnis, bericht: b };
     },
-    // serializable: zwei Läufe, die beide das Konto lesen und hineinschreiben, können nicht beide festschreiben (40001).
+    // serializable: zwei Läufe dieses Skripts, die beide das Konto lesen und hineinschreiben, können nicht beide
+    // festschreiben (40001). Gegen Buchungen der App (read committed) schützt das nicht: ruhige Zeit wählen.
     { isolationLevel: "serializable" },
   );
 }
@@ -950,6 +1003,7 @@ export async function main(
     if (b.plan.abweichungen.length > 0 && !o.abweichungOk) {
       log(`Wegen der Abweichung seit dem Übertrag bricht dieser Befehl ab. Nur wenn die anderen Personen trotzdem jetzt geschrieben werden sollen: ${befehl(o, "schreiben", b.planCode, { abweichungOk: true })}`);
     }
+    log(RUHIGE_ZEIT);
     return;
   }
   log("\n=== SCHREIBEN (eine Transaktion)");
@@ -968,6 +1022,10 @@ export async function main(
       );
     }
     log("  ✓ Nach dem Festschreiben neu gelesen: nichts mehr offen, keine Hindernisse");
+    if (o.firmaAbweichungOk && inTx.alt.abweichend.length > 0) {
+      log(`\n${FIRMA_ABWEICHUNG_TEXT} (FIRMA_ABWEICHUNG_OK=j), der Übertrag liegt bei der gespeicherten Firma:`);
+      druckeFirmaAbweichung(inTx, log);
+    }
     if (n.plan.abweichungen.length > 0) {
       log(
         `\nWeiterhin offen${o.abweichungOk ? " (ABWEICHUNG_OK=j)" : ""}, für diese Personen wurde nichts geschrieben:`,

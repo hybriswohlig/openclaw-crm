@@ -4,6 +4,9 @@ import {
   deDatum,
   deltaCents,
   fehlendeGeldorte,
+  firmaAbweichend,
+  firmaAbweichungHindernisse,
+  geloeschteFirmaHindernisse,
   GEGENBUCHUNG_TEXT,
   saldenJe,
   saldenVergleichen,
@@ -21,7 +24,16 @@ import {
   type UebertragVorhanden,
 } from "./geld-uebertrag";
 import { execFileSync } from "node:child_process";
-import { befehl, fehlerText, GeldStartFehler, NachCommitFehler, optionenAusUmgebung, schreibAdressePruefen } from "../../scripts/geld-start";
+import {
+  befehl,
+  DAZWISCHEN,
+  fehlerText,
+  GeldStartFehler,
+  NachCommitFehler,
+  optionenAusUmgebung,
+  RUHIGE_ZEIT,
+  schreibAdressePruefen,
+} from "../../scripts/geld-start";
 
 const K = "firma-k";
 const C = "firma-c";
@@ -382,6 +394,7 @@ describe("planCode", () => {
     ws: "ws-1",
     stichtag: "2026-12-01",
     ohneUebertrag: false,
+    firmaAbweichungOk: false,
     geldorte: [
       { firmaId: K, name: "PayPal", art: "paypal", liegtBeiText: null, startDatum: "2026-12-10" },
       { firmaId: C, name: "Barkasse Ceylan", art: "bar", liegtBeiText: null, startDatum: "2026-12-10" },
@@ -408,6 +421,7 @@ describe("planCode", () => {
       { ...basis, geldorte: basis.geldorte.map((g) => ({ ...g, startDatum: "2026-12-11" })) },
       { ...basis, einstellungen: [] },
       { ...basis, ohneUebertrag: true },
+      { ...basis, firmaAbweichungOk: true },
       { ...basis, ws: "ws-2" },
       { ...basis, paare: [basis.paare[0], { ...basis.paare[1], firmaId: C }] },
       { ...basis, paare: [basis.paare[0]] },
@@ -481,6 +495,81 @@ describe("befehl", () => {
     const probe = cmd.replace(/ bash '\/x y\/geld-start\.sh'$/, ` /bin/bash -c 'printf "%s|%s" "$WORKSPACE" "$PLAN"'`);
     expect(probe).not.toBe(cmd);
     expect(execFileSync("/bin/bash", ["-c", probe], { encoding: "utf8" })).toBe("a b'c|0123456789");
+  });
+});
+
+describe("Hindernis: gespeicherte Firma weicht von der Firma des Auftrags ab", () => {
+  const dealFirma = new Map([
+    ["d-c", C],
+    ["d-k", K],
+  ]);
+  const alt = (employeeId: string, firmaId: string | null, dealId: string | null, quelle: string | null = null) => ({ employeeId, firmaId, dealId, quelle });
+  const name = (id: string) => ({ hans: "Hans", ali: "Ali", bea: "Bea" })[id] ?? id;
+
+  it("findet nur Altzeilen mit gespeicherter Firma, deren Auftrag heute einer anderen Firma gehört", () => {
+    const zeilen = [
+      alt("hans", K, "d-c"),
+      alt("ali", K, "d-k"),
+      alt("ali", null, "d-c"),
+      alt("bea", K, null),
+      alt("bea", K, "d-unbekannt"),
+      alt("bea", K, "d-c", "lohn"),
+    ];
+    expect(firmaAbweichend(zeilen, dealFirma)).toEqual([{ zeile: zeilen[0], dealFirma: C }]);
+  });
+
+  it("je Person mit Übertrag in diesem Lauf ein Hindernis; mit FIRMA_ABWEICHUNG_OK keins", () => {
+    const abw = [{ zeile: { employeeId: "hans" } }, { zeile: { employeeId: "hans" } }, { zeile: { employeeId: "ali" } }, { zeile: { employeeId: "bea" } }];
+    const zuSchreiben = [{ employeeId: "hans" }, { employeeId: "ali" }];
+    expect(firmaAbweichungHindernisse(abw, zuSchreiben, false, name)).toEqual([
+      "Gespeicherte Firma weicht von der Firma des Auftrags ab: Ali (1 Buchung, Liste in Abschnitt 5). Für diese Person wird nichts geschrieben.",
+      "Gespeicherte Firma weicht von der Firma des Auftrags ab: Hans (2 Buchungen, Liste in Abschnitt 5). Für diese Person wird nichts geschrieben.",
+    ]);
+    // Bea bekommt keinen Übertrag (schon übertragen oder Saldo 0): blockiert nicht.
+    expect(firmaAbweichungHindernisse(abw, [], false, name)).toEqual([]);
+    expect(firmaAbweichungHindernisse(abw, zuSchreiben, true, name)).toEqual([]);
+  });
+});
+
+describe("Hindernis: Altsaldo bei gelöschter Firma", () => {
+  it("gelöscht oder unbekannt blockiert je Paar, vorhandene Firma nicht", () => {
+    const stand = (id: string) => (id === "weg" ? "geloescht" : id === K ? "da" : "unbekannt") as "da" | "geloescht" | "unbekannt";
+    const firmaName = (id: string) => (id === "weg" ? "Alte GmbH" : id);
+    const person = (id: string) => (id === "a" ? "Ali" : "Bea");
+    expect(
+      geloeschteFirmaHindernisse(
+        [
+          { employeeId: "a", firmaId: "weg", saldoCents: 1250 },
+          { employeeId: "b", firmaId: K, saldoCents: 500 },
+          { employeeId: "b", firmaId: "fremd", saldoCents: -300 },
+        ],
+        stand,
+        person,
+        firmaName,
+      ),
+    ).toEqual([
+      "Altsaldo bei gelöschter Firma Alte GmbH: Ali · 12,50 €. Für diese Person wird nichts geschrieben.",
+      "Altsaldo bei unbekannter Firma (fremd): Bea · -3,00 €. Für diese Person wird nichts geschrieben.",
+    ]);
+    expect(geloeschteFirmaHindernisse([{ employeeId: "b", firmaId: K, saldoCents: 500 }], stand, person, firmaName)).toEqual([]);
+  });
+});
+
+describe("FIRMA_ABWEICHUNG_OK und Texte", () => {
+  it("wird gelesen und steht im Lese- und im Schreibbefehl", () => {
+    const o = optionenAusUmgebung({ FIRMA_ABWEICHUNG_OK: " J ", STICHTAG: "2026-12-01", GELD_START_SKRIPT: "/x/geld-start.sh" }, "2026-12-10");
+    expect(o.firmaAbweichungOk).toBe(true);
+    expect(befehl(o, "lesen")).toBe("STICHTAG=2026-12-01 FIRMA_ABWEICHUNG_OK=j bash /x/geld-start.sh");
+    expect(befehl(o, "schreiben", "0123456789")).toBe("SCHREIBEN=j PLAN=0123456789 STICHTAG=2026-12-01 FIRMA_ABWEICHUNG_OK=j bash /x/geld-start.sh");
+    const ohne = optionenAusUmgebung({ STICHTAG: "2026-12-01", GELD_START_SKRIPT: "/x/geld-start.sh" }, "2026-12-10");
+    expect(ohne.firmaAbweichungOk).toBe(false);
+    expect(befehl(ohne, "schreiben", "0123456789")).not.toContain("FIRMA_ABWEICHUNG_OK");
+    expect(befehl(ohne, "lesen", undefined, { firmaAbweichungOk: true })).toContain("FIRMA_ABWEICHUNG_OK=j");
+  });
+
+  it("40001 verspricht keinen Schutz vor App-Buchungen; Lesephase nennt die ruhige Zeit", () => {
+    expect(DAZWISCHEN).toBe("Ein anderer Lauf des Skripts kam dazwischen. Nichts geschrieben. Bitte noch einmal lesen und dann schreiben.");
+    expect(RUHIGE_ZEIT).toBe("Bitte zu einer ruhigen Zeit schreiben: Während des Schreibens sollte niemand Löhne oder Auszahlungen buchen.");
   });
 });
 

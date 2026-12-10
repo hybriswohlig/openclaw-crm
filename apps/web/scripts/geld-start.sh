@@ -2,7 +2,8 @@
 # Livegang Lohn und Geld: Geldorte, Spritgeld je Firma und Übertrag der Altsalden im Mitarbeiterkonto.
 #   Lesen (Standard, schreibt nichts):  bash geld-start.sh
 #   Schreiben: den Befehl nehmen, den die Lesephase am Ende druckt (mit PLAN=… und STICHTAG=…).
-#   Optional:  STICHTAG=JJJJ-MM-TT  OHNE_UEBERTRAG=j  ABWEICHUNG_OK=j  WORKSPACE=<id>  FIRMA_KOTTKE=<id>  FIRMA_CEYLAN=<id>
+#   Optional:  STICHTAG=JJJJ-MM-TT  OHNE_UEBERTRAG=j  ABWEICHUNG_OK=j  FIRMA_ABWEICHUNG_OK=j  WORKSPACE=<id>  FIRMA_KOTTKE=<id>  FIRMA_CEYLAN=<id>
+#   Bitte zu einer ruhigen Zeit schreiben: Während des Schreibens sollte niemand Löhne oder Auszahlungen buchen.
 # Holt die Produktions-Datenbank selbst aus Vercel (wie ausgaben-sixt.sh) und löscht die
 # Zwischendateien sofort wieder. Ohne Platzhalter, ohne Rückfragen. Hält bei jedem Fehler an.
 # Die Datenbank-Adresse wird nie gedruckt und nie als Argument übergeben (nur als Umgebung).
@@ -109,6 +110,6 @@ cd "$WEB"
 # Adresse nur als Umgebung des Kindprozesses (nicht als Argument, nicht über env).
 DATABASE_URL="$URL" NODE_ENV=production \
   SCHREIBEN="${SCHREIBEN:-}" PLAN="${PLAN:-}" STICHTAG="${STICHTAG:-}" OHNE_UEBERTRAG="${OHNE_UEBERTRAG:-}" \
-  ABWEICHUNG_OK="${ABWEICHUNG_OK:-}" WORKSPACE="${WORKSPACE:-}" FIRMA_KOTTKE="${FIRMA_KOTTKE:-}" FIRMA_CEYLAN="${FIRMA_CEYLAN:-}" \
+  ABWEICHUNG_OK="${ABWEICHUNG_OK:-}" FIRMA_ABWEICHUNG_OK="${FIRMA_ABWEICHUNG_OK:-}" WORKSPACE="${WORKSPACE:-}" FIRMA_KOTTKE="${FIRMA_KOTTKE:-}" FIRMA_CEYLAN="${FIRMA_CEYLAN:-}" \
   GELD_START_SKRIPT="$SELBST" \
   ./node_modules/.bin/tsx scripts/geld-start.ts

@@ -23,7 +23,7 @@
  */
 import { createHash } from "node:crypto";
 import { ledgerDelta, type EmployeeLedgerKind } from "./employee-ledger";
-import { euroZuCent } from "./kosten-aufteilen";
+import { centZuEuroText, euroZuCent } from "./kosten-aufteilen";
 
 export class UebertragFehler extends Error {}
 
@@ -370,6 +370,75 @@ export function saldenVergleichen(
   return out;
 }
 
+// ─── Hindernisse vor dem Schreiben ────────────────────────────────────────────
+
+export const FIRMA_ABWEICHUNG_TEXT = "Gespeicherte Firma weicht von der Firma des Auftrags ab";
+
+/**
+ * Altzeilen (`quelle` leer), deren gespeicherte Firma nicht die heutige Firma
+ * ihres Auftrags ist. Der Übertrag nimmt die gespeicherte Firma, das
+ * Mitarbeiterkonto zeigt die Zeile bei der Firma des Auftrags.
+ */
+export function firmaAbweichend<T extends { firmaId: string | null; dealId: string | null; quelle: string | null }>(
+  zeilen: readonly T[],
+  dealFirma: ReadonlyMap<string, string>,
+): { zeile: T; dealFirma: string }[] {
+  const out: { zeile: T; dealFirma: string }[] = [];
+  for (const z of zeilen) {
+    if (z.quelle !== null || z.firmaId === null || z.dealId === null) continue;
+    const f = dealFirma.get(z.dealId);
+    if (f !== undefined && f !== z.firmaId) out.push({ zeile: z, dealFirma: f });
+  }
+  return out;
+}
+
+/**
+ * Je Person mit abweichender Firma (siehe `firmaAbweichend`), für die dieser
+ * Lauf ein Übertragspaar schreiben würde, ein Hindernis. `ok`
+ * (FIRMA_ABWEICHUNG_OK=j): keine Hindernisse, der Übertrag landet bei der
+ * gespeicherten Firma. Personen mit schon geschriebenem Übertrag bekommen
+ * nichts Neues und blockieren daher nicht.
+ */
+export function firmaAbweichungHindernisse(
+  abweichend: readonly { zeile: { employeeId: string } }[],
+  zuSchreiben: readonly Pick<UebertragPosten, "employeeId">[],
+  ok: boolean,
+  person: (id: string) => string,
+): string[] {
+  if (ok) return [];
+  const geschrieben = new Set(zuSchreiben.map((p) => p.employeeId));
+  const anzahl = new Map<string, number>();
+  for (const a of abweichend) {
+    if (geschrieben.has(a.zeile.employeeId)) anzahl.set(a.zeile.employeeId, (anzahl.get(a.zeile.employeeId) ?? 0) + 1);
+  }
+  return [...anzahl]
+    .sort(([a], [b]) => person(a).localeCompare(person(b), "de") || vgl(a, b))
+    .map(([emp, n]) => `${FIRMA_ABWEICHUNG_TEXT}: ${person(emp)} (${n} ${n === 1 ? "Buchung" : "Buchungen"}, Liste in Abschnitt 5). Für diese Person wird nichts geschrieben.`);
+}
+
+/** Stand einer Firma im Workspace. */
+export type FirmaStand = "da" | "geloescht" | "unbekannt";
+
+/**
+ * Altsaldo, der bei einer gelöschten (oder im Workspace unbekannten) Firma
+ * landen würde: je Paar ein Hindernis, nie überspringbar.
+ */
+export function geloeschteFirmaHindernisse(
+  zuSchreiben: readonly UebertragPosten[],
+  stand: (firmaId: string) => FirmaStand,
+  person: (id: string) => string,
+  firmaName: (id: string) => string,
+): string[] {
+  const out: string[] = [];
+  for (const p of zuSchreiben) {
+    const st = stand(p.firmaId);
+    if (st === "da") continue;
+    const wo = st === "geloescht" ? `gelöschter Firma ${firmaName(p.firmaId)}` : `unbekannter Firma (${p.firmaId})`;
+    out.push(`Altsaldo bei ${wo}: ${person(p.employeeId)} · ${centZuEuroText(p.saldoCents)}. Für diese Person wird nichts geschrieben.`);
+  }
+  return out.sort(vgl);
+}
+
 /** Name für den Vergleich von Geldorten: ohne Rand, klein. */
 export function geldortNameKey(name: string): string {
   return name.trim().toLocaleLowerCase("de");
@@ -391,6 +460,8 @@ export interface PlanInhalt {
   ws: string;
   stichtag: string;
   ohneUebertrag: boolean;
+  /** FIRMA_ABWEICHUNG_OK=j: Übertrag trotz abweichender Firma (bei der gespeicherten Firma). */
+  firmaAbweichungOk: boolean;
   geldorte: { firmaId: string; name: string; art: string; liegtBeiText: string | null; startDatum: string }[];
   einstellungen: { firmaId: string; cents: number }[];
   /** Geplante Paare (bei OHNE_UEBERTRAG werden sie nicht geschrieben und zählen nicht). */
@@ -406,7 +477,16 @@ export function planKanonisch(p: PlanInhalt): string {
   const paare = (p.ohneUebertrag ? [] : p.paare)
     .map((x) => [x.employeeId, x.firmaId, x.saldoCents, uebertragsZeilen(x, p.stichtag).map((z) => [z.kind, z.betragCents, z.quelle, z.beschreibung])] as const)
     .sort((a, b) => vgl(`${a[0]}|${a[1]}`, `${b[0]}|${b[1]}`));
-  return JSON.stringify({ v: 1, ws: p.ws, stichtag: p.stichtag, ohneUebertrag: p.ohneUebertrag, geldorte, einstellungen, paare });
+  return JSON.stringify({
+    v: 1,
+    ws: p.ws,
+    stichtag: p.stichtag,
+    ohneUebertrag: p.ohneUebertrag,
+    firmaAbweichungOk: p.firmaAbweichungOk,
+    geldorte,
+    einstellungen,
+    paare,
+  });
 }
 
 /** Plan-Code: die ersten 10 Hex-Zeichen von SHA-256 über die kanonische Form. */
