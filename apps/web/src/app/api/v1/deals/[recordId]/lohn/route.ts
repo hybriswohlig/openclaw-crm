@@ -17,6 +17,7 @@ import { badRequest, conflict, forbidden, getAuthContext, isReadOnlyApiKey, notF
 import { dealImWorkspace } from "@/lib/kalkulation-versionen-antwort";
 import { teamLohnSetzen } from "@/services/einsatz";
 import {
+  LOHN_GEAENDERT_TEXT,
   LohnFehler,
   ladeLohnZeilen,
   lohnErneutBuchen,
@@ -43,7 +44,7 @@ function fehlerAntwort(err: unknown): NextResponse {
     case "BETRAG_UNGUELTIG":
       return badRequest("Der neue Betrag muss über 0 liegen. Zum Streichen nimm Stornieren.");
     case "GEAENDERT":
-      return conflict("Die Buchung wurde gerade geändert. Bitte noch einmal versuchen.");
+      return conflict(LOHN_GEAENDERT_TEXT);
   }
 }
 

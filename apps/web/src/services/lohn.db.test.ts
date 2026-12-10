@@ -510,4 +510,30 @@ describe.skipIf(!url)("Lohn auf Postgres", { timeout: 20_000 }, () => {
       ["korrektur", "-100.00"],
     ]);
   });
+
+  it("Gegenzeile trägt das Datum der alten Zeile, auch aus einem früheren Monat", async () => {
+    const [korrigiert, storniert] = [randomUUID(), randomUUID()];
+    await sql`insert into employee_ledger (id, workspace_id, employee_id, date, kind, amount, operating_company_id, quelle, deal_record_id, description) values
+      (${korrigiert}, ${ws}, ${cem}, '2026-08-20', 'earning', '100.00', ${firmaK}, 'lohn', ${dealAlt}, 'Lohn Umzug Alt'),
+      (${storniert}, ${ws}, ${bea}, '2026-08-21', 'earning', '80.00', ${firmaK}, 'lohn', ${dealAlt}, 'Lohn Umzug Alt')`;
+
+    const { neuId } = await svc.lohnKorrigieren(ws, korrigiert, { basis: { art: "pauschale", betragCents: 12000 } }, null);
+    await svc.lohnStornieren(ws, storniert, null);
+
+    const zeilen = await sql`select id, quelle, amount::text as amount, date::text as date, ersetzt_id, created_at >= now() - interval '1 minute' as frisch
+      from employee_ledger where workspace_id = ${ws} and deal_record_id = ${dealAlt} order by created_at, id`;
+    const gegenKorrektur = zeilen.find((z) => z.quelle === "korrektur" && z.ersetzt_id === korrigiert)!;
+    const gegenStorno = zeilen.find((z) => z.quelle === "korrektur" && z.ersetzt_id === storniert)!;
+    const ersatz = zeilen.find((z) => z.id === neuId)!;
+    expect(gegenKorrektur).toMatchObject({ amount: "-100.00", date: "2026-08-20", frisch: true });
+    expect(gegenStorno).toMatchObject({ amount: "-80.00", date: "2026-08-21", frisch: true });
+    expect(ersatz).toMatchObject({ amount: "120.00", date: "2026-08-20" });
+    // Im Ursprungsmonat heben sich alte Zeile und Gegenzeile auf; nur der Ersatz bleibt.
+    const [aug] = await sql`select sum(amount)::text as s from employee_ledger
+      where workspace_id = ${ws} and deal_record_id = ${dealAlt} and date >= '2026-08-01' and date < '2026-09-01'`;
+    expect(aug.s).toBe("120.00");
+    const [spaeter] = await sql`select count(*)::int as n from employee_ledger
+      where workspace_id = ${ws} and deal_record_id = ${dealAlt} and date >= '2026-09-01'`;
+    expect(spaeter.n).toBe(0);
+  });
 });

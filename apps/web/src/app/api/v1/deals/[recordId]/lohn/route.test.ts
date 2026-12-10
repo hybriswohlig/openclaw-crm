@@ -22,6 +22,7 @@ vi.mock("@/services/lohn", async () => {
     }
   }
   return {
+    LOHN_GEAENDERT_TEXT: "Die Buchung wurde gerade geändert. Bitte noch einmal versuchen.",
     LohnFehler,
     ladeLohnZeilen: m.zeilen,
     lohnFuerAuftragBuchen: m.buchen,

@@ -440,7 +440,12 @@ async function gegenbuchen(
     .insert(employeeLedger)
     .values({
       ...gemeinsam,
-      date: berlinDateString(),
+      // Datum der stornierten Zeile, nicht der Tag der Korrektur: die Statistik ordnet jede
+      // Zeile nach ihrem eigenen Datum zu. Stünde die Gegenzeile im Folgemonat, zählte der
+      // alte Monat den Betrag doppelt (alt + Ersatz) und der neue Monat ginge ins Minus.
+      // So heben sich Zeile und Gegenzeile im selben Zeitraum auf; `createdAt` zeigt die
+      // echte Zeit der Korrektur.
+      date: alt.date,
       amount: centZuDezimal(-zuCent(alt.amount)),
       description: `${neu ? "Korrektur" : "Storno"}: ${alt.description ?? ""}`.trim(),
       quelle: "korrektur",
@@ -458,7 +463,7 @@ async function gegenbuchen(
       .insert(employeeLedger)
       .values({
         ...gemeinsam,
-        // Datum des Auftrags bleibt; nur die Gegenzeile steht am Tag der Korrektur.
+        // Datum des Auftrags bleibt, wie bei der Gegenzeile.
         date: alt.date,
         amount: centZuDezimal(neu.betragCents),
         description: alt.description,
