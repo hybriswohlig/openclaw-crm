@@ -53,7 +53,7 @@ describe("/api/v1/deals/[recordId]/lohn", () => {
     m.erneut.mockReset().mockResolvedValue({ gebucht: true });
     m.geprueft.mockReset().mockResolvedValue(true);
     m.team.mockReset().mockResolvedValue({ employeeId: "e1", istGefahren: true, lohnartOverride: null, pauschaleOverrideCents: null });
-    m.lohnTeam.mockReset().mockResolvedValue([{ employeeId: "e2", name: "Ben", istGefahren: false, lohnStorniert: false }]);
+    m.lohnTeam.mockReset().mockResolvedValue([{ employeeId: "e2", name: "Ben", istGefahren: false, lohnStorniert: false, spritgeldStorniert: false }]);
   });
 
   it("ohne Anmeldung 401", async () => {
@@ -75,7 +75,7 @@ describe("/api/v1/deals/[recordId]/lohn", () => {
     expect(r.status).toBe(200);
     expect((await r.json()).data).toEqual({
       zeilen: [{ id: "l1" }],
-      team: [{ employeeId: "e2", name: "Ben", istGefahren: false, lohnStorniert: false }],
+      team: [{ employeeId: "e2", name: "Ben", istGefahren: false, lohnStorniert: false, spritgeldStorniert: false }],
     });
     expect(m.lohnTeam).toHaveBeenCalledWith("w1", "d1");
     m.imWs = false;
@@ -123,7 +123,9 @@ describe("/api/v1/deals/[recordId]/lohn", () => {
     expect((await POST(req("POST", { aktion: "stornieren", ledgerId: "l1" }), params)).status).toBe(200);
     expect(m.stornieren).toHaveBeenCalledWith("w1", "l1", "u1");
     m.stornieren.mockRejectedValueOnce(new LohnFehler("SCHON_STORNIERT"));
-    expect((await POST(req("POST", { aktion: "stornieren", ledgerId: "l1" }), params)).status).toBe(409);
+    const r = await POST(req("POST", { aktion: "stornieren", ledgerId: "l1" }), params);
+    expect(r.status).toBe(409);
+    expect((await r.json()).error.message).toBe("Die Buchung wurde schon storniert.");
   });
 
   it("korrigieren oder stornieren, Zeile gerade geändert: 409 mit Hinweis", async () => {

@@ -188,7 +188,7 @@ describe.skipIf(!url)("Lohn auf Postgres", { timeout: 20_000 }, () => {
         basis: { art: "pauschale", betragCents: 12000 },
         pruefen: null,
         offenCents: 0,
-        bezahlt: [{ datum: "2026-12-03", geldortName: "Barkasse", betragCents: 12000 }],
+        bezahlt: [{ datum: "2026-12-03", geldortName: "Barkasse", geldortArt: "bar", betragCents: 12000 }],
       },
     ]);
     expect(await svc.ladeLohnZeilen(fremdWs, deal2)).toEqual([]);
@@ -535,5 +535,41 @@ describe.skipIf(!url)("Lohn auf Postgres", { timeout: 20_000 }, () => {
     const [spaeter] = await sql`select count(*)::int as n from employee_ledger
       where workspace_id = ${ws} and deal_record_id = ${dealAlt} and date >= '2026-09-01'`;
     expect(spaeter.n).toBe(0);
+  });
+
+  it("Zu prüfen nur für einen Auftrag: Kandidaten und markierte Zeilen in SQL eingegrenzt", async () => {
+    // Zwei bezahlte Aufträge mit Dana (ohne Zeiten); in B dazu eine markierte Lohnzeile von Ali.
+    const [dA, dB] = [randomUUID(), randomUUID()];
+    for (const [id, name] of [
+      [dA, "Umzug Filter A"],
+      [dB, "Umzug Filter B"],
+    ]) {
+      await sql`insert into records (id, object_id) values (${id}, ${dealObj})`;
+      await sql`insert into record_values (id, record_id, attribute_id, text_value, referenced_record_id, date_value) values
+        (${randomUUID()}, ${id}, ${aName}, ${name}, null, null),
+        (${randomUUID()}, ${id}, ${aFirma}, null, ${firmaK}, null),
+        (${randomUUID()}, ${id}, ${aDatum}, null, null, '2026-12-06'),
+        (${randomUUID()}, ${id}, ${aStufe}, ${stPaid}, null, null)`;
+      await sql`insert into deal_workflow_state (record_id, stage_entered_at) values (${id}, now())`;
+      await sql`insert into deal_employees (id, deal_record_id, employee_id, planned_drive_minutes, planned_work_minutes, confirmed_at, pauschale_override_cents, ist_gefahren) values
+        (gen_random_uuid()::text, ${id}, ${dana}, null, null, now(), null, false)`;
+    }
+    const markiert = randomUUID();
+    await sql`insert into employee_ledger (id, workspace_id, employee_id, date, kind, amount, operating_company_id, quelle, deal_record_id, description, pruefen) values
+      (${markiert}, ${ws}, ${ali}, '2026-12-06', 'earning', '50.00', ${firmaK}, 'lohn', ${dB}, 'Lohn Umzug Filter B', 'ABWEICHUNG')`;
+
+    const alle = await svc.ladePruefliste(ws);
+    expect(new Set(alle.map((p) => p.dealId)).size).toBeGreaterThan(2);
+
+    expect(await svc.ladePruefliste(ws, dA)).toEqual([
+      { dealId: dA, dealName: "Umzug Filter A", employeeId: dana, employeeName: "Dana", grund: "KEINE_ZEITEN", ledgerId: null },
+    ]);
+    const nurB = await svc.ladePruefliste(ws, dB);
+    expect(nurB).toEqual([
+      { dealId: dB, dealName: "Umzug Filter B", employeeId: ali, employeeName: "Ali", grund: "ABWEICHUNG", ledgerId: markiert },
+      { dealId: dB, dealName: "Umzug Filter B", employeeId: dana, employeeName: "Dana", grund: "KEINE_ZEITEN", ledgerId: null },
+    ]);
+    expect(nurB).toEqual(alle.filter((p) => p.dealId === dB));
+    expect(await svc.ladePruefliste(fremdWs, dA)).toEqual([]);
   });
 });

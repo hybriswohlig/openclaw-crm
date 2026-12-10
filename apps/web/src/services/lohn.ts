@@ -13,6 +13,7 @@ import { db } from "@/db";
 import { employeeLedger, employeeTimeEntries, employees, geldorte, ledgerZuordnungen, lohnEinstellungen, objects, records } from "@/db/schema";
 import { berlinDateString } from "@/lib/berlin-date";
 import { zeilen } from "@/lib/db-werte";
+import type { GeldortArt } from "@/lib/geldorte";
 import { centZuDezimal } from "@/lib/kosten-aufteilen";
 import { lohnRechnen, stundenBetragCents, type LohnBasis } from "@/lib/lohn";
 import { dealTerminLesen, teamLohnLesen, type TeamLohnZeile } from "./einsatz";
@@ -30,7 +31,8 @@ export interface LohnZeile {
   basis: LohnBasis | null;
   pruefen: string | null;
   offenCents: number;
-  bezahlt: { datum: string; geldortName: string | null; betragCents: number }[];
+  /** Zuordnungen von Auszahlungen, älteste zuerst; `geldortArt` für den Zahlweg („bar“, „Überweisung“). */
+  bezahlt: { datum: string; geldortName: string | null; geldortArt: GeldortArt | null; betragCents: number }[];
 }
 
 export interface LohnPruefung {
@@ -562,6 +564,7 @@ export async function ladeLohnZeilen(ws: string, dealId: string): Promise<LohnZe
       betragCents: ledgerZuordnungen.betragCents,
       datum: employeeLedger.date,
       geldortName: geldorte.name,
+      geldortArt: geldorte.art,
     })
     .from(ledgerZuordnungen)
     .innerJoin(employeeLedger, and(eq(employeeLedger.id, ledgerZuordnungen.auszahlungId), eq(employeeLedger.workspaceId, ws)))
@@ -580,7 +583,7 @@ export async function ladeLohnZeilen(ws: string, dealId: string): Promise<LohnZe
   return rows.map((r) => {
     const bezahlt = zuo
       .filter((z) => z.forderungId === r.id)
-      .map((z) => ({ datum: z.datum, geldortName: z.geldortName ?? null, betragCents: z.betragCents }));
+      .map((z) => ({ datum: z.datum, geldortName: z.geldortName ?? null, geldortArt: z.geldortArt ?? null, betragCents: z.betragCents }));
     const betragCents = zuCent(r.amount);
     return {
       id: r.id,
@@ -602,9 +605,10 @@ export async function ladeLohnZeilen(ws: string, dealId: string): Promise<LohnZe
  * (Stufe in den letzten 60 Tagen betreten): mit dem Grund aus `lohnRechnen`,
  * oder `NICHT_GEBUCHT`, wenn der Lohn berechenbar wäre (Lauf fehlt, etwa weil
  * der Auftrag direkt auf „Bezahlt“ ging). Wer eine stornierte Lohnzeile hat,
- * erscheint dort nicht (bewusst storniert).
+ * erscheint dort nicht (bewusst storniert). Mit `dealId` nur dieser Auftrag
+ * (in beiden Abfragen per SQL eingegrenzt, für die Akte).
  */
-export async function ladePruefliste(ws: string, jetzt: Date = new Date()): Promise<LohnPruefung[]> {
+export async function ladePruefliste(ws: string, dealId?: string, jetzt: Date = new Date()): Promise<LohnPruefung[]> {
   const markiert = await db
     .select({
       id: employeeLedger.id,
@@ -621,7 +625,7 @@ export async function ladePruefliste(ws: string, jetzt: Date = new Date()): Prom
         isNull(employeeLedger.storniertVonId),
         isNotNull(employeeLedger.pruefen),
         ne(employeeLedger.pruefen, PRUEFEN_OK),
-        isNotNull(employeeLedger.dealRecordId),
+        dealId ? eq(employeeLedger.dealRecordId, dealId) : isNotNull(employeeLedger.dealRecordId),
         inArray(employeeLedger.quelle, ["lohn", "spritgeld"])
       )
     );
@@ -639,6 +643,7 @@ export async function ladePruefliste(ws: string, jetzt: Date = new Date()): Prom
       INNER JOIN statuses st ON st.attribute_id = sa.id AND st.id = sv.text_value
       LEFT JOIN deal_workflow_state w ON w.record_id = r.id
       WHERE de.confirmed_at IS NOT NULL
+        ${dealId ? sql`AND de.deal_record_id = ${dealId}` : sql``}
         AND st.stage_category IN ('done_unpaid', 'paid')
         AND COALESCE(w.stage_entered_at, r.updated_at) >= ${grenze.toISOString()}::text::timestamp
         AND NOT EXISTS (

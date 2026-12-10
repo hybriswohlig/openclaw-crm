@@ -16,9 +16,12 @@ import { apiAufruf, jsonAufruf } from "./api";
 import {
   basisText,
   buchenKnopfZeigen,
+  ERNEUT_GRUND_TEXT,
   fussAus,
+  LOHN_KNOPF_TEXT,
   personenAus,
   pruefGrundText,
+  SPRIT_OHNE_FAHRER_TEXT,
   standText,
   type KostenPerson,
   type LohnDaten,
@@ -54,24 +57,22 @@ type Offen =
 const KATEGORIE = new Map(EXPENSE_CATEGORIES.map((k) => [k.value, k.label]));
 const ausgabeCent = (betrag: string) => Math.round(Number(betrag) * 100) || 0;
 
-const GRUND_ERNEUT: Record<string, string> = {
-  KEINE_ZEITEN: "Nicht gebucht: keine Zeiten.",
-  KEIN_SATZ: "Nicht gebucht: kein Satz hinterlegt.",
-  SCHON_GEBUCHT: "Lohn ist schon gebucht.",
-};
+const LEER_TEXT = "Noch keine Kosten. Lohn kommt mit „Durchgeführt“, Ausgaben kannst du hier eintragen.";
 
 /**
  * Abschnitt „Kosten“ der Akte (P1a, Task 12), unter „Zahlungen“: Lohn je
  * bestätigter Person mit Rechenbasis, Stand und Markierung „zu prüfen“,
  * Schalter „ist gefahren“, „Stunden ändern“ (Korrekturdialog), „Lohn jetzt
- * buchen“ ohne jede Zeile, „Erneut buchen“ nach Storno, „Geprüft, passt“,
- * „Bezahlen“ bei offenem Rest. Darunter die Ausgaben des Auftrags mit Knopf
- * „Ausgabe“ und im Fuß Erlös, Kosten, Marge (`getProfitSummary`).
+ * buchen“ ohne jede Zeile, je Person ohne Lohnzeile „Lohn buchen“ bzw. nach
+ * Storno „Erneut buchen“, „Geprüft, passt“, „Bezahlen“ bei offenem Rest.
+ * Darunter die Ausgaben des Auftrags mit Knopf „Ausgabe“ und im Fuß Erlös,
+ * Kosten, Marge (`getProfitSummary`).
  *
- * Lädt selbst (Lohn mit Team, Ausgaben, Gewinn, Prüfliste) und neu, wenn sich
- * `stand` ändert (Stufe oder Zahlungen der Akte) oder nach jeder Aktion.
- * Ohne Team, Lohn und Ausgaben bleibt der Abschnitt weg; während des ersten
- * Ladens zeigt er nur dann ein Skelett, wenn `erwartet` (Team in der Akte).
+ * Lädt selbst (Lohn mit Team, Ausgaben, Gewinn, Prüfliste dieses Auftrags) und
+ * neu, wenn sich `stand` ändert (Stufe oder Zahlungen der Akte) oder nach jeder
+ * Aktion. Ab `auftrag` (Angenommen, Durchgeführt, Bezahlt) immer sichtbar, leer
+ * mit Hinweis und Knopf „Ausgabe“. Davor nur mit Team, Lohn oder Ausgaben; das
+ * Skelett beim ersten Laden nur, wenn `erwartet` (Team in der Akte) oder `auftrag`.
  */
 export function KostenPanel({
   dealId,
@@ -79,6 +80,7 @@ export function KostenPanel({
   firmaId,
   stand,
   erwartet,
+  auftrag,
   portalZiel,
   onNeuLaden,
 }: {
@@ -87,12 +89,14 @@ export function KostenPanel({
   firmaId: string | null;
   stand: string;
   erwartet: boolean;
+  /** Stufe mindestens „Angenommen“: dann zeigt der Abschnitt sich auch leer. */
+  auftrag: boolean;
   portalZiel: HTMLElement | undefined;
   onNeuLaden: () => Promise<void> | void;
 }) {
   const [zustand, setZustand] = useState<Zustand>({ art: "laden" });
   const [offen, setOffen] = useState<Offen | null>(null);
-  /** Gründe aus dem letzten Buchungslauf dieser Sitzung (gelten für jede Stufe). */
+  /** Gründe aus dem letzten Buchungslauf oder Knopf je Person dieser Sitzung (gelten für jede Stufe). */
   const [lauf, setLauf] = useState<LohnPruefung[]>([]);
   /** Schlüssel des Knopfs, der gerade läuft. */
   const [beschaeftigt, setBeschaeftigt] = useState<string | null>(null);
@@ -107,7 +111,7 @@ export function KostenPanel({
       apiAufruf<LohnDaten>(`/api/v1/deals/${dealId}/lohn?mit=team`),
       apiAufruf<AusgabeZeile[]>(`/api/v1/deals/${dealId}/expenses`),
       apiAufruf<ProfitKurz>(`/api/v1/deals/${dealId}/profit`),
-      apiAufruf<LohnPruefung[]>(`/api/v1/geld/pruefen`),
+      apiAufruf<LohnPruefung[]>(`/api/v1/geld/pruefen?dealId=${encodeURIComponent(dealId)}`),
     ]);
     if (dieser !== ladeLauf.current) return;
     if (!l.ok || !a.ok) {
@@ -121,7 +125,7 @@ export function KostenPanel({
       lohn: l.data,
       ausgaben: a.data,
       profit: p.ok ? p.data : null,
-      pruefliste: q.ok ? q.data.filter((x) => x.dealId === dealId) : [],
+      pruefliste: q.ok ? q.data : [],
     });
   }, [dealId]);
 
@@ -192,12 +196,24 @@ export function KostenPanel({
       await nachAenderung();
     });
 
-  const erneut = (p: KostenPerson) =>
+  /** „Lohn buchen“ und „Erneut buchen“ je Person, beide über `erneut`. Grund ohne Buchung steht danach bei der Person. */
+  const personBuchen = (p: KostenPerson) =>
     ablauf(`erneut:${p.employeeId}`, async () => {
-      const d = await lohnPost<{ gebucht: boolean; grund?: string }>({ aktion: "erneut", employeeId: p.employeeId });
+      type Antwort = { gebucht: boolean; grund?: "KEINE_ZEITEN" | "KEIN_SATZ" | "SCHON_GEBUCHT" };
+      const d = await lohnPost<Antwort>({ aktion: "erneut", employeeId: p.employeeId });
       if (!d) return;
-      if (d.gebucht) toast.success(`Lohn für ${p.name} neu gebucht.`);
-      else toast.message(GRUND_ERNEUT[d.grund ?? ""] ?? "Nichts gebucht.");
+      const ohne = (liste: LohnPruefung[]) => liste.filter((x) => x.employeeId !== p.employeeId);
+      if (d.gebucht) {
+        setLauf(ohne);
+        toast.success(p.knopf === "erneut" ? `Lohn für ${p.name} neu gebucht.` : `Lohn für ${p.name} gebucht.`);
+      } else if (d.grund === "KEINE_ZEITEN" || d.grund === "KEIN_SATZ") {
+        const grund = d.grund;
+        setLauf((l) => [...ohne(l), { dealId, dealName, employeeId: p.employeeId, employeeName: p.name, grund, ledgerId: null }]);
+        toast.message(`${p.name}: ${ERNEUT_GRUND_TEXT[grund]}.`);
+      } else {
+        setLauf(ohne);
+        toast.message(`${ERNEUT_GRUND_TEXT.SCHON_GEBUCHT}.`);
+      }
       await nachAenderung();
     });
 
@@ -208,8 +224,10 @@ export function KostenPanel({
       await nachAenderung();
     });
 
+  const zeigen = erwartet || auftrag;
+
   if (zustand.art === "laden") {
-    if (!erwartet) return null;
+    if (!zeigen) return null;
     return (
       <GlassPanel variant="panel" className="geld-panel" aria-label="Kosten" aria-busy="true">
         <header className="geld-panel-kopf">
@@ -223,7 +241,7 @@ export function KostenPanel({
   }
 
   if (zustand.art === "fehler") {
-    if (!erwartet) return null;
+    if (!zeigen) return null;
     return (
       <GlassPanel variant="panel" className="geld-panel" aria-label="Kosten">
         <header className="geld-panel-kopf">
@@ -242,7 +260,8 @@ export function KostenPanel({
   }
 
   const { lohn, ausgaben, profit, pruefliste } = zustand;
-  if (lohn.team.length === 0 && lohn.zeilen.length === 0 && ausgaben.length === 0) return null;
+  const leer = lohn.team.length === 0 && lohn.zeilen.length === 0 && ausgaben.length === 0;
+  if (leer && !auftrag) return null;
 
   const personen = personenAus(dealId, lohn.zeilen, lohn.team, pruefliste, lauf);
   const hatZeilen = lohn.zeilen.length > 0;
@@ -251,6 +270,64 @@ export function KostenPanel({
   const fuss = profit ? fussAus(profit) : null;
   const gesperrt = beschaeftigt !== null;
   const offenePerson = offen?.art === "bezahlen" ? offen.employeeId : undefined;
+
+  const dialoge = (
+    <>
+      {offen?.art === "korrektur" ? (
+        <LohnKorrekturDialog
+          dealId={dealId}
+          zeile={offen.zeile}
+          name={offen.name}
+          portalZiel={portalZiel}
+          onSchliessen={() => setOffen(null)}
+          onNeuLaden={nachAenderung}
+        />
+      ) : null}
+      {offen?.art === "ausgabe" ? (
+        <AusgabeDialog
+          dealId={dealId}
+          dealName={dealName}
+          firma={firmaId ?? undefined}
+          portalZiel={portalZiel}
+          onSchliessen={() => setOffen(null)}
+          onFertig={() => {
+            setOffen(null);
+            void nachAenderung();
+          }}
+        />
+      ) : null}
+      {offen?.art === "bezahlen" ? (
+        <BezahlenDialog
+          person={offenePerson}
+          firma={firmaId ?? undefined}
+          portalZiel={portalZiel}
+          onSchliessen={() => setOffen(null)}
+          onFertig={() => {
+            setOffen(null);
+            void nachAenderung();
+          }}
+        />
+      ) : null}
+    </>
+  );
+
+  if (leer) {
+    return (
+      <GlassPanel variant="panel" className="geld-panel kosten-panel" aria-label="Kosten">
+        <header className="geld-panel-kopf">
+          <h2>Kosten</h2>
+        </header>
+        <div className="kosten-ohne">
+          <p className="geld-leer">{LEER_TEXT}</p>
+          <button type="button" className="akte-ablauf-knopf geld-knopf-klein" disabled={gesperrt} onClick={() => setOffen({ art: "ausgabe" })}>
+            Ausgabe
+          </button>
+        </div>
+        {dialoge}
+      </GlassPanel>
+    );
+  }
+
 
   return (
     <GlassPanel variant="panel" className="geld-panel kosten-panel" aria-label="Kosten">
@@ -305,9 +382,9 @@ export function KostenPanel({
                     <span className="kosten-ohne-text">
                       {p.grund ? <span className="kosten-marke" data-ton="gold">{p.grund}</span> : "Noch kein Lohn gebucht"}
                     </span>
-                    {p.erneutBuchen ? (
-                      <button type="button" className="akte-ablauf-knopf geld-knopf-klein" disabled={gesperrt} onClick={() => void erneut(p)}>
-                        {beschaeftigt === `erneut:${p.employeeId}` ? "Bucht" : "Erneut buchen"}
+                    {p.knopf ? (
+                      <button type="button" className="akte-ablauf-knopf geld-knopf-klein" disabled={gesperrt} onClick={() => void personBuchen(p)}>
+                        {beschaeftigt === `erneut:${p.employeeId}` ? "Bucht" : LOHN_KNOPF_TEXT[p.knopf]}
                       </button>
                     ) : null}
                   </div>
@@ -318,11 +395,14 @@ export function KostenPanel({
                     titel="Spritgeld"
                     zeile={p.sprit}
                     aendernText="Betrag ändern"
+                    hinweis={p.spritHinweis === SPRIT_OHNE_FAHRER_TEXT ? p.spritHinweis : null}
                     gesperrt={gesperrt}
                     prueftGerade={beschaeftigt === `geprueft:${p.sprit.id}`}
                     onAendern={() => p.sprit && setOffen({ art: "korrektur", zeile: p.sprit, name: p.name })}
                     onGeprueft={() => p.sprit && void geprueft(p.sprit)}
                   />
+                ) : p.spritHinweis ? (
+                  <span className="kosten-marke">{p.spritHinweis}</span>
                 ) : null}
 
                 {p.offenCents > 0 ? (
@@ -394,41 +474,7 @@ export function KostenPanel({
         <p className="geld-leer">Marge gerade nicht verfügbar.</p>
       )}
 
-      {offen?.art === "korrektur" ? (
-        <LohnKorrekturDialog
-          dealId={dealId}
-          zeile={offen.zeile}
-          name={offen.name}
-          portalZiel={portalZiel}
-          onSchliessen={() => setOffen(null)}
-          onNeuLaden={nachAenderung}
-        />
-      ) : null}
-      {offen?.art === "ausgabe" ? (
-        <AusgabeDialog
-          dealId={dealId}
-          dealName={dealName}
-          firma={firmaId ?? undefined}
-          portalZiel={portalZiel}
-          onSchliessen={() => setOffen(null)}
-          onFertig={() => {
-            setOffen(null);
-            void nachAenderung();
-          }}
-        />
-      ) : null}
-      {offen?.art === "bezahlen" ? (
-        <BezahlenDialog
-          person={offenePerson}
-          firma={firmaId ?? undefined}
-          portalZiel={portalZiel}
-          onSchliessen={() => setOffen(null)}
-          onFertig={() => {
-            setOffen(null);
-            void nachAenderung();
-          }}
-        />
-      ) : null}
+      {dialoge}
     </GlassPanel>
   );
 }
@@ -437,6 +483,7 @@ function LohnZeileAnsicht({
   titel,
   zeile: z,
   aendernText,
+  hinweis,
   gesperrt,
   prueftGerade,
   onAendern,
@@ -445,6 +492,8 @@ function LohnZeileAnsicht({
   titel: string;
   zeile: LohnZeile;
   aendernText: string;
+  /** Dauerhafte Marke an der Zeile (Spritgeld ohne Fahrer); Stornieren geht über „Betrag ändern“. */
+  hinweis?: string | null;
   gesperrt: boolean;
   prueftGerade: boolean;
   onAendern: () => void;
@@ -464,6 +513,11 @@ function LohnZeileAnsicht({
         {grund ? (
           <span className="kosten-marke" data-ton="gold">
             Zu prüfen: {grund}
+          </span>
+        ) : null}
+        {hinweis ? (
+          <span className="kosten-marke" data-ton="gold">
+            {hinweis}
           </span>
         ) : null}
       </span>

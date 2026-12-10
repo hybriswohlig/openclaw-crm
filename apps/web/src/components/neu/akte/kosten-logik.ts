@@ -5,6 +5,7 @@
  * Marge. Beträge in Cent, Zeiten in Minuten. Kein Gedankenstrich.
  */
 import { datumKurz, euroText } from "@/lib/anzeige";
+import { zahlwegText } from "@/lib/geldorte";
 import type { LohnBasis } from "@/lib/lohn";
 import type { LohnPruefung, LohnZeile } from "@/services/lohn";
 
@@ -15,6 +16,8 @@ export interface TeamPerson {
   istGefahren: boolean;
   /** Hat eine stornierte und keine aktive Lohnzeile an diesem Auftrag. */
   lohnStorniert: boolean;
+  /** Hat eine stornierte und keine aktive Spritgeldzeile (ältere Antworten ohne Feld: false). */
+  spritgeldStorniert?: boolean;
 }
 
 /** Antwort von `GET /api/v1/deals/[id]/lohn?mit=team`. */
@@ -57,7 +60,10 @@ export function basisText(basis: LohnBasis | null): string {
   return teile.join(", ");
 }
 
-/** „offen 80 €“, „bezahlt am 03.12. aus Barkasse Kottke“, „80 € offen, 40 € bezahlt“. */
+/**
+ * „offen 80 €“, „80 € offen, 40 € bezahlt“, „bezahlt am 03.12. bar aus Barkasse Kottke“
+ * (Zahlweg aus der Art des Geldorts der letzten Zahlung; ohne Art nur „aus …“, ohne Geldort nur das Datum).
+ */
 export function standText(z: Pick<LohnZeile, "offenCents" | "bezahlt">): string {
   const bezahltCents = z.bezahlt.reduce((s, b) => s + b.betragCents, 0);
   if (z.offenCents > 0) {
@@ -65,7 +71,10 @@ export function standText(z: Pick<LohnZeile, "offenCents" | "bezahlt">): string 
   }
   const letzte = z.bezahlt[z.bezahlt.length - 1];
   if (!letzte) return "nichts offen";
-  return `bezahlt am ${datumKurz(letzte.datum)}${letzte.geldortName ? ` aus ${letzte.geldortName}` : ""}`;
+  const tag = `bezahlt am ${datumKurz(letzte.datum)}`;
+  if (!letzte.geldortName) return tag;
+  const weg = letzte.geldortArt ? `${zahlwegText(letzte.geldortArt)} ` : "";
+  return `${tag} ${weg}aus ${letzte.geldortName}`;
 }
 
 const GRUND_TEXT: Record<LohnPruefung["grund"], string> = {
@@ -86,22 +95,55 @@ export function pruefGrundText(grund: string | null): string | null {
 export interface KostenPerson {
   employeeId: string;
   name: string;
-  /** Bestätigt im Team; nur dann gibt es „ist gefahren“ und „Erneut buchen“. */
+  /** Bestätigt im Team; nur dann gibt es „ist gefahren“ und einen Buchen-Knopf. */
   imTeam: boolean;
   istGefahren: boolean;
   lohn: LohnZeile | null;
   sprit: LohnZeile | null;
-  /** Grund ohne aktive Lohnzeile (Prüfliste, letzter Lauf oder Storno); null ohne. */
+  /** Grund ohne aktive Lohnzeile (letzter Lauf oder Knopf, Prüfliste, Storno); null ohne. */
   grund: string | null;
-  erneutBuchen: boolean;
+  /** Knopf je Person ohne aktive Lohnzeile, beide rufen `erneut`; null ohne Knopf. */
+  knopf: LohnKnopf;
+  /** Dauerhafter Hinweis zum Spritgeld (gebucht ohne Fahrer, oder storniert trotz Fahrer); null ohne. */
+  spritHinweis: string | null;
   offenCents: number;
 }
+
+/** „Erneut buchen“ nach Storno, sonst „Lohn buchen“. */
+export type LohnKnopf = "erneut" | "buchen" | null;
+
+export const LOHN_KNOPF_TEXT: Record<Exclude<LohnKnopf, null>, string> = {
+  erneut: "Erneut buchen",
+  buchen: "Lohn buchen",
+};
+
+/**
+ * Welcher Knopf je Person: nur bestätigt im Team und ohne aktive Lohnzeile.
+ * Nach Storno „Erneut buchen“. Sonst „Lohn buchen“ (Grund egal: kein Satz,
+ * keine Zeiten, nicht gebucht oder neu im Team), außer der Kopfknopf „Lohn
+ * jetzt buchen“ steht da: dann gibt es noch gar keine Zeile, und der bucht alle.
+ */
+export function lohnKnopfAus(p: { imTeam: boolean; hatLohn: boolean; storniert: boolean }, kopfKnopf: boolean): LohnKnopf {
+  if (!p.imTeam || p.hatLohn) return null;
+  if (p.storniert) return "erneut";
+  return kopfKnopf ? null : "buchen";
+}
+
+export const SPRIT_OHNE_FAHRER_TEXT = "Spritgeld gebucht, obwohl nicht als Fahrer markiert";
+export const SPRIT_STORNIERT_TEXT = "Spritgeld wurde storniert und wird nicht automatisch neu gebucht.";
+
+/** Antwort `gebucht: false` von `erneut` als Text; SCHON_GEBUCHT lädt nur neu. */
+export const ERNEUT_GRUND_TEXT: Record<"KEINE_ZEITEN" | "KEIN_SATZ" | "SCHON_GEBUCHT", string> = {
+  KEINE_ZEITEN: "Keine Zeiten",
+  KEIN_SATZ: "Kein Satz hinterlegt",
+  SCHON_GEBUCHT: "Lohn ist schon gebucht",
+};
 
 /**
  * Personen des Abschnitts: das bestätigte Team in seiner Reihenfolge, danach
  * Personen mit Zeilen, die nicht mehr im Team sind. Gründe ohne Lohnzeile
- * kommen aus dem letzten Buchungslauf (`lauf`), sonst aus der Prüfliste dieses
- * Auftrags, sonst „storniert“.
+ * kommen aus dem letzten Buchungslauf oder Knopf (`lauf`), sonst aus der
+ * Prüfliste dieses Auftrags, sonst „storniert“.
  */
 export function personenAus(
   dealId: string,
@@ -113,6 +155,7 @@ export function personenAus(
   const ids = [...team.map((t) => t.employeeId)];
   for (const z of zeilen) if (!ids.includes(z.employeeId)) ids.push(z.employeeId);
 
+  const kopfKnopf = buchenKnopfZeigen(team, zeilen);
   const grundAus = (liste: LohnPruefung[], employeeId: string) =>
     liste.find((p) => p.dealId === dealId && p.employeeId === employeeId && p.ledgerId === null)?.grund ?? null;
 
@@ -123,15 +166,24 @@ export function personenAus(
     const sprit = eigene.find((z) => z.quelle === "spritgeld") ?? null;
     const storniert = !lohn && !!t?.lohnStorniert;
     const grund = lohn ? null : (grundAus(lauf, employeeId) ?? grundAus(pruefliste, employeeId) ?? (storniert ? "STORNIERT" : null));
+    const istGefahren = t?.istGefahren ?? false;
+    const spritHinweis = !t
+      ? null
+      : sprit && !istGefahren
+        ? SPRIT_OHNE_FAHRER_TEXT
+        : !sprit && istGefahren && t.spritgeldStorniert
+          ? SPRIT_STORNIERT_TEXT
+          : null;
     return {
       employeeId,
       name: t?.name ?? eigene[0]?.employeeName ?? "Ohne Namen",
       imTeam: !!t,
-      istGefahren: t?.istGefahren ?? false,
+      istGefahren,
       lohn,
       sprit,
       grund: pruefGrundText(grund),
-      erneutBuchen: storniert,
+      knopf: lohnKnopfAus({ imTeam: !!t, hatLohn: !!lohn, storniert }, kopfKnopf),
+      spritHinweis,
       offenCents: eigene.reduce((s, z) => s + Math.max(0, z.offenCents), 0),
     };
   });

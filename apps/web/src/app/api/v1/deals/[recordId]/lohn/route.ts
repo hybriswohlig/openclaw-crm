@@ -41,7 +41,7 @@ function fehlerAntwort(err: unknown): NextResponse {
     case "NICHT_GEFUNDEN":
       return notFound("Lohnzeile nicht gefunden.");
     case "SCHON_STORNIERT":
-      return conflict("Die Zeile ist schon storniert. Lad die Seite neu.");
+      return conflict("Die Buchung wurde schon storniert.");
     case "NICHT_KORRIGIERBAR":
       return badRequest("Diese Zeile kannst du so nicht korrigieren. Spritgeld geht nur als Pauschale.");
     case "BETRAG_UNGUELTIG":

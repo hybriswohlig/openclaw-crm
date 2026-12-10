@@ -29,8 +29,9 @@ type Stunden = Extract<LohnBasis, { art: "stunden" }>;
  * und Fahrt in Stunden und Minuten, die Sätze stehen fest, darunter der neue
  * Betrag. Oder „Pauschale“ mit Betrag. Spritgeld geht nur als Pauschale.
  * Speichern storniert die alte Zeile und bucht eine neue (`korrigieren`);
- * „Stornieren“ fragt einmal nach. Bei 409 bleibt der Dialog offen und das
- * Panel lädt neu.
+ * „Stornieren“ fragt einmal nach. Bei 404 und 409 (Zeile inzwischen
+ * storniert oder geändert) schließt der Dialog, das Panel lädt neu und ein
+ * Toast nennt den Grund.
  */
 export function LohnKorrekturDialog({
   dealId,
@@ -77,9 +78,14 @@ export function LohnKorrekturDialog({
     laeuftRef.current = false;
     setLaeuft(false);
     if (!r.ok) {
+      // Zeile gibt es so nicht mehr: ein neuer Versuch auf dieser Zeile schlüge wieder fehl.
+      if (r.status === 409 || r.status === 404) {
+        toast.error(`${r.message} Die Zeile wurde neu geladen.`);
+        onSchliessen();
+        await onNeuLaden();
+        return;
+      }
       setFehler(r.message);
-      // Zeile hat sich inzwischen geändert: Panel frisch laden, der Dialog zeigt den Hinweis.
-      if (r.status === 409 || r.status === 404) void onNeuLaden();
       return;
     }
     toast.success(erfolg);

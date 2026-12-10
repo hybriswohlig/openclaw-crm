@@ -4,10 +4,14 @@ import {
   basisText,
   buchenKnopfZeigen,
   dauerText,
+  ERNEUT_GRUND_TEXT,
   fussAus,
+  lohnKnopfAus,
   minutenAus,
   personenAus,
   pruefGrundText,
+  SPRIT_OHNE_FAHRER_TEXT,
+  SPRIT_STORNIERT_TEXT,
   standText,
   stundenFelder,
   type TeamPerson,
@@ -77,9 +81,20 @@ describe("standText", () => {
     expect(standText(zeile({ betragCents: 8000, offenCents: 8000 }))).toBe("offen 80 €");
   });
 
-  it("bezahlt mit Geldort", () => {
+  it("bezahlt mit Geldort und Art: Zahlweg davor", () => {
+    const bezahlt = (geldortArt: "bar" | "bank" | "paypal" | "inhaber", geldortName: string) =>
+      standText(zeile({ betragCents: 8000, offenCents: 0, bezahlt: [{ datum: "2026-12-03", geldortName, geldortArt, betragCents: 8000 }] }));
+    expect(bezahlt("bar", "Barkasse Kottke")).toBe("bezahlt am 03.12. bar aus Barkasse Kottke");
+    expect(bezahlt("bank", "Sparkasse")).toBe("bezahlt am 03.12. Überweisung aus Sparkasse");
+    expect(bezahlt("paypal", "PayPal Kottke")).toBe("bezahlt am 03.12. PayPal aus PayPal Kottke");
+    expect(bezahlt("inhaber", "Dario privat")).toBe("bezahlt am 03.12. privat ausgelegt aus Dario privat");
+  });
+
+  it("bezahlt mit Geldort, Art unbekannt: nur „aus …“", () => {
     expect(
-      standText(zeile({ betragCents: 8000, offenCents: 0, bezahlt: [{ datum: "2026-12-03", geldortName: "Barkasse Kottke", betragCents: 8000 }] }))
+      standText(
+        zeile({ betragCents: 8000, offenCents: 0, bezahlt: [{ datum: "2026-12-03", geldortName: "Barkasse Kottke", geldortArt: null, betragCents: 8000 }] })
+      )
     ).toBe("bezahlt am 03.12. aus Barkasse Kottke");
   });
 
@@ -90,8 +105,8 @@ describe("standText", () => {
           betragCents: 8000,
           offenCents: 0,
           bezahlt: [
-            { datum: "2026-12-01", geldortName: "Bank", betragCents: 3000 },
-            { datum: "2026-12-05", geldortName: null, betragCents: 5000 },
+            { datum: "2026-12-01", geldortName: "Bank", geldortArt: "bank", betragCents: 3000 },
+            { datum: "2026-12-05", geldortName: null, geldortArt: null, betragCents: 5000 },
           ],
         })
       )
@@ -100,7 +115,7 @@ describe("standText", () => {
 
   it("teilweise bezahlt", () => {
     expect(
-      standText(zeile({ betragCents: 12000, offenCents: 8000, bezahlt: [{ datum: "2026-12-03", geldortName: "Bank", betragCents: 4000 }] }))
+      standText(zeile({ betragCents: 12000, offenCents: 8000, bezahlt: [{ datum: "2026-12-03", geldortName: "Bank", geldortArt: "bank", betragCents: 4000 }] }))
     ).toBe("80 € offen, 40 € bezahlt");
   });
 
@@ -149,7 +164,8 @@ describe("personenAus", () => {
     expect(p[0].imTeam).toBe(true);
     expect(p[0].offenCents).toBe(13500);
     expect(p[0].grund).toBeNull();
-    expect(p[0].erneutBuchen).toBe(false);
+    expect(p[0].knopf).toBeNull();
+    expect(p[0].spritHinweis).toBeNull();
   });
 
   it("Person ohne Zeile bekommt den Grund aus der Prüfliste dieses Auftrags", () => {
@@ -171,12 +187,46 @@ describe("personenAus", () => {
   it("storniert: Grund und Erneut buchen", () => {
     const p = personenAus("d1", [], [person({ lohnStorniert: true })], []);
     expect(p[0].grund).toBe("Lohn wurde storniert");
-    expect(p[0].erneutBuchen).toBe(true);
+    expect(p[0].knopf).toBe("erneut");
   });
 
   it("aktive Zeile schlägt storniert", () => {
     const p = personenAus("d1", [zeile()], [person({ lohnStorniert: true })], []);
-    expect(p[0].erneutBuchen).toBe(false);
+    expect(p[0].knopf).toBeNull();
+  });
+
+  it("Knopf je Person, sobald eine Zeile da ist: neu im Team, kein Satz, nicht gebucht", () => {
+    const team = [person(), person({ employeeId: "e2", name: "Ben" }), person({ employeeId: "e3", name: "Cem" }), person({ employeeId: "e4", name: "Dan" })];
+    const p = personenAus("d1", [zeile()], team, [pruef({ grund: "KEIN_SATZ" }), pruef({ employeeId: "e3", grund: "NICHT_GEBUCHT" })]);
+    expect(p.map((x) => [x.name, x.knopf, x.grund])).toEqual([
+      ["Ali", null, null],
+      ["Ben", "buchen", "Kein Satz hinterlegt"],
+      ["Cem", "buchen", "Lohn noch nicht gebucht"],
+      ["Dan", "buchen", null],
+    ]);
+  });
+
+  it("ohne jede Zeile bucht der Kopfknopf, je Person nur nach Storno", () => {
+    const p = personenAus("d1", [], [person(), person({ employeeId: "e2", name: "Ben", lohnStorniert: true })], []);
+    expect(p.map((x) => x.knopf)).toEqual([null, "erneut"]);
+  });
+
+  it("Antwort von „erneut“ im Lauf: Grund steht bei der Person", () => {
+    const p = personenAus("d1", [zeile()], [person(), person({ employeeId: "e2", name: "Ben" })], [], [pruef({ grund: "KEINE_ZEITEN" })]);
+    expect(p[1].grund).toBe("Keine Zeiten");
+    expect(p[1].knopf).toBe("buchen");
+  });
+
+  it("Spritgeld gebucht, aber Schalter aus: Hinweis an der Person", () => {
+    const sprit = zeile({ id: "s1", quelle: "spritgeld", basis: { art: "pauschale", betragCents: 1500 }, betragCents: 1500 });
+    expect(personenAus("d1", [zeile(), sprit], [person({ istGefahren: false })], [])[0].spritHinweis).toBe(SPRIT_OHNE_FAHRER_TEXT);
+    expect(personenAus("d1", [zeile(), sprit], [person({ istGefahren: true })], [])[0].spritHinweis).toBeNull();
+  });
+
+  it("Spritgeld storniert, Schalter an: Hinweis, dass nichts neu gebucht wird", () => {
+    const p = personenAus("d1", [zeile()], [person({ istGefahren: true, spritgeldStorniert: true })], []);
+    expect(p[0].spritHinweis).toBe(SPRIT_STORNIERT_TEXT);
+    expect(personenAus("d1", [zeile()], [person({ istGefahren: false, spritgeldStorniert: true })], [])[0].spritHinweis).toBeNull();
   });
 
   it("Zeile einer Person, die nicht mehr im Team ist, bleibt sichtbar", () => {
@@ -185,6 +235,39 @@ describe("personenAus", () => {
       ["Ali", true],
       ["Cem", false],
     ]);
+  });
+});
+
+describe("lohnKnopfAus", () => {
+  const p = (teil: Partial<{ imTeam: boolean; hatLohn: boolean; storniert: boolean }> = {}) => ({
+    imTeam: true,
+    hatLohn: false,
+    storniert: false,
+    ...teil,
+  });
+
+  it("keine Zeile, kein Grund oder Grund KEIN_SATZ, NICHT_GEBUCHT: Lohn buchen", () => {
+    // Der Grund ändert den Knopf nicht; er steht nur als Text daneben.
+    expect(lohnKnopfAus(p(), false)).toBe("buchen");
+  });
+
+  it("storniert: Erneut buchen, auch wenn der Kopfknopf da ist", () => {
+    expect(lohnKnopfAus(p({ storniert: true }), false)).toBe("erneut");
+    expect(lohnKnopfAus(p({ storniert: true }), true)).toBe("erneut");
+  });
+
+  it("aktive Zeile oder nicht im Team: kein Knopf", () => {
+    expect(lohnKnopfAus(p({ hatLohn: true }), false)).toBeNull();
+    expect(lohnKnopfAus(p({ hatLohn: true, storniert: true }), false)).toBeNull();
+    expect(lohnKnopfAus(p({ imTeam: false }), false)).toBeNull();
+  });
+
+  it("noch gar keine Zeile: der Kopfknopf bucht, kein Knopf je Person", () => {
+    expect(lohnKnopfAus(p(), true)).toBeNull();
+  });
+
+  it("Texte der Antwort ohne Buchung", () => {
+    expect(ERNEUT_GRUND_TEXT).toEqual({ KEINE_ZEITEN: "Keine Zeiten", KEIN_SATZ: "Kein Satz hinterlegt", SCHON_GEBUCHT: "Lohn ist schon gebucht" });
   });
 });
 
