@@ -199,8 +199,12 @@ async function lohnZeileEinfuegen(
   return true;
 }
 
-/** Neue Spritgeldzeile, höchstens eine aktive je Person und Auftrag. true, wenn eingefügt. */
+/**
+ * Neue Spritgeldzeile, höchstens eine aktive je Person und Auftrag. true, wenn
+ * eingefügt. Spritgeld 0 (oder weniger) heißt „aus“: dann keine Zeile.
+ */
 async function spritgeldEinfuegen(tx: DbExecutor, ws: string, dealId: string, employeeId: string, k: AuftragKontext): Promise<boolean> {
+  if (k.spritgeldCents <= 0) return false;
   const neu = await tx
     .insert(employeeLedger)
     .values({
@@ -315,6 +319,7 @@ export async function lohnFuerAuftragBuchen(
       }
 
       // Spritgeld: nur einmal je Person und Auftrag; eine stornierte Zeile bleibt storniert.
+      // Spritgeld 0 bucht nichts (prüft `spritgeldEinfuegen`).
       if (p.istGefahren && !eigene.some((z) => z.quelle === "spritgeld")) {
         if (await spritgeldEinfuegen(tx, ws, dealId, p.employeeId, k)) gebucht++;
       }
@@ -324,20 +329,23 @@ export async function lohnFuerAuftragBuchen(
 }
 
 /**
- * Bucht eine stornierte Person bewusst neu: Lohn (und Spritgeld bei „ist
- * gefahren“) für genau dieses bestätigte Teammitglied, gerechnet und eingefügt
- * wie im normalen Lauf. Stornierte Zeilen bleiben, wie sie sind. Gibt es schon
- * eine aktive Lohnzeile, passiert nichts (`SCHON_GEBUCHT`).
+ * Bucht eine Person bewusst (neu): Lohn für genau dieses bestätigte
+ * Teammitglied, gerechnet und eingefügt wie im normalen Lauf. Spritgeld bei
+ * „ist gefahren“ nach derselben Regel wie dort: nur, wenn es für Person und
+ * Auftrag noch gar keine Spritgeldzeile gibt (eine stornierte bleibt
+ * storniert) und das Spritgeld der Firma über 0 liegt. Stornierte Zeilen
+ * bleiben, wie sie sind. Gibt es schon eine aktive Lohnzeile, passiert nichts
+ * (`SCHON_GEBUCHT`). `spritgeld`: true, wenn dieser Aufruf Spritgeld gebucht hat.
  */
 export async function lohnErneutBuchen(
   ws: string,
   dealId: string,
   employeeId: string,
   _userId: string | null
-): Promise<{ gebucht: boolean; grund?: "KEINE_ZEITEN" | "KEIN_SATZ" | "SCHON_GEBUCHT" | "NICHT_IM_TEAM" }> {
-  if (!(await auftragImWorkspace(ws, dealId))) return { gebucht: false, grund: "NICHT_IM_TEAM" };
+): Promise<{ gebucht: boolean; spritgeld: boolean; grund?: "KEINE_ZEITEN" | "KEIN_SATZ" | "SCHON_GEBUCHT" | "NICHT_IM_TEAM" }> {
+  if (!(await auftragImWorkspace(ws, dealId))) return { gebucht: false, spritgeld: false, grund: "NICHT_IM_TEAM" };
   const p = (await teamLohnLesen(ws, dealId)).find((t) => t.employeeId === employeeId);
-  if (!p) return { gebucht: false, grund: "NICHT_IM_TEAM" };
+  if (!p) return { gebucht: false, spritgeld: false, grund: "NICHT_IM_TEAM" };
 
   const k = await auftragKontext(ws, dealId, [employeeId]);
   const r = rechnen(p, k.stempel.get(employeeId) ?? null);
@@ -358,12 +366,28 @@ export async function lohnErneutBuchen(
         )
       )
       .limit(1);
-    if (aktiv) return { gebucht: false, grund: "SCHON_GEBUCHT" as const };
-    if (!r.ok) return { gebucht: false, grund: r.grund };
+    if (aktiv) return { gebucht: false, spritgeld: false, grund: "SCHON_GEBUCHT" as const };
+    if (!r.ok) return { gebucht: false, spritgeld: false, grund: r.grund };
     // Parallel schon gebucht: der Teilindex lässt die zweite Zeile nicht zu.
-    if (!(await lohnZeileEinfuegen(tx, ws, dealId, employeeId, k, r))) return { gebucht: false, grund: "SCHON_GEBUCHT" as const };
-    if (p.istGefahren) await spritgeldEinfuegen(tx, ws, dealId, employeeId, k);
-    return { gebucht: true };
+    if (!(await lohnZeileEinfuegen(tx, ws, dealId, employeeId, k, r))) return { gebucht: false, spritgeld: false, grund: "SCHON_GEBUCHT" as const };
+    let spritgeld = false;
+    if (p.istGefahren) {
+      // Wie im normalen Lauf: jede Spritgeldzeile zählt, auch eine stornierte.
+      const [sprit] = await tx
+        .select({ id: employeeLedger.id })
+        .from(employeeLedger)
+        .where(
+          and(
+            eq(employeeLedger.workspaceId, ws),
+            eq(employeeLedger.dealRecordId, dealId),
+            eq(employeeLedger.employeeId, employeeId),
+            eq(employeeLedger.quelle, "spritgeld")
+          )
+        )
+        .limit(1);
+      if (!sprit) spritgeld = await spritgeldEinfuegen(tx, ws, dealId, employeeId, k);
+    }
+    return { gebucht: true, spritgeld };
   });
 }
 

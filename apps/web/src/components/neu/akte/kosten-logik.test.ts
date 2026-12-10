@@ -9,6 +9,7 @@ import {
   lohnKnopfAus,
   minutenAus,
   personenAus,
+  personGebuchtText,
   pruefGrundText,
   SPRIT_OHNE_FAHRER_TEXT,
   SPRIT_STORNIERT_TEXT,
@@ -268,6 +269,15 @@ describe("lohnKnopfAus", () => {
 
   it("Texte der Antwort ohne Buchung", () => {
     expect(ERNEUT_GRUND_TEXT).toEqual({ KEINE_ZEITEN: "Keine Zeiten", KEIN_SATZ: "Kein Satz hinterlegt", SCHON_GEBUCHT: "Lohn ist schon gebucht" });
+  });
+});
+
+describe("personGebuchtText", () => {
+  it("nennt Spritgeld nur, wenn der Aufruf es gebucht hat", () => {
+    expect(personGebuchtText("Ben", false, false)).toBe("Lohn für Ben gebucht.");
+    expect(personGebuchtText("Ben", false, true)).toBe("Lohn und Spritgeld für Ben gebucht.");
+    expect(personGebuchtText("Ben", true, false)).toBe("Lohn für Ben neu gebucht.");
+    expect(personGebuchtText("Ben", true, true)).toBe("Lohn und Spritgeld für Ben neu gebucht.");
   });
 });
 

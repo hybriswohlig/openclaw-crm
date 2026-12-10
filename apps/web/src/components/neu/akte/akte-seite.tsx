@@ -202,7 +202,7 @@ export function AkteSeite({ dealId }: { dealId: string }) {
         firmaId={akte.firma.id}
         stand={kostenStand}
         erwartet={akte.kopf.team.length > 0}
-        // Ab Angenommen (Stufen, in denen auch eine Rechnung geht) auch leer, für die erste Ausgabe.
+        // Ab Geplant (Stufen, in denen auch eine Rechnung geht) auch leer, für die erste Ausgabe.
         auftrag={akte.dock.rechnungErlaubt}
         portalZiel={portalZiel}
         onNeuLaden={neuLadenStill}

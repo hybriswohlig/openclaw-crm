@@ -140,6 +140,16 @@ export const ERNEUT_GRUND_TEXT: Record<"KEINE_ZEITEN" | "KEIN_SATZ" | "SCHON_GEB
 };
 
 /**
+ * Toast nach `erneut` mit `gebucht: true`: „Lohn für Ben gebucht.“, mit
+ * Spritgeld aus demselben Aufruf „Lohn und Spritgeld für Ben gebucht.“; nach
+ * Storno („Erneut buchen“) jeweils „neu gebucht“.
+ */
+export function personGebuchtText(name: string, erneut: boolean, spritgeld: boolean): string {
+  const was = spritgeld ? "Lohn und Spritgeld" : "Lohn";
+  return `${was} für ${name} ${erneut ? "neu gebucht" : "gebucht"}.`;
+}
+
+/**
  * Personen des Abschnitts: das bestätigte Team in seiner Reihenfolge, danach
  * Personen mit Zeilen, die nicht mehr im Team sind. Gründe ohne Lohnzeile
  * kommen aus dem letzten Buchungslauf oder Knopf (`lauf`), sonst aus der

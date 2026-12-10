@@ -20,6 +20,7 @@ import {
   fussAus,
   LOHN_KNOPF_TEXT,
   personenAus,
+  personGebuchtText,
   pruefGrundText,
   SPRIT_OHNE_FAHRER_TEXT,
   standText,
@@ -70,7 +71,7 @@ const LEER_TEXT = "Noch keine Kosten. Lohn kommt mit „Durchgeführt“, Ausgab
  *
  * Lädt selbst (Lohn mit Team, Ausgaben, Gewinn, Prüfliste dieses Auftrags) und
  * neu, wenn sich `stand` ändert (Stufe oder Zahlungen der Akte) oder nach jeder
- * Aktion. Ab `auftrag` (Angenommen, Durchgeführt, Bezahlt) immer sichtbar, leer
+ * Aktion. Ab `auftrag` (Geplant, Durchgeführt, Bezahlt) immer sichtbar, leer
  * mit Hinweis und Knopf „Ausgabe“. Davor nur mit Team, Lohn oder Ausgaben; das
  * Skelett beim ersten Laden nur, wenn `erwartet` (Team in der Akte) oder `auftrag`.
  */
@@ -89,7 +90,7 @@ export function KostenPanel({
   firmaId: string | null;
   stand: string;
   erwartet: boolean;
-  /** Stufe mindestens „Angenommen“: dann zeigt der Abschnitt sich auch leer. */
+  /** Stufe mindestens „Geplant“: dann zeigt der Abschnitt sich auch leer. */
   auftrag: boolean;
   portalZiel: HTMLElement | undefined;
   onNeuLaden: () => Promise<void> | void;
@@ -199,13 +200,13 @@ export function KostenPanel({
   /** „Lohn buchen“ und „Erneut buchen“ je Person, beide über `erneut`. Grund ohne Buchung steht danach bei der Person. */
   const personBuchen = (p: KostenPerson) =>
     ablauf(`erneut:${p.employeeId}`, async () => {
-      type Antwort = { gebucht: boolean; grund?: "KEINE_ZEITEN" | "KEIN_SATZ" | "SCHON_GEBUCHT" };
+      type Antwort = { gebucht: boolean; spritgeld?: boolean; grund?: "KEINE_ZEITEN" | "KEIN_SATZ" | "SCHON_GEBUCHT" };
       const d = await lohnPost<Antwort>({ aktion: "erneut", employeeId: p.employeeId });
       if (!d) return;
       const ohne = (liste: LohnPruefung[]) => liste.filter((x) => x.employeeId !== p.employeeId);
       if (d.gebucht) {
         setLauf(ohne);
-        toast.success(p.knopf === "erneut" ? `Lohn für ${p.name} neu gebucht.` : `Lohn für ${p.name} gebucht.`);
+        toast.success(personGebuchtText(p.name, p.knopf === "erneut", d.spritgeld === true));
       } else if (d.grund === "KEINE_ZEITEN" || d.grund === "KEIN_SATZ") {
         const grund = d.grund;
         setLauf((l) => [...ohne(l), { dealId, dealName, employeeId: p.employeeId, employeeName: p.name, grund, ledgerId: null }]);
@@ -327,7 +328,6 @@ export function KostenPanel({
       </GlassPanel>
     );
   }
-
 
   return (
     <GlassPanel variant="panel" className="geld-panel kosten-panel" aria-label="Kosten">
