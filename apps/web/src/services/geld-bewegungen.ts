@@ -8,6 +8,7 @@
  * (Euro) aus der Datenbank und werden hier in Cent umgerechnet.
  */
 import { and, eq, gte, inArray, isNotNull, lte, or, sql, type SQL } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import { db } from "@/db";
 import {
   attributes,
@@ -86,6 +87,33 @@ export interface AuszahlungRoh {
   sammelId: string | null;
   /** Gegenzeile, die diese Zeile storniert hat. */
   storniertVonId?: string | null;
+  /** Herkunft (`quelle`); Altzeilen von vor dem Start null. */
+  quelle: string | null;
+  /**
+   * Nur bei einer Gegenzeile (`korrektur`): die Zeile, die sie zurückbucht
+   * (`ersetzt_id`), mit deren Herkunft. null, wenn es keine gibt.
+   */
+  ersetzt: { quelle: string | null } | null;
+}
+
+/** Herkünfte einer Auszahlungszeile, bei der wirklich Geld geflossen ist (null = Altzahlung). */
+function zahltAus(quelle: string | null): boolean {
+  return quelle === null || quelle === "auszahlung" || quelle === "vorschuss";
+}
+
+/**
+ * Hat diese `payment`-Zeile des Mitarbeiterkontos Geld bewegt? Ja bei einer
+ * Auszahlung oder einem Vorschuss, bei einer Altzahlung (`quelle` null, Ort
+ * unbekannt, aber gezahlt) und bei der Gegenzeile, die eine solche Zahlung
+ * storniert. Nein beim Übertrag des Altsaldos (`uebertrag`) und seiner
+ * Gegenbuchung (`korrektur` ohne `ersetzt_id`): das Paar verschiebt nur den
+ * Altsaldo im Konto, es ist kein Geld geflossen und nichts storniert worden.
+ * Diese Zeilen bleiben im Konto der Person, gehören aber nicht in die
+ * Bewegungen und nicht in „rein“ und „raus“.
+ */
+export function auszahlungBewegtGeld(z: Pick<AuszahlungRoh, "quelle" | "ersetzt">): boolean {
+  if (z.quelle === "korrektur") return z.ersetzt !== null && zahltAus(z.ersetzt.quelle);
+  return zahltAus(z.quelle);
 }
 
 export interface UmbuchungRoh {
@@ -202,13 +230,16 @@ export function bewegungenAus(e: {
   }
 
   for (const l of e.auszahlungen) {
+    if (!auszahlungBewegtGeld(l)) continue;
+    const an = `Auszahlung an ${l.employeeName ?? "Mitarbeiter"}`;
     liste.push({
       id: l.id,
       art: "auszahlung",
       datum: l.datum,
       ...gerichtet(l.betrag, l.geldortId, "von"),
       firmaId: l.firmaId,
-      text: ohneOrt(`Auszahlung an ${l.employeeName ?? "Mitarbeiter"}`, l.geldortId),
+      // Altzahlung von vor dem Start: gezahlt, aber ohne Zuordnung und meist ohne Geldort.
+      text: ohneOrt(l.quelle === null ? `Altbuchung: ${an}` : an, l.geldortId),
       dealId: l.dealId,
       dealName: l.dealName,
       employeeId: l.employeeId,
@@ -320,6 +351,13 @@ function zeitraum(spalte: typeof payments.date | typeof expenses.date | typeof e
   return out;
 }
 
+/** Die Zeile, die eine Gegenzeile zurückbucht (`ersetzt_id`), für `auszahlungBewegtGeld`. */
+const ersetzteZeile = alias(employeeLedger, "ersetzte_zeile");
+
+function ersetztJoin(ws: string): SQL {
+  return and(eq(ersetzteZeile.id, employeeLedger.ersetztId), eq(ersetzteZeile.workspaceId, ws))!;
+}
+
 type OrtInfo = { firmaId: string; art: string; employeeId: string | null };
 
 async function ladeOrtInfos(ws: string): Promise<Map<string, OrtInfo>> {
@@ -398,9 +436,13 @@ async function ladeRoh(ws: string, f: RohFilter, orte: Map<string, OrtInfo>) {
             dealId: employeeLedger.dealRecordId,
             sammelId: employeeLedger.sammelId,
             storniertVonId: employeeLedger.storniertVonId,
+            quelle: employeeLedger.quelle,
+            ersetztId: ersetzteZeile.id,
+            ersetztQuelle: ersetzteZeile.quelle,
           })
           .from(employeeLedger)
           .leftJoin(employees, and(eq(employees.id, employeeLedger.employeeId), eq(employees.workspaceId, ws)))
+          .leftJoin(ersetzteZeile, ersetztJoin(ws))
           .where(
             and(
               eq(employeeLedger.workspaceId, ws),
@@ -446,8 +488,9 @@ async function ladeRoh(ws: string, f: RohFilter, orte: Map<string, OrtInfo>) {
     firmaId: r.firmaId ?? deal(r.dealId)?.firmaId ?? null,
     dealName: deal(r.dealId)?.name ?? null,
   }));
-  const auszahlungen: AuszahlungRoh[] = ausRows.map((r) => ({
+  const auszahlungen: AuszahlungRoh[] = ausRows.map(({ ersetztId, ersetztQuelle, ...r }) => ({
     ...r,
+    ersetzt: ersetztId ? { quelle: ersetztQuelle } : null,
     firmaId: r.firmaId ?? deal(r.dealId)?.firmaId ?? null,
     dealName: deal(r.dealId)?.name ?? null,
   }));
@@ -516,8 +559,17 @@ export async function geldortBestandCents(ex: DbExecutor, ws: string, ortId: str
       .from(expenses)
       .where(and(eq(expenses.workspaceId, ws), eq(expenses.geldortId, ortId))),
     ex
-      .select({ id: employeeLedger.id, datum: employeeLedger.date, betrag: employeeLedger.amount, employeeId: employeeLedger.employeeId })
+      .select({
+        id: employeeLedger.id,
+        datum: employeeLedger.date,
+        betrag: employeeLedger.amount,
+        employeeId: employeeLedger.employeeId,
+        quelle: employeeLedger.quelle,
+        ersetztId: ersetzteZeile.id,
+        ersetztQuelle: ersetzteZeile.quelle,
+      })
       .from(employeeLedger)
+      .leftJoin(ersetzteZeile, ersetztJoin(ws))
       .where(and(eq(employeeLedger.workspaceId, ws), eq(employeeLedger.kind, "payment"), eq(employeeLedger.geldortId, ortId))),
     ex
       .select({
@@ -535,7 +587,14 @@ export async function geldortBestandCents(ex: DbExecutor, ws: string, ortId: str
   const fluesse = bewegungenAus({
     zahlungen: zahl.map((z) => ({ ...z, ...ohne, geldortId: ortId, zahler: null, employeeId: null, employeeName: null, beleg: null })),
     ausgaben: ausg.map((a) => ({ ...a, ...ohne, geldortId: ortId, beschreibung: null, bezahltVonEmployeeId: null, employeeName: null, beleg: null })),
-    auszahlungen: aus.map((l) => ({ ...l, ...ohne, geldortId: ortId, employeeName: null, sammelId: null })),
+    auszahlungen: aus.map(({ ersetztId, ersetztQuelle, ...l }) => ({
+      ...l,
+      ...ohne,
+      geldortId: ortId,
+      employeeName: null,
+      sammelId: null,
+      ersetzt: ersetztId ? { quelle: ersetztQuelle } : null,
+    })),
     umbuchungen: umb.map((u) => ({ ...u, notiz: null, firmaId: null })),
   });
   return bestandCents(ort, fluesse);

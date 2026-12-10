@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { bestandCents } from "@/lib/geldorte";
 import {
+  auszahlungBewegtGeld,
   betragCentAus,
   bewegungenAus,
   offeneLoehneAus,
@@ -74,11 +75,21 @@ const auszahlung: AuszahlungRoh = {
   dealId: null,
   dealName: null,
   sammelId: "s1",
+  quelle: "auszahlung",
+  ersetzt: null,
 };
 
-const gegenzeile: AuszahlungRoh = { ...auszahlung, id: "l2", datum: "2026-12-06", betrag: "-200.00", sammelId: null };
+const gegenzeile: AuszahlungRoh = {
+  ...auszahlung,
+  id: "l2",
+  datum: "2026-12-06",
+  betrag: "-200.00",
+  sammelId: null,
+  quelle: "korrektur",
+  ersetzt: { quelle: "auszahlung" },
+};
 
-const altAuszahlung: AuszahlungRoh = { ...auszahlung, id: "l3", datum: "2026-11-20", geldortId: null, betrag: "30.00", sammelId: null };
+const altAuszahlung: AuszahlungRoh = { ...auszahlung, id: "l3", datum: "2026-11-20", geldortId: null, betrag: "30.00", sammelId: null, quelle: null };
 
 const umbuchung: UmbuchungRoh = {
   id: "u1",
@@ -200,7 +211,7 @@ describe("bewegungenAus", () => {
       betragCents: 3000,
       vonGeldortId: null,
       nachGeldortId: null,
-      text: "Auszahlung an Ali (Geldort unbekannt)",
+      text: "Altbuchung: Auszahlung an Ali (Geldort unbekannt)",
     });
   });
 
@@ -314,6 +325,41 @@ describe("bewegungenAus", () => {
     expect(bestandCents({ id: "bar", ...start }, b)).toBe(-5000 - 8990 - 20000 + 20000 - 30000 + 1000);
     // Bank: +450 Zahlung, +300 Einzahlung
     expect(bestandCents({ id: "bank", ...start }, b)).toBe(45000 + 30000);
+  });
+});
+
+describe("Übertrag des Altsaldos ist keine Geldbewegung", () => {
+  // Wie das Startskript ihn schreibt (geld-uebertrag.ts, `uebertragsZeilen`): Vorschuss-Übertrag
+  // +50 (`uebertrag`) und Gegenbuchung −50 (`korrektur`, ohne ersetzt_id), beide ohne Geldort.
+  const uebertrag: AuszahlungRoh = {
+    ...auszahlung,
+    id: "ue1",
+    datum: "2026-12-10",
+    betrag: "50.00",
+    geldortId: null,
+    sammelId: null,
+    employeeName: "Cem",
+    quelle: "uebertrag",
+  };
+  const gegenbuchung: AuszahlungRoh = { ...uebertrag, id: "ue2", betrag: "-50.00", quelle: "korrektur", ersetzt: null };
+  const altzahlung: AuszahlungRoh = { ...uebertrag, id: "alt1", datum: "2026-11-15", quelle: null };
+
+  it("auszahlungBewegtGeld: Auszahlung, Vorschuss, Altzahlung und deren Storno ja; Übertragspaar nein", () => {
+    expect(auszahlungBewegtGeld({ quelle: "auszahlung", ersetzt: null })).toBe(true);
+    expect(auszahlungBewegtGeld({ quelle: "vorschuss", ersetzt: null })).toBe(true);
+    expect(auszahlungBewegtGeld({ quelle: null, ersetzt: null })).toBe(true);
+    expect(auszahlungBewegtGeld({ quelle: "korrektur", ersetzt: { quelle: "auszahlung" } })).toBe(true);
+    expect(auszahlungBewegtGeld({ quelle: "korrektur", ersetzt: { quelle: "vorschuss" } })).toBe(true);
+    expect(auszahlungBewegtGeld({ quelle: "korrektur", ersetzt: { quelle: null } })).toBe(true);
+    expect(auszahlungBewegtGeld({ quelle: "uebertrag", ersetzt: null })).toBe(false);
+    expect(auszahlungBewegtGeld({ quelle: "korrektur", ersetzt: null })).toBe(false);
+    expect(auszahlungBewegtGeld({ quelle: "korrektur", ersetzt: { quelle: "uebertrag" } })).toBe(false);
+  });
+
+  it("bewegungenAus lässt Übertrag und Gegenbuchung weg, die Altzahlung bleibt als Altbuchung", () => {
+    const liste = bewegungenAus({ zahlungen: [], ausgaben: [], auszahlungen: [uebertrag, gegenbuchung, altzahlung, auszahlung, gegenzeile], umbuchungen: [] });
+    expect(liste.map((b) => b.id).sort()).toEqual(["alt1", "l1", "l2"]);
+    expect(liste.find((b) => b.id === "alt1")).toMatchObject({ text: "Altbuchung: Auszahlung an Cem (Geldort unbekannt)", betragCents: 5000, umkehr: false });
   });
 });
 
