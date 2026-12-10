@@ -175,6 +175,8 @@ export const FEHLER_TEXT: Record<ZellFehler, string> = {
   SPRACHE_UNGUELTIG: "Sprache ungültig.",
   STRASSE_LANG: "Straße ist zu lang.",
   FUEHRERSCHEIN_UNGUELTIG: "Führerschein ungültig.",
+  LOHNART_UNGUELTIG: "Lohnart ungültig.",
+  PAUSCHALE_UNGUELTIG: "Pauschale ungültig.",
   TELEFON_DOPPELT: "Diese Nummer hat schon jemand anderes.",
   UNBEKANNTE_ID: "Diese ID gibt es hier nicht. Zeile bitte aus der Vorlage nehmen.",
 };

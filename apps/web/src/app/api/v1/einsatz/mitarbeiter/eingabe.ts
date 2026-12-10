@@ -71,5 +71,13 @@ export function stammdatenAus(body: unknown): StammdatenEingabe | null {
     if (typeof o.fotoEinwilligung !== "boolean") return null;
     e.fotoEinwilligung = o.fotoEinwilligung;
   }
+  if ("lohnart" in o) {
+    if (typeof o.lohnart !== "string") return null;
+    e.lohnart = o.lohnart;
+  }
+  if ("pauschaleCent" in o) {
+    if (o.pauschaleCent !== null && typeof o.pauschaleCent !== "number") return null;
+    e.pauschaleCent = o.pauschaleCent;
+  }
   return e;
 }

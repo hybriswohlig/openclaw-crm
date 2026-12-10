@@ -10,6 +10,7 @@ import { kuerzelAus } from "@/lib/akte";
 import {
   hourlyRateAusCent,
   istFuehrerschein,
+  istLohnart,
   SATZ_ARBEIT_CENT_VORGABE,
   SATZ_FAHRT_CENT_VORGABE,
   type Abwesenheit,
@@ -26,7 +27,7 @@ type PersonZeile = Pick<
   typeof employees.$inferSelect,
   "id" | "name" | "active" | "homePlz" | "homeTown" | "canDriveSprinter" | "ownCar" | "rateDriveCents" | "rateWorkCents"
 > &
-  Partial<Pick<typeof employees.$inferSelect, "phone" | "locale" | "photoConsentAt" | "homeStreet" | "licenseClass">>;
+  Partial<Pick<typeof employees.$inferSelect, "phone" | "locale" | "photoConsentAt" | "homeStreet" | "licenseClass" | "lohnart" | "pauschaleCents">>;
 
 export function personAus(z: PersonZeile): EinsatzPerson {
   const name = z.name?.trim() || "Ohne Namen";
@@ -46,6 +47,8 @@ export function personAus(z: PersonZeile): EinsatzPerson {
     telefon: z.phone ?? null,
     sprache: z.locale ?? "de",
     fotoEinwilligungAm: z.photoConsentAt ? z.photoConsentAt.toISOString() : null,
+    lohnart: z.lohnart === "pauschale" ? "pauschale" : "stunden",
+    pauschaleCent: z.pauschaleCents ?? null,
   };
 }
 
@@ -64,6 +67,8 @@ export const PERSON_SPALTEN = {
   phone: employees.phone,
   locale: employees.locale,
   photoConsentAt: employees.photoConsentAt,
+  lohnart: employees.lohnart,
+  pauschaleCents: employees.pauschaleCents,
 } as const;
 
 /** Alle Personen des Workspace (auch inaktive), nach Name. */
@@ -157,6 +162,8 @@ export async function personAnlegen(ws: string, e: StammdatenEingabe, ex: DbExec
       ...telefonFelder(e.telefon),
       ...(e.sprache !== undefined && istCrewLocale(e.sprache) ? { locale: e.sprache } : {}),
       ...(e.fotoEinwilligung === true ? { photoConsentAt: new Date() } : {}),
+      ...(istLohnart(e.lohnart) ? { lohnart: e.lohnart } : {}),
+      ...(e.pauschaleCent !== undefined ? { pauschaleCents: e.pauschaleCent } : {}),
     })
     .returning();
   return personAus(row);
@@ -189,6 +196,8 @@ export async function personAendern(ws: string, id: string, e: StammdatenEingabe
     phoneCanonical?: string | null;
     locale?: CrewLocale;
     photoConsentAt?: Date | null;
+    lohnart?: "stunden" | "pauschale";
+    pauschaleCents?: number | null;
   } = { updatedAt: new Date() };
   if (e.name !== undefined) set.name = e.name.trim();
   if (e.plz !== undefined) set.homePlz = wohnfeld(e.plz);
@@ -206,6 +215,9 @@ export async function personAendern(ws: string, id: string, e: StammdatenEingabe
   if (e.sprache !== undefined && istCrewLocale(e.sprache)) set.locale = e.sprache;
   if (e.fotoEinwilligung === true && !aktuell.photoConsentAt) set.photoConsentAt = new Date();
   if (e.fotoEinwilligung === false) set.photoConsentAt = null;
+  if (istLohnart(e.lohnart)) set.lohnart = e.lohnart;
+  // Wechsel auf Stunden lässt die Pauschale stehen: beim Zurückwechseln ist sie noch da.
+  if (e.pauschaleCent !== undefined) set.pauschaleCents = e.pauschaleCent;
   if (e.aktiv === false) {
     set.active = false;
     if (aktuell.active) set.deactivatedAt = new Date();

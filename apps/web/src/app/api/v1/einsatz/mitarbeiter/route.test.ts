@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   abwesenheitAnlegen: vi.fn(),
   abwesenheitLoeschen: vi.fn(),
   ladeAbwesenheitenPerson: vi.fn(),
+  listEmployeeSaldos: vi.fn(),
 }));
 
 vi.mock("@/lib/api-utils", async (importOriginal) => {
@@ -27,6 +28,7 @@ vi.mock("@/services/einsatz-personen", () => ({
   abwesenheitLoeschen: mocks.abwesenheitLoeschen,
   ladeAbwesenheitenPerson: mocks.ladeAbwesenheitenPerson,
 }));
+vi.mock("@/services/employees", () => ({ listEmployeeSaldos: mocks.listEmployeeSaldos }));
 
 import { GET, POST } from "./route";
 import { PATCH } from "./[employeeId]/route";
@@ -77,6 +79,7 @@ beforeEach(() => {
   mocks.abwesenheitAnlegen.mockResolvedValue({ id: "ab1", employeeId: "e1", von: "2026-12-01", bis: "2026-12-02", art: "urlaub", notiz: null });
   mocks.abwesenheitLoeschen.mockResolvedValue(true);
   mocks.ladeAbwesenheitenPerson.mockResolvedValue([]);
+  mocks.listEmployeeSaldos.mockResolvedValue(new Map([["e1", 120.29]]));
 });
 
 describe("Einsatz-Routen: nur Menschen", () => {
@@ -146,6 +149,38 @@ describe("POST/PATCH Mitarbeiter", () => {
     expect(res.status).toBe(200);
     const data = (await res.json()).data as EinsatzPerson[];
     expect(data.some((p) => p.aktiv === false)).toBe(true);
+  });
+
+  it("GET liefert den Gesamtsaldo je Person in Cent, ohne Buchung 0", async () => {
+    const res = await GET(mitarbeiter("GET"));
+    const data = (await res.json()).data as EinsatzPerson[];
+    expect(data.map((p) => [p.id, p.saldoCent])).toEqual([
+      ["e1", 12029],
+      ["e2", 0],
+    ]);
+    expect(mocks.listEmployeeSaldos).toHaveBeenCalledWith("ws_1");
+  });
+
+  it("Pauschale ohne Betrag → 400 PAUSCHALE_UNGUELTIG, nichts angelegt", async () => {
+    const res = await POST(mitarbeiter("POST", { name: "Ada", lohnart: "pauschale" }));
+    expect(res.status).toBe(400);
+    expect((await res.json()).error).toMatchObject({ code: "STAMMDATEN_UNGUELTIG", feld: "PAUSCHALE_UNGUELTIG" });
+    expect(mocks.personAnlegen).not.toHaveBeenCalled();
+  });
+
+  it("Lohnart unbekannt → 400 LOHNART_UNGUELTIG; Pauschale als Text → 400", async () => {
+    const art = await PATCH(eine("PATCH", { lohnart: "monat" }), pPerson());
+    expect(art.status).toBe(400);
+    expect((await art.json()).error.feld).toBe("LOHNART_UNGUELTIG");
+    const text = await PATCH(eine("PATCH", { lohnart: "pauschale", pauschaleCent: "120" }), pPerson());
+    expect(text.status).toBe(400);
+    expect(mocks.personAendern).not.toHaveBeenCalled();
+  });
+
+  it("Lohnart Pauschale mit Betrag wird gespeichert", async () => {
+    const res = await PATCH(eine("PATCH", { lohnart: "pauschale", pauschaleCent: 12000 }), pPerson());
+    expect(res.status).toBe(200);
+    expect(mocks.personAendern).toHaveBeenCalledWith("ws_1", "e1", { lohnart: "pauschale", pauschaleCent: 12000 });
   });
 });
 

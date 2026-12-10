@@ -558,6 +558,27 @@ describe("Sätze und Stammdaten", () => {
     expect(pruefeStammdaten({}, false)).toBeNull();
     expect(pruefeStammdaten({ name: " " }, false)).toBe("NAME_LEER");
   });
+
+  it("Lohnart: nach Stunden oder Pauschale", () => {
+    expect(pruefeStammdaten({ name: "Ada", lohnart: "stunden" }, true)).toBeNull();
+    expect(pruefeStammdaten({ name: "Ada", lohnart: "monat" }, true)).toBe("LOHNART_UNGUELTIG");
+    expect(pruefeStammdaten({ lohnart: "" }, false)).toBe("LOHNART_UNGUELTIG");
+  });
+
+  it("Pauschale zwischen 1 und 2000 Euro, ganze Cent, bei Pauschale Pflicht", () => {
+    expect(pruefeStammdaten({ name: "Ada", lohnart: "pauschale", pauschaleCent: 12000 }, true)).toBeNull();
+    expect(pruefeStammdaten({ name: "Ada", lohnart: "pauschale", pauschaleCent: 100 }, true)).toBeNull();
+    expect(pruefeStammdaten({ name: "Ada", lohnart: "pauschale", pauschaleCent: 200000 }, true)).toBeNull();
+    expect(pruefeStammdaten({ name: "Ada", lohnart: "pauschale", pauschaleCent: 99 }, true)).toBe("PAUSCHALE_UNGUELTIG");
+    expect(pruefeStammdaten({ name: "Ada", lohnart: "pauschale", pauschaleCent: 200001 }, true)).toBe("PAUSCHALE_UNGUELTIG");
+    expect(pruefeStammdaten({ name: "Ada", lohnart: "pauschale", pauschaleCent: 120.5 }, true)).toBe("PAUSCHALE_UNGUELTIG");
+    expect(pruefeStammdaten({ name: "Ada", lohnart: "pauschale", pauschaleCent: Number.NaN }, true)).toBe("PAUSCHALE_UNGUELTIG");
+    expect(pruefeStammdaten({ name: "Ada", lohnart: "pauschale" }, true)).toBe("PAUSCHALE_UNGUELTIG");
+    expect(pruefeStammdaten({ name: "Ada", lohnart: "pauschale", pauschaleCent: null }, true)).toBe("PAUSCHALE_UNGUELTIG");
+    // Nach Stunden: die gemerkte Pauschale darf bleiben oder leer sein, muss aber gültig sein.
+    expect(pruefeStammdaten({ name: "Ada", lohnart: "stunden", pauschaleCent: null }, true)).toBeNull();
+    expect(pruefeStammdaten({ name: "Ada", lohnart: "stunden", pauschaleCent: 50 }, true)).toBe("PAUSCHALE_UNGUELTIG");
+  });
 });
 
 describe("pruefeAbwesenheit", () => {
