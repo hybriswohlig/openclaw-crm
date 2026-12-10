@@ -20,6 +20,7 @@ import { dealTerminLesen, teamLohnLesen, type TeamLohnZeile } from "./einsatz";
 import type { DbExecutor } from "./einsatz-personen";
 import { vorschussAnwenden, zuordnungenSperren } from "./auszahlung";
 import { resolveDealOperatingCompany } from "./financial";
+import { auftragsDatumOhneTerminSql, auftragsDatumSql } from "./auftrags-datum";
 import { featureStart, startPruefen } from "./geldorte";
 import { ladeDealKopf } from "./kalkulations-ansicht-db";
 
@@ -238,38 +239,31 @@ export async function ladeAltbuchungen(ws: string, dealId: string): Promise<Lohn
 }
 
 /**
- * Altauftrag: der Auftrag steht auf „Durchgeführt“ oder „Bezahlt“ und hat diese
- * Stufe zuerst vor dem Start der neuen Lohnabrechnung (`featureStart`) erreicht.
- * Zeitpunkt wie in der Prüfliste (`stage_entered_at`, sonst `updated_at` des
- * Auftrags), dazu `move_completed_at` (setzt der Hook beim ersten
- * „Durchgeführt“ und überschreibt es nie): der frühere zählt. So bleibt ein
- * Auftrag ein Altauftrag, auch wenn ihn jemand nach dem Start zurück und wieder
- * auf „Durchgeführt“ stellt. Ohne Start oder nicht durchgeführt: nie.
+ * Auftragsdatum (JJJJ-MM-TT) eines Auftrags dieses Workspace: der Termin wie
+ * für die Lohnzeile (`dealTerminLesen`: Terminwahl des Kunden, sonst
+ * `move_date`), ohne Termin `move_completed_at` als Tag in Berlin, sonst der
+ * Tag, an dem der Auftrag angelegt wurde. null: kein Auftrag dieses Workspace.
+ * Gleiche Regel als SQL: `auftragsDatumSql` (services/auftrags-datum.ts).
+ */
+export async function auftragsDatum(ws: string, dealId: string, ex: DbExecutor = db): Promise<string | null> {
+  const [r] = zeilen<{ datum: string | null }>(await ex.execute(auftragsDatumOhneTerminSql(ws, dealId)));
+  if (!r) return null;
+  return (await dealTerminLesen(ws, dealId, ex)) ?? r.datum;
+}
+
+/**
+ * Altauftrag: das Auftragsdatum (`auftragsDatum`) liegt vor dem Starttag der
+ * neuen Lohnabrechnung (`featureStart` als Tag in Berlin). Ein Auftrag am
+ * Starttag selbst ist normal. Stufe und Stufenzeit spielen keine Rolle: so
+ * bleibt ein alter Auftrag alt, egal wie oft seine Stufe wechselt, und ein
+ * neuer ist neu, auch wenn er schon vor dem Start geplant war. Ohne Start: false
+ * (dann greift vorher `LohnNichtEingerichtet`).
  */
 export async function istAltauftrag(ws: string, dealId: string, ex: DbExecutor = db): Promise<boolean> {
   const start = await featureStart(ws, ex);
   if (!start) return false;
-  const [r] = zeilen<{ alt: boolean | null }>(
-    await ex.execute(sql`
-      SELECT (
-        LEAST(
-          COALESCE(w.stage_entered_at, r.updated_at),
-          (SELECT MIN(v.timestamp_value) FROM record_values v
-             INNER JOIN attributes a ON a.id = v.attribute_id AND a.slug = 'move_completed_at' AND a.object_id = r.object_id
-             WHERE v.record_id = r.id)
-        ) < ${start.toISOString()}::text::timestamp
-      ) AS alt
-      FROM records r
-      INNER JOIN objects o ON o.id = r.object_id AND o.workspace_id = ${ws} AND o.slug = 'deals'
-      INNER JOIN record_values sv ON sv.record_id = r.id
-      INNER JOIN attributes sa ON sa.id = sv.attribute_id AND sa.slug = 'stage' AND sa.object_id = r.object_id
-      INNER JOIN statuses st ON st.attribute_id = sa.id AND st.id = sv.text_value
-      LEFT JOIN deal_workflow_state w ON w.record_id = r.id
-      WHERE r.id = ${dealId} AND r.deleted_at IS NULL AND st.stage_category IN ('done_unpaid', 'paid')
-      LIMIT 1
-    `)
-  );
-  return r?.alt === true;
+  const datum = await auftragsDatum(ws, dealId, ex);
+  return datum !== null && datum < berlinDateString(start);
 }
 
 /** Was beide Buchungswege je Auftrag brauchen: Name, Firma, Datum, Spritgeld, Stempel. */
@@ -789,15 +783,16 @@ export async function ladeLohnZeilen(ws: string, dealId: string): Promise<LohnZe
 /**
  * „Zu prüfen“: aktive, markierte Lohn- und Spritgeldzeilen; dazu bestätigte
  * Teammitglieder ohne Lohnzeile in Aufträgen „Durchgeführt“ oder „Bezahlt“
- * (Stufe in den letzten 60 Tagen betreten): mit dem Grund aus `lohnRechnen`,
+ * (Auftragsdatum in den letzten 60 Tagen): mit dem Grund aus `lohnRechnen`,
  * oder `NICHT_GEBUCHT`, wenn der Lohn berechenbar wäre (Lauf fehlt, etwa weil
  * der Auftrag direkt auf „Bezahlt“ ging). Wer eine stornierte Lohnzeile hat,
  * erscheint dort nicht (bewusst storniert). Mit `dealId` nur dieser Auftrag
  * (in beiden Abfragen per SQL eingegrenzt, für die Akte).
  *
- * Personen ohne Lohnzeile erscheinen nur für Aufträge, deren Stufe ab dem
- * Start der neuen Logik (`featureStart`, frühester Geldort außer Art person) betreten wurde;
- * ohne Geldort gar nicht. Wer eine Altbuchung am Auftrag hat (alter Lohn ohne
+ * Personen ohne Lohnzeile erscheinen nur für Aufträge, die keine Altaufträge
+ * sind: Auftragsdatum (`auftragsDatumSql`, wie `istAltauftrag`) ab dem Starttag
+ * der neuen Logik (`featureStart`) und höchstens 60 Tage zurück; ohne Start gar
+ * nicht. Auch „direkt auf Bezahlt“ (der Hook lief nie) erscheint so als NICHT_GEBUCHT. Wer eine Altbuchung am Auftrag hat (alter Lohn ohne
  * `quelle`), erscheint nie. Auftrag ohne Firma: Grund `KEINE_FIRMA`.
  */
 export async function ladePruefliste(ws: string, dealId?: string, jetzt: Date = new Date()): Promise<LohnPruefung[]> {
@@ -822,10 +817,10 @@ export async function ladePruefliste(ws: string, dealId?: string, jetzt: Date = 
       )
     );
 
-  const grenze = new Date(jetzt.getTime() - PRUEF_TAGE * 24 * 60 * 60 * 1000);
   const start = await featureStart(ws);
-  // Stufe betreten ab dem späteren von beiden: 60-Tage-Fenster und Start der neuen Logik.
-  const ab = start && start > grenze ? start : grenze;
+  // Auftragsdatum ab dem späteren von beiden Tagen: Starttag (sonst Altauftrag) und 60-Tage-Grenze.
+  const grenzeTag = berlinDateString(new Date(jetzt.getTime() - PRUEF_TAGE * 24 * 60 * 60 * 1000));
+  const abTag = start && berlinDateString(start) > grenzeTag ? berlinDateString(start) : grenzeTag;
   const kandidaten = !start
     ? []
     : zeilen<{ deal_id: string; employee_id: string }>(
@@ -838,11 +833,10 @@ export async function ladePruefliste(ws: string, dealId?: string, jetzt: Date = 
       INNER JOIN record_values sv ON sv.record_id = r.id
       INNER JOIN attributes sa ON sa.id = sv.attribute_id AND sa.slug = 'stage' AND sa.object_id = r.object_id
       INNER JOIN statuses st ON st.attribute_id = sa.id AND st.id = sv.text_value
-      LEFT JOIN deal_workflow_state w ON w.record_id = r.id
       WHERE de.confirmed_at IS NOT NULL
         ${dealId ? sql`AND de.deal_record_id = ${dealId}` : sql``}
         AND st.stage_category IN ('done_unpaid', 'paid')
-        AND COALESCE(w.stage_entered_at, r.updated_at) >= ${ab.toISOString()}::text::timestamp
+        AND ${auftragsDatumSql(ws, "r")} >= ${abTag}
         AND NOT EXISTS (
           SELECT 1 FROM employee_ledger l
           WHERE l.workspace_id = ${ws} AND l.employee_id = de.employee_id

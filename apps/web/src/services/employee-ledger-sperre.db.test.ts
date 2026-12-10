@@ -202,8 +202,12 @@ describe.skipIf(!url)("Mitarbeiterkonto frei ändern auf Postgres", { timeout: 2
       await abgelehnt(fin.updateEmployeeLedgerEntry(erst, w, { kind: "earning" }), fin.ALTE_LOHNERFASSUNG_TEXT);
       await abgelehnt(fin.updateEmployeeLedgerEntry(sach, w, { kind: "payment" }), fin.ALTE_LOHNERFASSUNG_TEXT);
       // Alter Lohn ändern, alte Auszahlung löschen: abgelehnt.
-      await abgelehnt(fin.updateEmployeeLedgerEntry(lohnAlt, w, { amount: "200.00" }), fin.ALTE_LOHNERFASSUNG_TEXT);
-      await abgelehnt(fin.updateEmployeeLedgerEntry(lohnAlt, w, { kind: "reimbursement" }), fin.ALTE_LOHNERFASSUNG_TEXT);
+      await abgelehnt(
+        fin.updateEmployeeLedgerEntry(lohnAlt, w, { amount: "200.00" }),
+        "Alte Lohn- und Auszahlungsbuchungen lassen sich nicht mehr ändern oder löschen. Bitte Claude Bescheid sagen, wenn eine falsch ist.",
+      );
+      await abgelehnt(fin.updateEmployeeLedgerEntry(lohnAlt, w, { kind: "reimbursement" }), fin.ALTE_LOHNZEILE_TEXT);
+      await abgelehnt(fin.updateEmployeeLedgerEntry(zahlAlt, w, { notes: "nur Notiz" }), fin.ALTE_LOHNZEILE_TEXT);
       await abgelehnt(fin.deleteEmployeeLedgerEntry(zahlAlt, w), "Alte Lohn- und Auszahlungsbuchungen lassen sich nicht mehr ändern oder löschen. Bitte Claude Bescheid sagen, wenn eine falsch ist.");
       await abgelehnt(fin.deleteEmployeeLedgerEntry(lohnAlt, w), fin.ALTE_LOHNZEILE_TEXT);
       const stand = await sql`select id, kind::text, amount::text from employee_ledger where workspace_id = ${w} and id in (${erst}, ${sach}, ${lohnAlt}, ${zahlAlt}) order by date`;

@@ -89,14 +89,19 @@ describe.skipIf(!url)("Lohn auf Postgres", { timeout: 20_000 }, () => {
       (${randomUUID()}, ${ws}, ${deal1}, ${ali}, '2026-12-01', '2026-12-01 08:00', '2026-12-01 12:00', 30),
       (${randomUUID()}, ${ws}, ${deal1}, ${ali}, '2026-12-01', '2026-12-01 13:00', '2026-12-01 15:10', 0)`;
     await sql`insert into lohn_einstellungen (operating_company_id, workspace_id, spritgeld_cents) values (${firmaK}, ${ws}, 2000)`;
-    // Start der neuen Logik (frühester Geldort) vor gestern: alle Aufträge mit Stufe ab jetzt zählen für „Zu prüfen“.
+    // Start der neuen Logik (frühester Geldort) am 01.11.2026: Aufträge mit Datum ab dann sind keine Altaufträge
+    // (dealAlt vom 01.08. schon). „Heute“ fest auf den 10.12.2026 (nur Date gefälscht), damit das 60-Tage-Fenster
+    // der Prüfliste nicht vom Kalender abhängt.
     await sql`insert into geldorte (id, workspace_id, operating_company_id, art, name, created_at) values
-      (${randomUUID()}, ${ws}, ${firmaK}, 'bank', 'Bank Start', now() - interval '36 hours')`;
+      (${randomUUID()}, ${ws}, ${firmaK}, 'bank', 'Bank Start', '2026-11-01T00:00:00Z')`;
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-10T12:00:00Z"));
     svc = await import("./lohn");
     einsatz = await import("./einsatz");
   });
 
   afterAll(async () => {
+    vi.useRealTimers();
     if (sql) {
       await sql`delete from ledger_zuordnungen where workspace_id in (${ws}, ${fremdWs})`;
       await sql`delete from employee_ledger where workspace_id in (${ws}, ${fremdWs})`;
@@ -656,15 +661,18 @@ describe.skipIf(!url)("Lohn auf Postgres", { timeout: 20_000 }, () => {
     expect(await lohnZeilen(jan, d2).then((z) => z.map((x) => [x.quelle, x.amount]))).toEqual([["lohn", "75.00"]]);
   });
 
-  /** Erledigter Auftrag mit einer bestätigten Person (Pauschale), Stufe vor `tageZurueck` Tagen betreten. */
-  const erledigterAuftrag = async (name: string, e: { firma?: string | null; tageZurueck?: number; pauschaleCents?: number; gefahren?: boolean } = {}) => {
+  /** Erledigter Auftrag mit einer bestätigten Person (Pauschale), Auftragsdatum `datum` (Standard 19.11.2026, nach dem Start). */
+  const erledigterAuftrag = async (
+    name: string,
+    e: { firma?: string | null; tageZurueck?: number; pauschaleCents?: number; gefahren?: boolean; datum?: string } = {},
+  ) => {
     const [person, deal] = [randomUUID(), randomUUID()];
     await sql`insert into employees (id, workspace_id, name, hourly_rate, rate_work_cents, rate_drive_cents, lohnart, pauschale_cents) values
       (${person}, ${ws}, ${name}, '20.00', 2000, 1500, 'pauschale', ${e.pauschaleCents ?? 18000})`;
     await sql`insert into records (id, object_id) values (${deal}, ${dealObj})`;
     await sql`insert into record_values (id, record_id, attribute_id, text_value, referenced_record_id, date_value) values
       (${randomUUID()}, ${deal}, ${aName}, ${`Umzug ${name}`}, null, null),
-      (${randomUUID()}, ${deal}, ${aDatum}, null, null, '2026-11-19'),
+      (${randomUUID()}, ${deal}, ${aDatum}, null, null, ${e.datum ?? "2026-11-19"}),
       (${randomUUID()}, ${deal}, ${aStufe}, ${stDone}, null, null)`;
     const firma = e.firma === undefined ? firmaK : e.firma;
     if (firma) await sql`insert into record_values (id, record_id, attribute_id, referenced_record_id) values (${randomUUID()}, ${deal}, ${aFirma}, ${firma})`;
@@ -705,10 +713,10 @@ describe.skipIf(!url)("Lohn auf Postgres", { timeout: 20_000 }, () => {
     expect((await ladeLohnTeam(ws, deal1)).every((p) => p.altbuchung === false)).toBe(true);
   });
 
-  it("Zu prüfen: Personen ohne Lohnzeile erst für Aufträge ab dem Start der neuen Logik", async () => {
-    // Start (frühester Geldort) vor 36 Stunden; „vorher“ betrat die Stufe vor 3 Tagen.
-    const vorher = await erledigterAuftrag("Vera", { tageZurueck: 3 });
-    const nachher = await erledigterAuftrag("Nils", { tageZurueck: 0 });
+  it("Zu prüfen: Personen ohne Lohnzeile erst für Aufträge ab dem Start der neuen Logik (Auftragsdatum)", async () => {
+    // Start 01.11.; „vorher“ hat das Auftragsdatum 20.10. (Altauftrag), „nachher“ den 05.12.; die Stufenzeit zählt nicht.
+    const vorher = await erledigterAuftrag("Vera", { datum: "2026-10-20", tageZurueck: 0 });
+    const nachher = await erledigterAuftrag("Nils", { datum: "2026-12-05", tageZurueck: 40 });
     const liste = await svc.ladePruefliste(ws);
     expect(liste.filter((p) => p.dealId === vorher.deal)).toEqual([]);
     expect(liste.filter((p) => p.dealId === nachher.deal)).toEqual([
@@ -785,17 +793,17 @@ describe.skipIf(!url)("Lohn auf Postgres", { timeout: 20_000 }, () => {
     expect(await lohnZeilen(kai, deal)).toHaveLength(0);
   });
 
-  it("Altauftrag (vor dem Start durchgeführt): Lauf ohne Bestätigung bucht nichts, mit Bestätigung Ben ja, Ali Altbuchung", async () => {
+  it("Altauftrag (Auftragsdatum vor dem Start): Lauf ohne Bestätigung bucht nichts, mit Bestätigung Ben ja, Ali Altbuchung", async () => {
     const { LohnAltauftrag } = await import("@/lib/lohn");
-    // Start vor 36 Stunden, Stufe vor 3 Tagen betreten. Ali hat alten Lohn am Auftrag, Ben nichts.
-    const { person: ben, deal } = await erledigterAuftrag("Ben Alt", { tageZurueck: 3, gefahren: false });
+    // Start 01.11., Auftragsdatum 20.10. Ali hat alten Lohn am Auftrag, Ben nichts.
+    const { person: ben, deal } = await erledigterAuftrag("Ben Alt", { datum: "2026-10-20", gefahren: false });
     const aliAlt = randomUUID();
     await sql`insert into employees (id, workspace_id, name, hourly_rate, rate_work_cents, rate_drive_cents, lohnart, pauschale_cents) values
       (${aliAlt}, ${ws}, 'Ali Alt', '20.00', 2000, 1500, 'pauschale', 15000)`;
     await sql`insert into deal_employees (id, deal_record_id, employee_id, confirmed_at, ist_gefahren) values (gen_random_uuid()::text, ${deal}, ${aliAlt}, now(), false)`;
     const alt = randomUUID();
     await sql`insert into employee_ledger (id, workspace_id, employee_id, date, kind, amount, operating_company_id, deal_record_id) values
-      (${alt}, ${ws}, ${aliAlt}, '2026-11-19', 'earning', '150.00', ${firmaK}, ${deal})`;
+      (${alt}, ${ws}, ${aliAlt}, '2026-10-20', 'earning', '150.00', ${firmaK}, ${deal})`;
     const anzahl = async () => (await sql`select count(*)::int as n from employee_ledger where workspace_id = ${ws} and deal_record_id = ${deal}`)[0].n as number;
 
     expect(await svc.istAltauftrag(ws, deal)).toBe(true);
@@ -803,7 +811,7 @@ describe.skipIf(!url)("Lohn auf Postgres", { timeout: 20_000 }, () => {
     await expect(svc.lohnFuerAuftragBuchen(ws, deal, null)).rejects.toBeInstanceOf(LohnAltauftrag);
     await expect(svc.lohnErneutBuchen(ws, deal, ben, null)).rejects.toBeInstanceOf(LohnAltauftrag);
     expect(await anzahl()).toBe(1);
-    // Nicht in Zu prüfen (Stufe vor dem Start betreten).
+    // Nicht in Zu prüfen (Altauftrag).
     expect(await svc.ladePruefliste(ws, deal)).toEqual([]);
 
     const lauf = await svc.lohnFuerAuftragBuchen(ws, deal, "u1", { bestaetigt: true });
@@ -811,30 +819,16 @@ describe.skipIf(!url)("Lohn auf Postgres", { timeout: 20_000 }, () => {
     expect(lauf.uebersprungen).toEqual([
       { dealId: deal, dealName: "Umzug Ben Alt", employeeId: aliAlt, employeeName: "Ali Alt", grund: "ALTBUCHUNG", ledgerId: alt },
     ]);
-    expect((await lohnZeilen(ben, deal)).map((z) => [z.quelle, z.amount])).toEqual([["lohn", "180.00"]]);
+    expect((await lohnZeilen(ben, deal)).map((z) => [z.quelle, z.amount, z.date])).toEqual([["lohn", "180.00", "2026-10-20"]]);
     expect(await svc.lohnErneutBuchen(ws, deal, aliAlt, null, { bestaetigt: true })).toEqual({ gebucht: false, spritgeld: false, grund: "ALTBUCHUNG" });
   });
 
-  it("Altauftrag auch nach Zurück- und Wiederherstellen der Stufe (move_completed_at vor dem Start); sonst kein Altauftrag", async () => {
-    const { LohnAltauftrag } = await import("@/lib/lohn");
-    // Stufe gerade neu betreten, aber zuerst durchgeführt vor 3 Tagen.
-    const { deal } = await erledigterAuftrag("Hin Her", { tageZurueck: 0 });
-    await sql`insert into record_values (id, record_id, attribute_id, timestamp_value) values (${randomUUID()}, ${deal}, ${aFertig}, now() - interval '3 days')`;
-    expect(await svc.istAltauftrag(ws, deal)).toBe(true);
-    await expect(svc.lohnFuerAuftragBuchen(ws, deal, null)).rejects.toBeInstanceOf(LohnAltauftrag);
-
-    // Nach dem Start durchgeführt: kein Altauftrag, der Lauf bucht ohne Rückfrage.
-    const { deal: neu } = await erledigterAuftrag("Neu Fertig", { tageZurueck: 0 });
-    await sql`insert into record_values (id, record_id, attribute_id, timestamp_value) values (${randomUUID()}, ${neu}, ${aFertig}, now())`;
-    expect(await svc.istAltauftrag(ws, neu)).toBe(false);
-    expect((await svc.lohnFuerAuftragBuchen(ws, neu, null)).gebucht).toBe(2);
-    expect(await svc.istAltauftrag(ws, deal1)).toBe(false);
-
-    // Nicht durchgeführt (Stufe gebucht), auch mit alter Stufe: nie ein Altauftrag.
-    await sql`update deal_workflow_state set stage_entered_at = now() - interval '10 days' where record_id = ${dealOffen}`;
-    expect(await svc.istAltauftrag(ws, dealOffen)).toBe(false);
-    await sql`update deal_workflow_state set stage_entered_at = now() where record_id = ${dealOffen}`;
-    // Fremder Workspace: nie.
-    expect(await svc.istAltauftrag(fremdWs, deal)).toBe(false);
+  it("Altauftrag nur nach dem Datum: neuer Auftrag mit alter Stufenzeit bucht, fremder Workspace nie", async () => {
+    // Stufe vor 40 Tagen betreten (also lange vor dem Start), Datum 05.12.: kein Altauftrag.
+    const { deal } = await erledigterAuftrag("Neu Alte Stufe", { datum: "2026-12-05", tageZurueck: 40 });
+    expect(await svc.istAltauftrag(ws, deal)).toBe(false);
+    expect((await svc.lohnFuerAuftragBuchen(ws, deal, null)).gebucht).toBe(2);
+    expect(await svc.istAltauftrag(ws, dealAlt)).toBe(true);
+    expect(await svc.istAltauftrag(fremdWs, dealAlt)).toBe(false);
   });
 });

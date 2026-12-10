@@ -86,6 +86,7 @@ import {
 } from "@/lib/geld-uebertrag";
 import type { GeldortArt } from "@/lib/geldorte";
 import { centZuDezimal, centZuEuroText } from "@/lib/kosten-aufteilen";
+import { auftragsDatumSql } from "@/services/auftrags-datum";
 import type { DbExecutor } from "@/services/einsatz-personen";
 
 // ─── Feste Fakten ────────────────────────────────────────────────────────────
@@ -187,6 +188,13 @@ export function optionenAusUmgebung(env: Umgebung = process.env, heute: string =
     firmaAbweichungOk: ja(env.FIRMA_ABWEICHUNG_OK),
     wrapper: wrapper && path.isAbsolute(wrapper) ? wrapper : wrapperNebenan(),
   };
+}
+
+/** Grund im Schlusssatz der Lesephase; nennt beide Arten, wenn beide da sind. */
+export function abbruchGrund(abweichungen: number, doppelt: number): string {
+  return [abweichungen > 0 ? "der Abweichung seit dem Übertrag" : null, doppelt > 0 ? "des doppelt erfassten Lohns" : null]
+    .filter((x): x is string => !!x)
+    .join(" und ");
 }
 
 /** JJJJ-MM-TT minus n Kalendertage (UTC-Arithmetik, keine Zeitzone im Spiel). */
@@ -293,6 +301,8 @@ export interface Bericht {
     geaendertSeitUebertrag: LedgerZeile[];
     /** Alte Löhne ohne Auftrag aus den letzten 90 Tagen (nur Information). */
     ohneAuftrag90: LedgerZeile[];
+    /** Aufträge der letzten 30 Tage (Auftragsdatum) auf Durchgeführt/Bezahlt mit Teammitgliedern ganz ohne Lohnbuchung (nur Information). */
+    ohneLohn30: { dealId: string; name: string; datum: string; personen: string[] }[];
     /** Stichtag vor der jüngsten Altbuchung bei OHNE_UEBERTRAG=j: nur ein Hinweis. */
     stichtagHinweis: string | null;
     /** Anlagezeit der frühesten aktiven Übertragszeile; null: noch kein Übertrag. */
@@ -467,6 +477,45 @@ export async function lesen(ex: DbExecutor, o: StartOptionen): Promise<Bericht> 
     else dealFirma.set(d.deal_id, d.firma_id);
   }
 
+  // Aufträge der letzten 30 Tage ohne Lohnbuchung (Information): nach dem Start sind sie Altaufträge.
+  const ohneLohnRoh = await lies<{ deal_id: string; name: string | null; datum: string; person: string | null }>(
+    ex,
+    sql`
+      SELECT * FROM (
+        SELECT r.id AS deal_id,
+          (SELECT NULLIF(TRIM(v.text_value), '') FROM record_values v
+             INNER JOIN attributes a ON a.id = v.attribute_id AND a.slug = 'name' AND a.object_id = r.object_id
+             WHERE v.record_id = r.id ORDER BY v.id LIMIT 1) AS name,
+          ${auftragsDatumSql(o.ws, "r")} AS datum,
+          e.name AS person
+        FROM records r
+        INNER JOIN objects ob ON ob.id = r.object_id AND ob.workspace_id = ${o.ws} AND ob.slug = 'deals'
+        INNER JOIN record_values sv ON sv.record_id = r.id
+        INNER JOIN attributes sa ON sa.id = sv.attribute_id AND sa.slug = 'stage' AND sa.object_id = r.object_id
+        INNER JOIN statuses st ON st.attribute_id = sa.id AND st.id = sv.text_value
+        INNER JOIN deal_employees de ON de.deal_record_id = r.id AND de.confirmed_at IS NOT NULL
+        INNER JOIN employees e ON e.id = de.employee_id AND e.workspace_id = ${o.ws}
+        WHERE r.deleted_at IS NULL AND st.stage_category IN ('done_unpaid', 'paid')
+          AND NOT EXISTS (
+            SELECT 1 FROM employee_ledger l
+            WHERE l.workspace_id = ${o.ws} AND l.employee_id = de.employee_id AND l.deal_record_id = r.id
+              AND ((l.quelle IS NULL AND l.kind = 'earning') OR (l.quelle = 'lohn' AND l.storniert_von_id IS NULL))
+          )
+      ) x
+      WHERE x.datum >= ${tagMinus(o.heute, 30)} AND x.datum <= ${o.heute}
+      ORDER BY x.datum, x.name, x.deal_id, x.person
+    `,
+  );
+  const ohneLohn30: Bericht["alt"]["ohneLohn30"] = [];
+  for (const z of ohneLohnRoh) {
+    let d = ohneLohn30.find((x) => x.dealId === z.deal_id);
+    if (!d) {
+      d = { dealId: z.deal_id, name: z.name ?? "Ohne Namen", datum: z.datum, personen: [] };
+      ohneLohn30.push(d);
+    }
+    d.personen.push(z.person?.trim() || "Ohne Namen");
+  }
+
   // Altbuchungen
   const alt = ledger.filter((z) => z.quelle === null);
   const stichtagFehler = stichtagGegenAltbuchungen(o.stichtag, alt.map((z) => z.datum), o.stichtagGesetzt);
@@ -632,6 +681,7 @@ export async function lesen(ex: DbExecutor, o: StartOptionen): Promise<Bericht> 
       seitUebertrag,
       geaendertSeitUebertrag,
       ohneAuftrag90: alt.filter((z) => z.kind === "earning" && z.dealId === null && z.datum >= tagMinus(o.heute, 90) && z.datum <= o.heute),
+      ohneLohn30,
       stichtagHinweis,
       uebertragAb,
     },
@@ -731,6 +781,14 @@ export function drucke(b: Bericht, o: StartOptionen, log: Log = console.log): vo
   if (b.alt.ohneAuftrag90.length > 0) {
     log("    Diese Löhne erkennt die Akte nicht als gebucht. Bei Aufträgen aus dieser Zeit fragt sie deshalb vor dem Buchen nach.");
   }
+  log(`  Aufträge der letzten 30 Tage ohne Lohnbuchung: ${b.alt.ohneLohn30.length}`);
+  for (const d of b.alt.ohneLohn30.slice(0, LISTE_MAX)) log(`    ${d.name} · ${deDatum(d.datum)} · ohne Lohn: ${d.personen.join(", ")}`);
+  if (b.alt.ohneLohn30.length > LISTE_MAX) log(`    … und ${b.alt.ohneLohn30.length - LISTE_MAX} weitere`);
+  if (b.alt.ohneLohn30.length > 0) {
+    log(
+      "    Nach dem Start gelten diese Aufträge als alt: Der Lohn wird dort nicht automatisch gebucht. Falls er noch fehlt, bitte in der Akte unter Kosten nachbuchen (die Akte fragt vorher nach).",
+    );
+  }
   if (b.alt.stichtagHinweis) log(`  Hinweis (OHNE_UEBERTRAG=j, daher kein Abbruch): ${b.alt.stichtagHinweis}`);
 
   log(`\n6. Übertrag der Altsalden (Stichtag ${deDatum(o.stichtag)})`);
@@ -756,13 +814,21 @@ export function drucke(b: Bericht, o: StartOptionen, log: Log = console.log): vo
     log(`  Summe ${firmaName(s.firmaId)}: schuldet den Leuten ${euro(s.schuldCents)} · zu viel gezahlt (Vorschuss) ${euro(s.vorschussCents)}`);
   }
   if (b.plan.abweichungen.length > 0) {
-    log("  Abweichung seit dem Übertrag (wird NICHT geschrieben):");
+    log("  Abweichung seit dem Übertrag:");
     druckeAbweichungen(b.plan.abweichungen, firmaName, person, log, o.abweichungOk);
-    log("  Beim Schreiben bricht das Skript deshalb ab. Nur mit ABWEICHUNG_OK=j schreibt es die anderen Personen.");
+    log(
+      o.abweichungOk
+        ? "  ABWEICHUNG_OK=j: für diese Personen wird nichts geschrieben, für die anderen schon."
+        : "  Beim Schreiben bricht das Skript deshalb ab. Nur mit ABWEICHUNG_OK=j schreibt es die anderen Personen.",
+    );
   }
   if (b.lohnDoppelt.length > 0) {
     const n = new Set(b.lohnDoppelt.map((d) => d.employeeId)).size;
-    log(`  Lohn doppelt erfasst bei ${n} Person(en): ihr Übertrag wird NICHT geschrieben (siehe Abschnitt 7).`);
+    log(
+      o.abweichungOk
+        ? `  Lohn doppelt erfasst bei ${n} Person(en): ${NUR_PERSON_NICHTS} (siehe Abschnitt 7)`
+        : `  Lohn doppelt erfasst bei ${n} Person(en): ${NICHTS_BIS_GEKLAERT} (siehe Abschnitt 7)`,
+    );
   }
   if (b.plan.ohneFirma.length > 0) {
     log("  Ohne Firma (wird NICHT geschrieben):");
@@ -778,7 +844,11 @@ export function drucke(b: Bericht, o: StartOptionen, log: Log = console.log): vo
   for (const d of b.lohnDoppelt) log(`  ✗ ${lohnDoppeltText(d, person, o.abweichungOk)}`);
   if (b.lohnDoppelt.length > 0) {
     log("  Der alte Lohn käme in den Altsaldo, der neue bliebe offen: die Person stünde doppelt im Plus. Bitte eine der beiden Buchungen zurücknehmen.");
-    log("  Beim Schreiben bricht das Skript deshalb ab. Nur mit ABWEICHUNG_OK=j schreibt es die anderen Personen.");
+    log(
+      o.abweichungOk
+        ? "  ABWEICHUNG_OK=j: für diese Personen wird nichts geschrieben, für die anderen schon."
+        : "  Beim Schreiben bricht das Skript deshalb ab. Nur mit ABWEICHUNG_OK=j schreibt es die anderen Personen.",
+    );
   }
   const sonstige = b.hindernisse.filter((h) => !b.widersprueche.includes(h));
   for (const h of sonstige) log(`  ✗ ${h}`);
@@ -1058,7 +1128,7 @@ export async function main(
   if (!schreib) {
     log(`\nNichts geschrieben. Zum Schreiben: ${befehl(o, "schreiben", b.planCode)}`);
     if ((b.plan.abweichungen.length > 0 || b.lohnDoppelt.length > 0) && !o.abweichungOk) {
-      const grund = b.plan.abweichungen.length > 0 ? "der Abweichung seit dem Übertrag" : "des doppelt erfassten Lohns";
+      const grund = abbruchGrund(b.plan.abweichungen.length, b.lohnDoppelt.length);
       log(`Wegen ${grund} bricht dieser Befehl ab. Nur wenn die anderen Personen trotzdem jetzt geschrieben werden sollen: ${befehl(o, "schreiben", b.planCode, { abweichungOk: true })}`);
     }
     log(RUHIGE_ZEIT);

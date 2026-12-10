@@ -460,7 +460,7 @@ describe.skipIf(!url)("Geld-Start auf Postgres", { timeout: 60_000 }, () => {
     // Das Büro stellt den Auftrag auf Kottke um.
     await sql`update record_values set referenced_record_id = ${X.k} where record_id = ${dealJan}`;
     const danach = await lesePlan(X.env);
-    expect(danach.text).toContain("Abweichung seit dem Übertrag (wird NICHT geschrieben):");
+    expect(danach.text).toContain("Abweichung seit dem Übertrag:");
     expect(danach.text).toContain("Jan · Ceylan Operations: übertragen 70,00 €, Altsaldo heute 0,00 €, Differenz -70,00 €");
     expect(danach.text).toContain("Jan · Kottke-Umzüge: übertragen 0,00 €, Altsaldo heute 70,00 €, Differenz 70,00 €");
     expect(danach.text).toContain("Jan · zusammen: übertragen 70,00 €, Altsaldo heute 70,00 €, Differenz 0,00 €");
@@ -667,7 +667,7 @@ describe.skipIf(!url)("Geld-Start auf Postgres", { timeout: 60_000 }, () => {
       `✗ Lohn doppelt erfasst (alt und neu): Rita · Auftrag ${auftrag} · neu 180,00 € · alt 180,00 €. Es wird nichts geschrieben, bis das geklärt ist.`,
     );
     expect(gelesen.text).not.toContain("✓ Keine Widersprüche.");
-    expect(gelesen.text).toContain("Lohn doppelt erfasst bei 1 Person(en): ihr Übertrag wird NICHT geschrieben");
+    expect(gelesen.text).toContain("Lohn doppelt erfasst bei 1 Person(en): Es wird nichts geschrieben, bis das geklärt ist. (siehe Abschnitt 7)");
     expect(gelesen.text).toContain("Zu schreiben: 1 Paare (2 Zeilen)");
     expect(gelesen.text).toMatch(/Wegen des doppelt erfassten Lohns bricht dieser Befehl ab\. .*ABWEICHUNG_OK=j /);
 
@@ -705,5 +705,42 @@ describe.skipIf(!url)("Geld-Start auf Postgres", { timeout: 60_000 }, () => {
     const nachher = await lesePlan(env);
     expect(nachher.text).toContain("Altlöhne ohne Auftrag (letzte 90 Tage): 3");
     expect(nachher.plan).toBe(vorher.plan);
+  });
+
+  it("Abschnitt 5: Aufträge der letzten 30 Tage ohne Lohnbuchung (Information, nicht im Plan-Code)", async () => {
+    const B = await aufbau("Ohne Lohn 30 Tage");
+    const heute = (await import("@/lib/berlin-date")).berlinDateString();
+    const [stufeAttr, datumAttr, nameAttr, done, geplant] = [randomUUID(), randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+    const [obj] = await sql`select object_id from records where id = ${await B.deal(B.k)}`;
+    await sql`insert into attributes (id, object_id, slug, title, type) values
+      (${stufeAttr}, ${obj.object_id}, 'stage', 'Stufe', 'status'), (${datumAttr}, ${obj.object_id}, 'move_date', 'Umzug', 'date'),
+      (${nameAttr}, ${obj.object_id}, 'name', 'Name', 'text')`;
+    await sql`insert into statuses (id, attribute_id, title, stage_category) values (${done}, ${stufeAttr}, 'Durchgeführt', 'done_unpaid'), (${geplant}, ${stufeAttr}, 'Geplant', 'booked')`;
+    const [vera, walt, xenia] = [await B.person("Vera"), await B.person("Walt"), await B.person("Xenia")];
+    const auftrag = async (name: string, datum: string, stufe: string, team: string[]) => {
+      const d = await B.deal(B.k);
+      await sql`insert into record_values (id, record_id, attribute_id, text_value, date_value) values
+        (${randomUUID()}, ${d}, ${stufeAttr}, ${stufe}, null), (${randomUUID()}, ${d}, ${datumAttr}, null, ${datum}), (${randomUUID()}, ${d}, ${nameAttr}, ${name}, null)`;
+      for (const p of team) await sql`insert into deal_employees (id, deal_record_id, employee_id, confirmed_at) values (gen_random_uuid()::text, ${d}, ${p}, now())`;
+      return d;
+    };
+    const vor5 = skript.tagMinus(heute, 5);
+    const offen = await auftrag("Umzug Offen", vor5, done, [vera, walt]);
+    const gedeckt = await auftrag("Umzug Gedeckt", vor5, done, [xenia]);
+    await auftrag("Umzug Alt", skript.tagMinus(heute, 40), done, [vera]);
+    await auftrag("Umzug Geplant", vor5, geplant, [vera]);
+    // Vera hat am offenen Auftrag einen alten Lohn, Xenia am gedeckten einen neuen: beide gedeckt.
+    await zeile(vera, "earning", "100.00", B.k, { w: B.w, deal: offen, datum: vor5 });
+    await zeile(xenia, "earning", "100.00", B.k, { w: B.w, deal: gedeckt, datum: vor5, quelle: "lohn", text: "Lohn neu" });
+    const gelesen = await lesePlan({ ...B.env, STICHTAG: heute });
+    expect(gelesen.text).toContain(
+      `Aufträge der letzten 30 Tage ohne Lohnbuchung: 1\n    Umzug Offen · ${vor5.split("-").reverse().join(".")} · ohne Lohn: Walt`,
+    );
+    expect(gelesen.text).toContain(
+      "Nach dem Start gelten diese Aufträge als alt: Der Lohn wird dort nicht automatisch gebucht. Falls er noch fehlt, bitte in der Akte unter Kosten nachbuchen (die Akte fragt vorher nach).",
+    );
+    // Ein weiterer solcher Auftrag ändert den Plan-Code nicht.
+    await auftrag("Umzug Offen 2", vor5, done, [walt]);
+    expect((await lesePlan({ ...B.env, STICHTAG: heute })).plan).toBe(gelesen.plan);
   });
 });

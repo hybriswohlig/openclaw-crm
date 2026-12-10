@@ -2187,7 +2187,7 @@ export async function createEmployeeLedgerEntry(
 export const LEDGER_GESPERRT_TEXT =
   "Diese Buchung gehört zur Lohnabrechnung. Ändere sie über Korrektur oder Storno im Auftrag.";
 
-/** Text für 409, wenn nach dem Start eine alte Lohn- oder Auszahlungszeile gelöscht werden soll. */
+/** Text für 409, wenn nach dem Start eine alte Lohn- oder Auszahlungszeile geändert oder gelöscht werden soll. */
 export const ALTE_LOHNZEILE_TEXT =
   "Alte Lohn- und Auszahlungsbuchungen lassen sich nicht mehr ändern oder löschen. Bitte Claude Bescheid sagen, wenn eine falsch ist.";
 
@@ -2248,10 +2248,10 @@ async function ledgerZeileFreiAendern(
   // Altbuchung am Auftrag. Weder ändern noch löschen, und keine Zeile wird zu Lohn oder Auszahlung.
   if (await featureStart(workspaceId, tx)) {
     const lohnOderAuszahlung = (k: EmployeeLedgerKind | undefined) => k === "earning" || k === "payment";
-    if (aktion.art === "loeschen" && lohnOderAuszahlung(row.kind)) throw new LedgerGesperrt(ALTE_LOHNZEILE_TEXT);
-    if (aktion.art === "aendern" && (lohnOderAuszahlung(row.kind) || lohnOderAuszahlung(aktion.neueKind))) {
-      throw new LedgerGesperrt(ALTE_LOHNERFASSUNG_TEXT);
-    }
+    // Bestehende alte Lohn- oder Auszahlungszeile: weder ändern noch löschen.
+    if (lohnOderAuszahlung(row.kind)) throw new LedgerGesperrt(ALTE_LOHNZEILE_TEXT);
+    // Andere Zeile zu Lohn oder Auszahlung machen: wie neu anlegen, also gesperrt.
+    if (aktion.art === "aendern" && lohnOderAuszahlung(aktion.neueKind)) throw new LedgerGesperrt(ALTE_LOHNERFASSUNG_TEXT);
   }
   const [zuordnung] = await tx
     .select({ id: ledgerZuordnungen.id })

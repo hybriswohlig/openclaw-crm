@@ -35,6 +35,7 @@ import {
   NachCommitFehler,
   optionenAusUmgebung,
   RUHIGE_ZEIT,
+  abbruchGrund,
   schreibAdressePruefen,
   tagMinus,
 } from "../../scripts/geld-start";
@@ -600,6 +601,14 @@ describe("Lohn doppelt erfasst (alt und neu)", () => {
       { firmaId: K, schuldCents: 2000, vorschussCents: 0 },
     ]);
     expect(planOhnePersonen(plan, new Set())).toBe(plan);
+  });
+});
+
+describe("abbruchGrund", () => {
+  it("nennt eine oder beide Arten", () => {
+    expect(abbruchGrund(1, 0)).toBe("der Abweichung seit dem Übertrag");
+    expect(abbruchGrund(0, 2)).toBe("des doppelt erfassten Lohns");
+    expect(abbruchGrund(1, 1)).toBe("der Abweichung seit dem Übertrag und des doppelt erfassten Lohns");
   });
 });
 
