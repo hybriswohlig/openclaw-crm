@@ -49,6 +49,8 @@ import {
   betragCents,
   deDatum,
   fehlendeGeldorte,
+  GRUND_GEAENDERT,
+  istGepoolt,
   saldenJe,
   planCode,
   saldenVergleichen,
@@ -84,8 +86,19 @@ const KIND_TEXT: Record<EmployeeLedgerKind, string> = {
 
 export class GeldStartFehler extends Error {}
 
+/** Fehler NACH dem Festschreiben: die Daten sind geschrieben, nichts wurde zurückgerollt. */
+export class NachCommitFehler extends Error {}
+
 /** Meldung, wenn eine andere Schreibphase gerade läuft. */
 export const LAEUFT_SCHON = "Das Skript läuft gerade schon (anderes Fenster?). Nichts geschrieben.";
+/** Meldung bei SQLSTATE 40001 (serializable): ein anderer Lauf oder eine Buchung kam dazwischen. */
+export const DAZWISCHEN =
+  "Ein anderer Lauf oder eine gleichzeitige Buchung kam dazwischen. Nichts geschrieben. Bitte noch einmal lesen und dann schreiben.";
+/** Meldung, wenn zum Schreiben nur eine gepoolte Adresse da ist. */
+export const NUR_GEPOOLT =
+  "Zum Schreiben braucht das Skript die direkte Datenbank-Adresse (nicht die gepoolte). Nichts geschrieben. Bitte Claude Bescheid sagen.";
+export const FESTGESCHRIEBEN =
+  "ACHTUNG: Die Daten oben SIND festgeschrieben (nicht zurückgerollt). Bitte nicht noch einmal starten und Claude Bescheid sagen.";
 
 /**
  * Text für einen unerwarteten Fehler: nur `message` und, wenn vorhanden, der
@@ -93,6 +106,7 @@ export const LAEUFT_SCHON = "Das Skript läuft gerade schon (anderes Fenster?). 
  * Verbindungsdaten tragen kann.
  */
 export function fehlerText(err: unknown): string {
+  if (err instanceof NachCommitFehler) return `${FESTGESCHRIEBEN}\nGrund: ${err.message}`;
   if (err instanceof GeldStartFehler) return `ABBRUCH: ${err.message}`;
   const e = (typeof err === "object" && err !== null ? err : {}) as { message?: unknown; code?: unknown };
   const text = typeof e.message === "string" && e.message.trim() !== "" ? e.message.trim() : "ohne Fehlertext";
@@ -146,9 +160,14 @@ export function optionenAusUmgebung(env: Umgebung = process.env, heute: string =
   };
 }
 
-/** Für die Shell: nur einfache Zeichen bleiben, sonst in einfachen Anführungszeichen. */
+/** Für die Shell: nur einfache Zeichen bleiben, sonst in einfachen Anführungszeichen (' als '\''). */
 function shellWort(w: string): string {
   return /^[A-Za-z0-9_./:=@%+,-]+$/.test(w) ? w : `'${w.replace(/'/g, `'\\''`)}'`;
+}
+
+/** Zuweisung für die Shell: nur der Wert wird gequotet, damit bash sie als Zuweisung liest. */
+function zuweisung(name: string, wert: string): string {
+  return `${name}=${shellWort(wert)}`;
 }
 
 /**
@@ -158,16 +177,16 @@ function shellWort(w: string): string {
  */
 export function befehl(o: StartOptionen, art: "lesen" | "schreiben", plan?: string, extra: { abweichungOk?: boolean } = {}): string {
   const teile = [
-    art === "schreiben" ? "SCHREIBEN=j" : null,
-    art === "schreiben" ? `PLAN=${plan}` : null,
-    `STICHTAG=${o.stichtag}`,
-    o.ohneUebertrag ? "OHNE_UEBERTRAG=j" : null,
-    art === "schreiben" && (extra.abweichungOk ?? o.abweichungOk) ? "ABWEICHUNG_OK=j" : null,
-    o.ws !== STANDARD.ws ? `WORKSPACE=${o.ws}` : null,
-    o.kottkeId !== STANDARD.kottkeId ? `FIRMA_KOTTKE=${o.kottkeId}` : null,
-    o.ceylanId !== STANDARD.ceylanId ? `FIRMA_CEYLAN=${o.ceylanId}` : null,
+    art === "schreiben" ? zuweisung("SCHREIBEN", "j") : null,
+    art === "schreiben" ? zuweisung("PLAN", plan ?? "") : null,
+    zuweisung("STICHTAG", o.stichtag),
+    o.ohneUebertrag ? zuweisung("OHNE_UEBERTRAG", "j") : null,
+    art === "schreiben" && (extra.abweichungOk ?? o.abweichungOk) ? zuweisung("ABWEICHUNG_OK", "j") : null,
+    o.ws !== STANDARD.ws ? zuweisung("WORKSPACE", o.ws) : null,
+    o.kottkeId !== STANDARD.kottkeId ? zuweisung("FIRMA_KOTTKE", o.kottkeId) : null,
+    o.ceylanId !== STANDARD.ceylanId ? zuweisung("FIRMA_CEYLAN", o.ceylanId) : null,
   ].filter((x): x is string => !!x);
-  return [...teile.map(shellWort), "bash", shellWort(o.wrapper)].join(" ");
+  return [...teile, "bash", shellWort(o.wrapper)].join(" ");
 }
 
 export interface GeldortSoll {
@@ -228,6 +247,10 @@ export interface Bericht {
     abweichend: { zeile: LedgerZeile; dealFirma: string }[];
     /** Altbuchungen, die nach der frühesten aktiven Übertragszeile angelegt wurden. */
     seitUebertrag: LedgerZeile[];
+    /** Altbuchungen, die vorher angelegt, aber nach der frühesten aktiven Übertragszeile geändert wurden (updated_at). */
+    geaendertSeitUebertrag: LedgerZeile[];
+    /** Stichtag vor der jüngsten Altbuchung bei OHNE_UEBERTRAG=j: nur ein Hinweis. */
+    stichtagHinweis: string | null;
     /** Anlagezeit der frühesten aktiven Übertragszeile; null: noch kein Übertrag. */
     uebertragAb: string | null;
   };
@@ -400,7 +423,9 @@ export async function lesen(ex: DbExecutor, o: StartOptionen): Promise<Bericht> 
   // Altbuchungen
   const alt = ledger.filter((z) => z.quelle === null);
   const stichtagFehler = stichtagGegenAltbuchungen(o.stichtag, alt.map((z) => z.datum), o.stichtagGesetzt);
-  if (stichtagFehler) throw new GeldStartFehler(stichtagFehler);
+  // Ohne Übertrag wird kein „Altsaldo bis …“ geschrieben: dann nur ein Hinweis.
+  if (stichtagFehler && !o.ohneUebertrag) throw new GeldStartFehler(stichtagFehler);
+  const stichtagHinweis = stichtagFehler && o.ohneUebertrag ? stichtagFehler : null;
   const jeKind = Object.fromEntries(KINDS.map((k) => [k, 0])) as Record<EmployeeLedgerKind, number>;
   for (const z of alt) jeKind[z.kind] += 1;
   const ohneFirma = alt.filter((z) => uebertragsFirma(z, dealFirma) === null);
@@ -425,6 +450,18 @@ export async function lesen(ex: DbExecutor, o: StartOptionen): Promise<Bericht> 
       )
     : new Set<string>();
   const seitUebertrag = alt.filter((z) => seitIds.has(z.id));
+  const geaendertIds = uebertragAb
+    ? new Set(
+        (
+          await lies<{ id: string }>(
+            ex,
+            sql`SELECT id FROM employee_ledger WHERE workspace_id = ${o.ws} AND quelle IS NULL
+                AND created_at <= ${uebertragAb}::timestamp AND updated_at > ${uebertragAb}::timestamp`,
+          )
+        ).map((r) => r.id),
+      )
+    : new Set<string>();
+  const geaendertSeitUebertrag = alt.filter((z) => geaendertIds.has(z.id));
   const mehrdeutigGenutzt = [...new Set(alt.filter((z) => z.firmaId === null && z.dealId && mehrdeutig.has(z.dealId)).map((z) => z.dealId!))];
   if (mehrdeutigGenutzt.length > 0) {
     hindernisse.push(`Diese Aufträge haben mehrere Firmen, ihre Altbuchungen ohne Firma lassen sich nicht eindeutig zuordnen: ${mehrdeutigGenutzt.join(", ")}`);
@@ -434,7 +471,18 @@ export async function lesen(ex: DbExecutor, o: StartOptionen): Promise<Bericht> 
   const schonRoh = ledger.filter((z) => z.quelle === "uebertrag" && z.storniertVonId === null);
   const plan = uebertragPlanen(
     alt.map((z) => ({ employeeId: z.employeeId, firmaId: uebertragsFirma(z, dealFirma), kind: z.kind, betrag: z.betrag, quelle: null })),
-    schonRoh.map((z) => ({ employeeId: z.employeeId, firmaId: z.firmaId, kind: z.kind, betrag: z.betrag })),
+    ledger
+      .filter((z) => z.quelle === "uebertrag" || z.quelle === "korrektur")
+      .map((z) => ({
+        employeeId: z.employeeId,
+        firmaId: z.firmaId,
+        kind: z.kind,
+        betrag: z.betrag,
+        quelle: z.quelle,
+        aktiv: z.storniertVonId === null,
+        dealId: z.dealId,
+        beschreibung: z.beschreibung,
+      })),
   );
 
   // Gegenprobe der neuen Daten
@@ -519,7 +567,7 @@ export async function lesen(ex: DbExecutor, o: StartOptionen): Promise<Bericht> 
     einstellungen,
     zeilen: ledger,
     dealFirma,
-    alt: { jeKind, gesamt: alt.length, ohneFirma, ueberAuftrag, abweichend, seitUebertrag, uebertragAb },
+    alt: { jeKind, gesamt: alt.length, ohneFirma, ueberAuftrag, abweichend, seitUebertrag, geaendertSeitUebertrag, stichtagHinweis, uebertragAb },
     plan,
     planCode: planCode({
       ws: o.ws,
@@ -592,13 +640,20 @@ export function drucke(b: Bericht, o: StartOptionen, log: Log = console.log): vo
   }
   if (b.alt.uebertragAb === null) {
     log("  Seit dem Übertrag neu angelegte Altbuchungen: 0 (es gibt noch keinen Übertrag)");
+    log("  Seit dem Übertrag geänderte Altbuchungen: 0 (es gibt noch keinen Übertrag)");
   } else {
-    log(`  Seit dem Übertrag neu angelegte Altbuchungen: ${b.alt.seitUebertrag.length}`);
-    for (const z of b.alt.seitUebertrag.slice(0, LISTE_MAX)) {
-      log(`    ${person(z.employeeId)} · ${deDatum(z.datum)} · ${kindText(z.kind)} · ${euro(betragCents(z.betrag))}`);
+    for (const [titel, liste] of [
+      ["Seit dem Übertrag neu angelegte Altbuchungen", b.alt.seitUebertrag],
+      ["Seit dem Übertrag geänderte Altbuchungen", b.alt.geaendertSeitUebertrag],
+    ] as const) {
+      log(`  ${titel}: ${liste.length}`);
+      for (const z of liste.slice(0, LISTE_MAX)) {
+        log(`    ${person(z.employeeId)} · ${deDatum(z.datum)} · ${kindText(z.kind)} · ${euro(betragCents(z.betrag))}`);
+      }
+      if (liste.length > LISTE_MAX) log(`    … und ${liste.length - LISTE_MAX} weitere`);
     }
-    if (b.alt.seitUebertrag.length > LISTE_MAX) log(`    … und ${b.alt.seitUebertrag.length - LISTE_MAX} weitere`);
   }
+  if (b.alt.stichtagHinweis) log(`  Hinweis (OHNE_UEBERTRAG=j, daher kein Abbruch): ${b.alt.stichtagHinweis}`);
 
   log(`\n6. Übertrag der Altsalden (Stichtag ${deDatum(o.stichtag)})`);
   if (o.ohneUebertrag) log("  OHNE_UEBERTRAG=j: dieser Übertrag wird beim Schreiben übersprungen. Der Plan steht nur zur Information hier.");
@@ -651,6 +706,7 @@ export function druckeAbweichungen(
   log: Log = console.log,
 ): void {
   for (const a of [...liste].sort((x, y) => person(x.employeeId).localeCompare(person(y.employeeId), "de"))) {
+    if (a.grund === "geaendert") log(`    ${person(a.employeeId)}: ${GRUND_GEAENDERT}`);
     for (const f of a.firmen) {
       log(
         `    ${person(a.employeeId)} · ${f.firmaId ? firmaName(f.firmaId) : "ohne Firma"}: übertragen ${euro(f.uebertragenCents)}, Altsaldo heute ${euro(f.altCents)}, Differenz ${euro(f.differenzCents)}`,
@@ -693,24 +749,44 @@ export function planGeaendertText(o: StartOptionen): string {
 export async function schreiben(
   o: StartOptionen,
   log: Log = console.log,
-  /** Nur für Tests: läuft in derselben Transaktion bzw. nach der Sperre. */
-  haken?: { nachDerSperre?: () => Promise<void>; nachDemSchreiben?: (tx: DbExecutor) => Promise<void> },
+  /** Nur für Tests: läuft in derselben Transaktion bzw. nach der Sperre; `sperreErzwingen` tut so, als wäre die Sperre frei. */
+  haken?: { nachDerSperre?: () => Promise<void>; nachDemSchreiben?: (tx: DbExecutor) => Promise<void>; sperreErzwingen?: boolean },
 ): Promise<{ ergebnis: Ergebnis; bericht: Bericht }> {
+  schreibAdressePruefen();
   if (!o.plan) throw new GeldStartFehler(planGeaendertText(o));
   const sperre = `geld-start:${o.ws}`;
   const verbindung = await rohClient().reserve();
   try {
     const [r] = await verbindung<{ ok: boolean }[]>`SELECT pg_try_advisory_lock(hashtextextended(${sperre}, 0)) AS ok`;
-    if (!r?.ok) throw new GeldStartFehler(LAEUFT_SCHON);
+    if (!r?.ok && !haken?.sperreErzwingen) throw new GeldStartFehler(LAEUFT_SCHON);
     try {
       if (haken?.nachDerSperre) await haken.nachDerSperre();
       return await schreibenInTx(o, log, haken);
+    } catch (err) {
+      // Serializable: ein anderer Lauf (oder eine Buchung) hat dieselben Daten gelesen und geschrieben.
+      if (typeof err === "object" && err !== null && (err as { code?: unknown }).code === "40001") throw new GeldStartFehler(DAZWISCHEN);
+      throw err;
     } finally {
-      await verbindung`SELECT pg_advisory_unlock(hashtextextended(${sperre}, 0))`;
+      // Eine fehlgeschlagene Freigabe darf den eigentlichen Fehler nicht verdecken (die Sperre endet mit der Verbindung).
+      try {
+        await verbindung`SELECT pg_advisory_unlock(hashtextextended(${sperre}, 0))`;
+      } catch {
+        /* ignorieren */
+      }
     }
   } finally {
     verbindung.release();
   }
+}
+
+/**
+ * Schreiben nie über eine gepoolte Adresse (PgBouncer, Host mit „-pooler“):
+ * dort landet die Sitzungssperre auf einem beliebigen Backend. Liest nur
+ * `process.env.DATABASE_URL` (die Adresse, mit der `@/db` verbindet) und
+ * druckt nichts daraus.
+ */
+export function schreibAdressePruefen(url: string | undefined = process.env.DATABASE_URL): void {
+  if (istGepoolt(url)) throw new GeldStartFehler(NUR_GEPOOLT);
 }
 
 async function schreibenInTx(
@@ -835,7 +911,8 @@ async function schreibenInTx(
       }
       return { ergebnis, bericht: b };
     },
-    { isolationLevel: "repeatable read" },
+    // serializable: zwei Läufe, die beide das Konto lesen und hineinschreiben, können nicht beide festschreiben (40001).
+    { isolationLevel: "serializable" },
   );
 }
 
@@ -854,10 +931,16 @@ export function druckeErgebnis(e: Ergebnis, b: Bericht, o: StartOptionen, log: L
 
 // ─── Hauptteil ───────────────────────────────────────────────────────────────
 
-export async function main(env: Umgebung = process.env, log: Log = console.log): Promise<void> {
+export async function main(
+  env: Umgebung = process.env,
+  log: Log = console.log,
+  /** Nur für Tests: läuft nach dem Festschreiben (vor dem Neulesen). */
+  haken?: { nachDemCommit?: () => Promise<void> },
+): Promise<void> {
   const schreib = ja(env.SCHREIBEN);
   const o = optionenAusUmgebung(env);
   log(`=== Geld-Start · Phase ${schreib ? "SCHREIBEN" : "LESEN (schreibt nichts)"} · Stichtag ${deDatum(o.stichtag)}`);
+  if (schreib) schreibAdressePruefen();
   if (schreib && !o.plan) throw new GeldStartFehler(planGeaendertText(o));
   const b = await lesen(db, o);
   drucke(b, o, log);
@@ -871,23 +954,33 @@ export async function main(env: Umgebung = process.env, log: Log = console.log):
   }
   log("\n=== SCHREIBEN (eine Transaktion)");
   const { ergebnis: e, bericht: inTx } = await schreiben(o, log);
-  druckeErgebnis(e, inTx, o, log);
 
-  // Nach dem Festschreiben noch einmal von außen lesen; Hindernisse oder Reste sind ein lauter Fehler.
-  const n = await lesen(db, o);
-  const rest = (o.ohneUebertrag ? 0 : n.plan.zuSchreiben.length) + n.geldorte.fehlt.length + n.einstellungen.fehlt.length;
-  if (rest !== 0 || n.hindernisse.length > 0) {
-    throw new GeldStartFehler(
-      `Nach dem Festschreiben stimmt etwas nicht (noch offen: ${rest}, Hindernisse: ${n.hindernisse.length}). Bitte Claude Bescheid sagen.` +
-        (n.hindernisse.length > 0 ? `\n  - ${n.hindernisse.join("\n  - ")}` : ""),
-    );
+  // Ab hier ist festgeschrieben. Jeder Fehler muss das klar sagen, kein „ABBRUCH“, kein Rollback.
+  try {
+    druckeErgebnis(e, inTx, o, log);
+    if (haken?.nachDemCommit) await haken.nachDemCommit();
+    const n = await lesen(db, o);
+    const rest = (o.ohneUebertrag ? 0 : n.plan.zuSchreiben.length) + n.geldorte.fehlt.length + n.einstellungen.fehlt.length;
+    if (rest !== 0 || n.hindernisse.length > 0) {
+      throw new Error(
+        `Nach dem Festschreiben stimmt etwas nicht (noch offen: ${rest}, Hindernisse: ${n.hindernisse.length}).` +
+          (n.hindernisse.length > 0 ? `\n  - ${n.hindernisse.join("\n  - ")}` : ""),
+      );
+    }
+    log("  ✓ Nach dem Festschreiben neu gelesen: nichts mehr offen, keine Hindernisse");
+    if (n.plan.abweichungen.length > 0) {
+      log(
+        `\nWeiterhin offen${o.abweichungOk ? " (ABWEICHUNG_OK=j)" : ""}, für diese Personen wurde nichts geschrieben:`,
+      );
+      druckeAbweichungen(n.plan.abweichungen, (id) => n.firmen.get(id) ?? `Firma ${id}`, (id) => n.personen.get(id) ?? id, log);
+    }
+    log("Fertig.");
+  } catch (err) {
+    const grund = err instanceof Error && err.message.trim() !== "" ? err.message.trim() : "ohne Fehlertext";
+    const roh = typeof err === "object" && err !== null ? (err as { code?: unknown }).code : undefined;
+    const code = typeof roh === "string" && /^[A-Z0-9_]{1,32}$/.test(roh) ? ` (Code ${roh})` : "";
+    throw new NachCommitFehler(`${grund}${code}`);
   }
-  log("  ✓ Nach dem Festschreiben neu gelesen: nichts mehr offen, keine Hindernisse");
-  if (n.plan.abweichungen.length > 0) {
-    log("\nWeiterhin offen (ABWEICHUNG_OK=j), für diese Personen wurde nichts geschrieben:");
-    druckeAbweichungen(n.plan.abweichungen, (id) => n.firmen.get(id) ?? `Firma ${id}`, (id) => n.personen.get(id) ?? id, log);
-  }
-  log("Fertig.");
 }
 
 function direktAufgerufen(): boolean {

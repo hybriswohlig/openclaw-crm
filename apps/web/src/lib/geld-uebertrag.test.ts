@@ -8,6 +8,8 @@ import {
   saldenJe,
   saldenVergleichen,
   schluessel,
+  hostAusUrl,
+  istGepoolt,
   planCode,
   planKanonisch,
   stichtagGegenAltbuchungen,
@@ -18,7 +20,8 @@ import {
   type PlanInhalt,
   type UebertragVorhanden,
 } from "./geld-uebertrag";
-import { fehlerText, GeldStartFehler } from "../../scripts/geld-start";
+import { execFileSync } from "node:child_process";
+import { befehl, fehlerText, GeldStartFehler, NachCommitFehler, optionenAusUmgebung, schreibAdressePruefen } from "../../scripts/geld-start";
 
 const K = "firma-k";
 const C = "firma-c";
@@ -31,12 +34,21 @@ const z = (employeeId: string, firmaId: string | null, kind: AltZeile["kind"], b
   quelle,
 });
 
-const u = (employeeId: string, firmaId: string, kind: UebertragVorhanden["kind"], betrag: string): UebertragVorhanden => ({
-  employeeId,
-  firmaId,
-  kind,
-  betrag,
-});
+/** Eine Übertragszeile oder Gegenbuchung, wie das Skript sie liest. */
+const r = (
+  employeeId: string,
+  firmaId: string,
+  kind: UebertragVorhanden["kind"],
+  betrag: string,
+  extra: Partial<UebertragVorhanden> = {},
+): UebertragVorhanden => ({ employeeId, firmaId, kind, betrag, quelle: "uebertrag", aktiv: true, dealId: null, beschreibung: "Altsaldo bis 01.12.2026", ...extra });
+const gegen = (employeeId: string, firmaId: string, kind: UebertragVorhanden["kind"], betrag: string, extra: Partial<UebertragVorhanden> = {}) =>
+  r(employeeId, firmaId, kind, betrag, { quelle: "korrektur", beschreibung: GEGENBUCHUNG_TEXT, ...extra });
+/** Sauberes Paar wie vom Skript geschrieben: Gegenbuchung −B und Übertrag +B. */
+const u = (employeeId: string, firmaId: string, kind: UebertragVorhanden["kind"], betrag: string): UebertragVorhanden[] => [
+  gegen(employeeId, firmaId, kind, `-${betrag}`),
+  r(employeeId, firmaId, kind, betrag),
+];
 
 describe("betragCents / deltaCents", () => {
   it("liest Text exakt in Cent, auch negativ", () => {
@@ -115,7 +127,7 @@ describe("uebertragPlanen", () => {
   it("schon übertragen, Altsaldo unverändert: still übersprungen, auch mit Saldo ≠ 0", () => {
     const p = uebertragPlanen(
       [z("h", K, "earning", "80.00"), z("h", C, "earning", "20.00"), z("h", C, "earning", "-20.00"), z("n", K, "earning", "5.00")],
-      [u("h", K, "earning", "80.00")],
+      u("h", K, "earning", "80.00"),
     );
     expect(p.schonUebertragen).toEqual([{ employeeId: "h", firmaId: K, saldoCents: 8000 }]);
     expect(p.abweichungen).toEqual([]);
@@ -124,19 +136,20 @@ describe("uebertragPlanen", () => {
   });
 
   it("schon übertragen als Vorschuss (payment): zählt mit Minus, gleich dem Altsaldo", () => {
-    const p = uebertragPlanen([z("v", K, "earning", "100.00"), z("v", K, "payment", "150.00")], [u("v", K, "payment", "50.00")]);
+    const p = uebertragPlanen([z("v", K, "earning", "100.00"), z("v", K, "payment", "150.00")], u("v", K, "payment", "50.00"));
     expect(p.schonUebertragen).toEqual([{ employeeId: "v", firmaId: K, saldoCents: -5000 }]);
     expect(p.abweichungen).toEqual([]);
     expect(p.zuSchreiben).toEqual([]);
   });
 
   it("Fall A: Altzeile nach dem Übertrag von 100 auf 120 € geändert: Abweichung 20 €, nichts geschrieben", () => {
-    const p = uebertragPlanen([z("a", K, "earning", "120.00")], [u("a", K, "earning", "100.00")]);
+    const p = uebertragPlanen([z("a", K, "earning", "120.00")], u("a", K, "earning", "100.00"));
     expect(p.zuSchreiben).toEqual([]);
     expect(p.schonUebertragen).toEqual([]);
     expect(p.abweichungen).toEqual([
       {
         employeeId: "a",
+        grund: "betrag",
         firmen: [{ firmaId: K, uebertragenCents: 10000, altCents: 12000, differenzCents: 2000 }],
         gesamtUebertragenCents: 10000,
         gesamtAltCents: 12000,
@@ -146,12 +159,13 @@ describe("uebertragPlanen", () => {
 
   it("Fall B: Auftrag nach dem Übertrag zu einer anderen Firma: Abweichung bei beiden Firmen, kein zweiter Übertrag", () => {
     // Übertrag 70 € bei C; die Altzeile ohne gespeicherte Firma hängt heute über den Auftrag an K.
-    const p = uebertragPlanen([z("b", K, "earning", "70.00")], [u("b", C, "earning", "70.00")]);
+    const p = uebertragPlanen([z("b", K, "earning", "70.00")], u("b", C, "earning", "70.00"));
     expect(p.zuSchreiben).toEqual([]);
     expect(p.summenJeFirma).toEqual([]);
     expect(p.abweichungen).toEqual([
       {
         employeeId: "b",
+        grund: "betrag",
         firmen: [
           { firmaId: C, uebertragenCents: 7000, altCents: 0, differenzCents: -7000 },
           { firmaId: K, uebertragenCents: 0, altCents: 7000, differenzCents: 7000 },
@@ -163,7 +177,7 @@ describe("uebertragPlanen", () => {
   });
 
   it("Übertrag bei einer Firma, neuer nie übertragener Altsaldo bei einer anderen: blockiert, nichts geschrieben", () => {
-    const p = uebertragPlanen([z("c", K, "earning", "80.00"), z("c", C, "earning", "5.00")], [u("c", K, "earning", "80.00")]);
+    const p = uebertragPlanen([z("c", K, "earning", "80.00"), z("c", C, "earning", "5.00")], u("c", K, "earning", "80.00"));
     expect(p.zuSchreiben).toEqual([]);
     expect(p.schonUebertragen).toEqual([]);
     expect(p.abweichungen).toHaveLength(1);
@@ -175,9 +189,62 @@ describe("uebertragPlanen", () => {
     );
   });
 
-  it("stornierter Übertrag zählt nicht (der Aufrufer gibt nur aktive Zeilen): Person wird neu geplant", () => {
-    const p = uebertragPlanen([z("s", K, "earning", "30.00")], []);
-    expect(p.zuSchreiben).toEqual([{ employeeId: "s", firmaId: K, saldoCents: 3000 }]);
+  it("nur die Übertragszeile storniert (wie die App: Storno-Korrektur, Gegenbuchung bleibt): Abweichung „geändert“, nicht neu geplant", () => {
+    const p = uebertragPlanen(
+      [z("s", K, "earning", "30.00")],
+      [
+        gegen("s", K, "earning", "-30.00"),
+        r("s", K, "earning", "30.00", { aktiv: false }),
+        r("s", K, "earning", "-30.00", { quelle: "korrektur", beschreibung: "Storno: Altsaldo bis 01.12.2026" }),
+      ],
+    );
+    expect(p.zuSchreiben).toEqual([]);
+    expect(p.schonUebertragen).toEqual([]);
+    expect(p.abweichungen).toEqual([
+      {
+        employeeId: "s",
+        grund: "geaendert",
+        firmen: [{ firmaId: K, uebertragenCents: 0, altCents: 3000, differenzCents: 3000 }],
+        gesamtUebertragenCents: 0,
+        gesamtAltCents: 3000,
+      },
+    ]);
+  });
+
+  it("beide Zeilen storniert: aufgelistet, nicht neu geplant", () => {
+    const p = uebertragPlanen(
+      [z("t", K, "earning", "30.00")],
+      [gegen("t", K, "earning", "-30.00", { aktiv: false }), r("t", K, "earning", "30.00", { aktiv: false })],
+    );
+    expect(p.zuSchreiben).toEqual([]);
+    expect(p.abweichungen.map((a) => [a.employeeId, a.grund])).toEqual([["t", "geaendert"]]);
+  });
+
+  it("Übertragszeile gelöscht, Gegenbuchung noch da: aufgelistet, nicht neu geplant", () => {
+    const p = uebertragPlanen([z("d", C, "payment", "50.00")], [gegen("d", C, "payment", "-50.00")]);
+    expect(p.zuSchreiben).toEqual([]);
+    expect(p.ausgeglichen).toEqual([]);
+    expect(p.abweichungen).toEqual([
+      {
+        employeeId: "d",
+        grund: "geaendert",
+        firmen: [{ firmaId: C, uebertragenCents: 0, altCents: -5000, differenzCents: -5000 }],
+        gesamtUebertragenCents: 0,
+        gesamtAltCents: -5000,
+      },
+    ]);
+  });
+
+  it("Gegenbuchung mit anderem Betrag oder an einem Auftrag zählt nicht als sauberes Paar", () => {
+    const anders = uebertragPlanen([z("x", K, "earning", "30.00")], [gegen("x", K, "earning", "-29.99"), r("x", K, "earning", "30.00")]);
+    expect(anders.abweichungen.map((a) => a.grund)).toEqual(["geaendert"]);
+    // Andere Korrekturen (anderer Text oder mit Auftrag) machen niemanden zum „hatte einen Übertrag“.
+    const fremd = uebertragPlanen(
+      [z("y", K, "earning", "30.00")],
+      [gegen("y", K, "earning", "-5.00", { dealId: "deal-1" }), gegen("y", K, "earning", "-5.00", { beschreibung: "Korrektur: Lohn" })],
+    );
+    expect(fremd.zuSchreiben).toEqual([{ employeeId: "y", firmaId: K, saldoCents: 3000 }]);
+    expect(fremd.abweichungen).toEqual([]);
   });
 
   it("Cent exakt: 0,10 + 0,20 = 0,30, keine Gleitkomma-Reste", () => {
@@ -371,5 +438,57 @@ describe("fehlerText", () => {
     expect(fehlerText({ connection: { password: "pw-geheim" } })).toBe("ABBRUCH: unerwarteter Fehler, nichts weiter geschrieben. ohne Fehlertext");
     expect(fehlerText("postgres://u:pw-geheim@h/db")).not.toContain("geheim");
     expect(fehlerText({ message: "x", code: { password: "pw" } })).toBe("ABBRUCH: unerwarteter Fehler, nichts weiter geschrieben. x");
+  });
+});
+
+describe("hostAusUrl / istGepoolt", () => {
+  it("Host nach dem letzten @, ohne Port und Pfad; sonst null", () => {
+    expect(hostAusUrl("postgres://u:pw@ep-abc-123.eu-central-1.aws.neon.tech/neondb?sslmode=require")).toBe("ep-abc-123.eu-central-1.aws.neon.tech");
+    expect(hostAusUrl("postgresql://u:p@ss@Db.Example.com:5432/x")).toBe("db.example.com");
+    expect(hostAusUrl("postgres://u:pa/ss@host.example/db")).toBe("host.example");
+    expect(hostAusUrl("postgres://u:geheim@host/db?x=a@b")).toBe("host");
+    for (const schlecht of ["mysql://u:geheim@h/db", "postgres://u:ge?heim@h/db", "postgres://u:geheim@ho_st/db", "postgres://u:geheim@/db", "geheim", "", null, undefined]) {
+      expect(hostAusUrl(schlecht)).toBeNull();
+    }
+  });
+  it("gepoolt: Host mit „-pooler“ (Groß/klein egal)", () => {
+    expect(istGepoolt("postgres://u:pw@ep-abc-123-pooler.eu-central-1.aws.neon.tech/neondb?sslmode=require")).toBe(true);
+    expect(istGepoolt("postgres://u:pw@EP-ABC-POOLER.neon.tech/db")).toBe(true);
+    expect(istGepoolt("postgres://u:pw@ep-abc-123.eu-central-1.aws.neon.tech/neondb")).toBe(false);
+    // „-pooler“ nur im Passwort zählt nicht.
+    expect(istGepoolt("postgres://u:x-pooler@ep-abc.neon.tech/db")).toBe(false);
+    expect(istGepoolt("postgres://test@127.0.0.1:5432/t")).toBe(false);
+  });
+  it("Schreiben auf gepoolter Adresse: Abbruch ohne etwas aus der Adresse", () => {
+    expect(() => schreibAdressePruefen("postgres://u:pw-geheim@ep-x-pooler.neon.tech/db")).toThrow(
+      "Zum Schreiben braucht das Skript die direkte Datenbank-Adresse (nicht die gepoolte). Nichts geschrieben. Bitte Claude Bescheid sagen.",
+    );
+    try {
+      schreibAdressePruefen("postgres://u:pw-geheim@ep-x-pooler.neon.tech/db");
+    } catch (e) {
+      expect(String((e as Error).message)).not.toMatch(/geheim|neon\.tech/);
+    }
+    expect(() => schreibAdressePruefen("postgres://u:pw@ep-x.neon.tech/db")).not.toThrow();
+  });
+});
+
+describe("befehl", () => {
+  it("quotet nur den Wert, damit bash die Zuweisung erkennt", () => {
+    const o = optionenAusUmgebung({ WORKSPACE: "a b'c", GELD_START_SKRIPT: "/x y/geld-start.sh", STICHTAG: "2026-12-01" }, "2026-12-10");
+    const cmd = befehl(o, "schreiben", "0123456789");
+    expect(cmd).toBe(`SCHREIBEN=j PLAN=0123456789 STICHTAG=2026-12-01 WORKSPACE='a b'\\''c' bash '/x y/geld-start.sh'`);
+    // Gegenprobe mit echtem bash: die Zuweisungen kommen als Umgebung an.
+    const probe = cmd.replace(/ bash '\/x y\/geld-start\.sh'$/, ` /bin/bash -c 'printf "%s|%s" "$WORKSPACE" "$PLAN"'`);
+    expect(probe).not.toBe(cmd);
+    expect(execFileSync("/bin/bash", ["-c", probe], { encoding: "utf8" })).toBe("a b'c|0123456789");
+  });
+});
+
+describe("NachCommitFehler", () => {
+  it("sagt in der ersten Zeile, dass festgeschrieben ist", () => {
+    const t = fehlerText(new NachCommitFehler("Lesen fehlgeschlagen"));
+    expect(t.split("\n")[0]).toBe("ACHTUNG: Die Daten oben SIND festgeschrieben (nicht zurückgerollt). Bitte nicht noch einmal starten und Claude Bescheid sagen.");
+    expect(t).toContain("Lesen fehlgeschlagen");
+    expect(t).not.toContain("ABBRUCH");
   });
 });

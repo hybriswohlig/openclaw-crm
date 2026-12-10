@@ -6,6 +6,7 @@
 # Holt die Produktions-Datenbank selbst aus Vercel (wie ausgaben-sixt.sh) und löscht die
 # Zwischendateien sofort wieder. Ohne Platzhalter, ohne Rückfragen. Hält bei jedem Fehler an.
 # Die Datenbank-Adresse wird nie gedruckt und nie als Argument übergeben (nur als Umgebung).
+# Geschrieben wird nur über die direkte (ungepoolte) Adresse; lesen geht auch gepoolt.
 set +x
 set -euo pipefail
 
@@ -82,9 +83,27 @@ if ! HOST="$(host_aus_url "$URL")"; then
   echo "Datenbank: (Adresse nicht lesbar)"
   abbruch "Die Datenbank-Adresse aus Vercel ($GEFUNDEN) hat eine unerwartete Form. Bitte Claude Bescheid sagen."
 fi
+HOST="$(printf '%s' "$HOST" | tr '[:upper:]' '[:lower:]')"
 echo "Datenbank: $HOST (Production, $GEFUNDEN) · Skript: $WEB/scripts/geld-start.ts"
-if [ "$GEFUNDEN" = "DATABASE_URL" ]; then echo "Hinweis: nur die gepoolte Adresse gefunden ($GEFUNDEN)."; fi
-if [ "${SCHREIBEN:-}" = "j" ]; then echo "Modus: SCHREIBEN"; else echo "Modus: nur LESEN"; fi
+
+# Gepoolt: Schlüssel ohne UNPOOLED/NON_POOLING oder Host mit „-pooler“ (PgBouncer).
+GEPOOLT=""
+case "$GEFUNDEN" in
+  DATABASE_URL_UNPOOLED|POSTGRES_URL_NON_POOLING) ;;
+  *) GEPOOLT="j"; echo "Hinweis: nur die gepoolte Adresse gefunden ($GEFUNDEN)." ;;
+esac
+case "$HOST" in
+  *-pooler*) if [ -z "$GEPOOLT" ]; then echo "Hinweis: die Adresse ($GEFUNDEN) zeigt auf den Pooler."; fi; GEPOOLT="j" ;;
+esac
+
+# Schreibmodus wie im Skript: SCHREIBEN ohne Rand, Groß/klein egal, gleich „j“.
+SCHREIBMODUS=""
+SCHREIBEN_NORM="$(printf '%s' "${SCHREIBEN:-}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+if [ "$SCHREIBEN_NORM" = "j" ]; then SCHREIBMODUS="j"; fi
+if [ -n "$SCHREIBMODUS" ]; then echo "Modus: SCHREIBEN"; else echo "Modus: nur LESEN"; fi
+if [ -n "$SCHREIBMODUS" ] && [ -n "$GEPOOLT" ]; then
+  abbruch "Zum Schreiben braucht das Skript die direkte Datenbank-Adresse (nicht die gepoolte). Nichts geschrieben. Bitte Claude Bescheid sagen."
+fi
 
 cd "$WEB"
 # Adresse nur als Umgebung des Kindprozesses (nicht als Argument, nicht über env).

@@ -85,12 +85,12 @@ describe.skipIf(!url)("Geld-Start auf Postgres", { timeout: 60_000 }, () => {
     kind: string,
     betrag: string,
     firma: string | null,
-    extra: { deal?: string | null; quelle?: string | null; datum?: string; storniert?: string | null; w?: string } = {},
+    extra: { deal?: string | null; quelle?: string | null; datum?: string; storniert?: string | null; w?: string; text?: string } = {},
   ) => {
     const id = randomUUID();
     await sql`insert into employee_ledger (id, workspace_id, employee_id, date, kind, amount, operating_company_id, deal_record_id, quelle, storniert_von_id, description)
       values (${id}, ${extra.w ?? ws}, ${employee}, ${extra.datum ?? "2026-10-15"}, ${kind}, ${betrag}, ${firma}, ${extra.deal ?? null},
-        ${extra.quelle ?? null}, ${extra.storniert ?? null}, ${"Altbuchung"})`;
+        ${extra.quelle ?? null}, ${extra.storniert ?? null}, ${extra.text ?? "Altbuchung"})`;
     return id;
   };
 
@@ -111,7 +111,7 @@ describe.skipIf(!url)("Geld-Start auf Postgres", { timeout: 60_000 }, () => {
   const neue = async (w: string = ws) =>
     await sql`select employee_id, operating_company_id as firma, kind::text, amount::text, quelle, description, date::text, deal_record_id,
         paying_operating_company_id, storniert_von_id, ersetzt_id, geldort_id
-      from employee_ledger where workspace_id = ${w} and quelle in ('uebertrag', 'korrektur') and description <> 'Altbuchung'
+      from employee_ledger where workspace_id = ${w} and quelle in ('uebertrag', 'korrektur') and description <> 'Altbuchung' and employee_id <> ${gabi}
       order by employee_id, operating_company_id, quelle`;
 
   beforeAll(async () => {
@@ -162,7 +162,7 @@ describe.skipIf(!url)("Geld-Start auf Postgres", { timeout: 60_000 }, () => {
     await zeile(fritz, "earning", "10.00", K);
     // Gabi: schon übertragen.
     await zeile(gabi, "earning", "80.00", K);
-    await zeile(gabi, "earning", "-80.00", K, { quelle: "korrektur", datum: "2026-11-30" });
+    await zeile(gabi, "earning", "-80.00", K, { quelle: "korrektur", datum: "2026-11-30", text: "Übertrag Altsaldo (Gegenbuchung)" });
     await zeile(gabi, "earning", "80.00", K, { quelle: "uebertrag", datum: "2026-11-30" });
     // Hans: gespeichert Kottke, Auftrag d3 gehört heute Ceylan; jüngste Altbuchung.
     await zeile(hans, "earning", "25.00", K, { deal: d3, datum: "2026-11-28" });
@@ -220,6 +220,7 @@ describe.skipIf(!url)("Geld-Start auf Postgres", { timeout: 60_000 }, () => {
     expect(text).toContain("Hinweis: 1 Altbuchungen haben eine gespeicherte Firma, die nicht mehr die Firma ihres Auftrags ist.");
     // Gabis Übertrag steht im Fixture vor Hans' Altzeile: die zählt als seitdem neu angelegt.
     expect(text).toContain("Seit dem Übertrag neu angelegte Altbuchungen: 1\n    Hans · 28.11.2026 · Verdienst (earning) · 25,00 €");
+    expect(text).toContain("Seit dem Übertrag geänderte Altbuchungen: 0");
     expect(text).toContain("✓ Keine Widersprüche.");
     const wrapper = path.resolve(process.cwd(), "scripts/geld-start.sh");
     const m = /Plan-Code: ([0-9a-f]{10})/.exec(text);
@@ -244,10 +245,16 @@ describe.skipIf(!url)("Geld-Start auf Postgres", { timeout: 60_000 }, () => {
     for (const d of [d1, d2, d3]) expect(b.dealFirma.get(d) ?? null).toBe(await financial.resolveDealOperatingCompany(ws, d));
   });
 
-  it("Stichtag vor der jüngsten Altbuchung: Lesephase bricht ab", async () => {
+  it("Stichtag vor der jüngsten Altbuchung: Lesephase bricht ab; mit OHNE_UEBERTRAG=j nur ein Hinweis", async () => {
     await expect(skript.main({ ...env, STICHTAG: "2026-11-27" }, () => {})).rejects.toThrow(
       "Der Stichtag liegt vor der jüngsten Altbuchung (28.11.2026). Bitte ohne STICHTAG starten oder ein späteres Datum wählen.",
     );
+    const l: string[] = [];
+    await skript.main({ ...env, STICHTAG: "2026-11-27", OHNE_UEBERTRAG: "j" }, (z) => l.push(z));
+    expect(l.join("\n")).toContain(
+      "Hinweis (OHNE_UEBERTRAG=j, daher kein Abbruch): Der Stichtag liegt vor der jüngsten Altbuchung (28.11.2026).",
+    );
+    expect(l.at(-1)).toMatch(/Zum Schreiben: SCHREIBEN=j PLAN=[0-9a-f]{10} STICHTAG=2026-11-27 OHNE_UEBERTRAG=j /);
   });
 
   it("Schreiben ohne PLAN oder mit veraltetem PLAN: Abbruch, nichts geschrieben", async () => {
@@ -429,6 +436,11 @@ describe.skipIf(!url)("Geld-Start auf Postgres", { timeout: 60_000 }, () => {
     expect(t.lastIndexOf("Jan · Kottke-Umzüge: übertragen 0,00 €")).toBeGreaterThan(t.indexOf("Weiterhin offen"));
     expect(t).toContain("Fertig.");
     expect((await uebertraegeJan()).map((r) => [r.firma, r.amount])).toEqual([[X.c, "70.00"]]);
+
+    // Jans Altzeile wird nach dem Übertrag bearbeitet (updated_at): eigene Zeile in Abschnitt 5.
+    await sql`update employee_ledger set updated_at = now() + interval '1 second' where workspace_id = ${X.w} and employee_id = ${jan} and quelle is null`;
+    const bearbeitet = await lesePlan(X.env);
+    expect(bearbeitet.text).toContain("Seit dem Übertrag geänderte Altbuchungen: 1\n    Jan · 15.10.2026 · Verdienst (earning) · 70,00 €");
     expect(
       (await sql`select amount::text from employee_ledger where workspace_id = ${X.w} and employee_id = ${kai} and quelle = 'uebertrag'`).map((r) => r.amount),
     ).toEqual(["15.00"]);
@@ -481,6 +493,110 @@ describe.skipIf(!url)("Geld-Start auf Postgres", { timeout: 60_000 }, () => {
     const l: string[] = [];
     await skript.main({ ...Y.env, SCHREIBEN: "j", PLAN: frisch.plan }, (z) => l.push(z));
     expect(l.join("\n")).toContain("Nichts, alles war schon da.");
+  });
+
+  it("Sperre ausgehebelt: serializable lässt trotzdem nur einen Lauf festschreiben (40001)", async () => {
+    const Y = await aufbau("Serializable");
+    const [p1, p2] = [await Y.person("Sina"), await Y.person("Sven")];
+    await zeile(p1, "earning", "13.00", Y.k, { w: Y.w });
+    await zeile(p2, "payment", "24.00", Y.c, { w: Y.w });
+    // Wie im Fall der Nachprüfung: Spritgeld gibt es schon. (Sonst wartet der zweite Lauf am Primärschlüssel
+    // von lohn_einstellungen auf den ersten und bekäme nach dessen Commit ebenfalls 40001.)
+    await sql`insert into lohn_einstellungen (operating_company_id, workspace_id, spritgeld_cents) values (${Y.k}, ${Y.w}, 1500), (${Y.c}, ${Y.w}, 1500)`;
+    const { plan } = await lesePlan(Y.env);
+    const o = skript.optionenAusUmgebung({ ...Y.env, PLAN: plan });
+
+    let einsDa!: () => void;
+    const einsSignal = new Promise<void>((r) => (einsDa = r));
+    let zweiDa!: () => void;
+    const zweiSignal = new Promise<void>((r) => (zweiDa = r));
+    // Lauf 1 schreibt und wartet, bis Lauf 2 auch geschrieben hat (oder fertig ist); beide haben dasselbe gelesen.
+    const lauf1 = skript.schreiben(o, () => {}, {
+      nachDemSchreiben: async () => {
+        einsDa();
+        // Höchstens 10 s warten, damit ein Fehler im Test nie hängen bleibt.
+        await Promise.race([zweiSignal, new Promise((r) => setTimeout(r, 10_000))]);
+      },
+    });
+    await Promise.race([einsSignal, lauf1.catch(() => {})]);
+    // Lauf 2 tut so, als wäre die Sitzungssperre frei (wie hinter einem Pooler).
+    const lauf2 = skript
+      .schreiben(o, () => {}, { sperreErzwingen: true, nachDemSchreiben: async () => zweiDa() })
+      .finally(() => zweiDa());
+    const ergebnisse = await Promise.allSettled([lauf1, lauf2]);
+    expect(ergebnisse.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+    const abgelehnt = ergebnisse.filter((r): r is PromiseRejectedResult => r.status === "rejected");
+    expect(abgelehnt).toHaveLength(1);
+    expect(abgelehnt[0].reason.message).toBe(skript.DAZWISCHEN);
+    expect(skript.fehlerText(abgelehnt[0].reason)).toBe(
+      "ABBRUCH: Ein anderer Lauf oder eine gleichzeitige Buchung kam dazwischen. Nichts geschrieben. Bitte noch einmal lesen und dann schreiben.",
+    );
+
+    const paare = await sql`select employee_id, operating_company_id as firma, quelle, count(*)::int as n from employee_ledger
+      where workspace_id = ${Y.w} and quelle in ('uebertrag', 'korrektur') group by 1, 2, 3`;
+    expect(paare.map((r) => [r.employee_id, r.firma, r.quelle, r.n]).sort()).toEqual(
+      [
+        [p1, Y.k, "korrektur", 1],
+        [p1, Y.k, "uebertrag", 1],
+        [p2, Y.c, "korrektur", 1],
+        [p2, Y.c, "uebertrag", 1],
+      ].sort(),
+    );
+    const orte = await sql`select operating_company_id as firma, lower(trim(name)) as name, count(*)::int as n from geldorte where workspace_id = ${Y.w} group by 1, 2`;
+    expect(orte).toHaveLength(5);
+    expect(orte.every((r) => r.n === 1)).toBe(true);
+    expect(await anzahl(sql`select count(*)::int as n from lohn_einstellungen where workspace_id = ${Y.w}`)).toBe(2);
+  });
+
+  it("Übertrag nachträglich storniert (wie die App) oder gelöscht: aufgelistet, nie neu geplant", async () => {
+    const W = await aufbau("Storno");
+    const lea = await W.person("Lea");
+    await zeile(lea, "earning", "40.00", W.k, { w: W.w });
+    await skript.main({ ...W.env, SCHREIBEN: "j", PLAN: (await lesePlan(W.env)).plan }, () => {});
+    const [ue] = await sql`select id from employee_ledger where workspace_id = ${W.w} and employee_id = ${lea} and quelle = 'uebertrag'`;
+    // Storno wie services/lohn.ts: Korrektur −B „Storno: …“, Original bekommt storniert_von_id.
+    const storno = await zeile(lea, "earning", "-40.00", W.k, { w: W.w, quelle: "korrektur", datum: STICHTAG, text: "Storno: Altsaldo bis 01.12.2026" });
+    await sql`update employee_ledger set storniert_von_id = ${storno}, updated_at = now() where id = ${ue.id}`;
+
+    const nach = await lesePlan(W.env);
+    expect(nach.text).toContain("Lea: Übertrag wurde nachträglich geändert oder storniert");
+    expect(nach.text).toContain("Zu schreiben: 0 Paare (0 Zeilen)");
+    await expect(skript.main({ ...W.env, SCHREIBEN: "j", PLAN: nach.plan }, () => {})).rejects.toThrow("Abweichung seit dem Übertrag bei 1 Person(en)");
+
+    // Übertragszeile ganz gelöscht (von Hand), Gegenbuchung bleibt: weiter aufgelistet.
+    await sql`delete from employee_ledger where id in (${ue.id}, ${storno})`;
+    const geloescht = await lesePlan(W.env);
+    expect(geloescht.text).toContain("Lea: Übertrag wurde nachträglich geändert oder storniert");
+    expect(geloescht.text).toContain("Zu schreiben: 0 Paare (0 Zeilen)");
+    expect(await anzahl(sql`select count(*)::int as n from employee_ledger where workspace_id = ${W.w} and employee_id = ${lea} and quelle = 'uebertrag'`)).toBe(0);
+  });
+
+  it("Fehler nach dem Festschreiben: Daten bleiben, Meldung sagt klar, dass festgeschrieben ist", async () => {
+    const Z = await aufbau("Nach Commit");
+    const mo = await Z.person("Mo");
+    await zeile(mo, "earning", "9.00", Z.k, { w: Z.w });
+    const { plan } = await lesePlan(Z.env);
+    const l: string[] = [];
+    const fehler = await skript
+      .main({ ...Z.env, SCHREIBEN: "j", PLAN: plan }, (z) => l.push(z), {
+        nachDemCommit: async () => {
+          throw new Error("Neulesen fehlgeschlagen (Test)");
+        },
+      })
+      .then(
+        () => null,
+        (e: unknown) => e,
+      );
+    expect(fehler).toBeInstanceOf(skript.NachCommitFehler);
+    const ausgabe = skript.fehlerText(fehler);
+    expect(ausgabe.split("\n")[0]).toBe(
+      "ACHTUNG: Die Daten oben SIND festgeschrieben (nicht zurückgerollt). Bitte nicht noch einmal starten und Claude Bescheid sagen.",
+    );
+    expect(ausgabe).toContain("Neulesen fehlgeschlagen (Test)");
+    expect(ausgabe).not.toContain("ABBRUCH");
+    expect(l.join("\n")).toContain("Geschrieben:");
+    expect(await anzahl(sql`select count(*)::int as n from employee_ledger where workspace_id = ${Z.w} and quelle in ('uebertrag', 'korrektur')`)).toBe(2);
+    expect(await anzahl(sql`select count(*)::int as n from geldorte where workspace_id = ${Z.w}`)).toBe(5);
   });
 
   it("OHNE_UEBERTRAG und STICHTAG in der Zukunft", async () => {

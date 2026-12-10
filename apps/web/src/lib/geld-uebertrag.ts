@@ -70,8 +70,15 @@ export interface AbweichungFirma {
   differenzCents: number;
 }
 
+export const GRUND_GEAENDERT = "Übertrag wurde nachträglich geändert oder storniert";
+
 export interface Abweichung {
   employeeId: string;
+  /**
+   * betrag: Altsaldo heute ≠ übertragen. geaendert: kein sauberes aktives Paar
+   * mehr (Übertrag storniert, gelöscht oder Gegenbuchung ohne Übertrag).
+   */
+  grund: "betrag" | "geaendert";
   /** Alle Firmen der Person mit Übertrag oder Altsaldo, nach firmaId. */
   firmen: AbweichungFirma[];
   gesamtUebertragenCents: number;
@@ -162,33 +169,82 @@ export function stichtagGegenAltbuchungen(stichtag: string, altDaten: Iterable<s
     : `Der Stichtag (heute) liegt vor der jüngsten Altbuchung (${deDatum(juengste)}). Diese Altbuchung mit Datum in der Zukunft bitte zuerst prüfen.`;
 }
 
-/** Aktive `uebertrag`-Zeile (nicht storniert), Firma wie gespeichert. */
+/** Vergleich ohne Sprachregeln (fest, unabhängig von der Umgebung). */
+const vgl = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+
+/**
+ * Zeile mit `quelle` uebertrag oder korrektur (aktiv oder storniert), Firma wie
+ * gespeichert. Andere Herkünfte werden ignoriert.
+ */
 export interface UebertragVorhanden {
   employeeId: string;
   firmaId: string | null;
   kind: EmployeeLedgerKind;
   betrag: string;
+  quelle: string | null;
+  /** `storniert_von_id` leer. */
+  aktiv: boolean;
+  dealId: string | null;
+  beschreibung: string | null;
+}
+
+/** Gegenbuchung eines Übertrags: aktive `korrektur` mit genau dem Gegenbuchungstext, ohne Auftrag. */
+export function istGegenbuchung(z: UebertragVorhanden): boolean {
+  return z.quelle === "korrektur" && z.aktiv && z.dealId === null && z.beschreibung === GEGENBUCHUNG_TEXT;
 }
 
 /**
  * Plan aus allen Zeilen des Workspace. Nur Zeilen ohne `quelle` zählen zum
- * Altsaldo. `schon`: aktive `uebertrag`-Zeilen.
+ * Altsaldo. `schon`: Zeilen mit `quelle` uebertrag oder korrektur.
  *
- * Person ohne Übertrag: je Firma ein Paar (Saldo ≠ 0). Person mit Übertrag
- * (bei irgendeiner Firma): nie ein zweites Paar. Je Firma der Person (aus
- * Altsaldo und Übertrag) muss der heutige Altsaldo gleich dem übertragenen
- * Betrag sein; eine Firma mit Altsaldo ≠ 0 ohne Übertrag zählt als 0
- * übertragen. Weicht eine Firma ab, steht die Person unter `abweichungen`,
- * sonst still unter `schonUebertragen`.
+ * Eine Person „hatte einen Übertrag“, wenn sie irgendeine `uebertrag`-Zeile hat
+ * (aktiv oder storniert) oder eine aktive Gegenbuchung (`istGegenbuchung`).
+ * Sie bekommt nie ein neues Paar. Sauber ist ihr Übertrag nur, wenn keine
+ * `uebertrag`-Zeile storniert ist und die aktiven `uebertrag`-Zeilen und die
+ * Gegenbuchungen genau paarweise zusammenpassen (Firma, Art, Betrag mit
+ * umgekehrtem Vorzeichen). Sonst: Abweichung „geändert oder storniert“.
+ * Bei sauberem Übertrag muss je Firma (aus Altsaldo und Übertrag) der heutige
+ * Altsaldo gleich dem übertragenen Betrag sein; eine Firma mit Altsaldo ≠ 0
+ * ohne Übertrag zählt als 0 übertragen. Weicht eine Firma ab: Abweichung
+ * „betrag“, sonst still unter `schonUebertragen`. Personen ohne Übertrag: je
+ * Firma ein Paar (Saldo ≠ 0).
  */
 export function uebertragPlanen(zeilen: readonly AltZeile[], schon: Iterable<UebertragVorhanden>): UebertragPlan {
   const uebertragen = new Map<string, number>();
   const mitUebertrag = new Set<string>();
+  const storniert = new Set<string>();
+  const aktivU = new Map<string, number>();
+  /** Je Person: Zähler „Firma|Art|Cent“ (+1 je aktiver uebertrag-Zeile, −1 je passender Gegenbuchung). */
+  const paarung = new Map<string, Map<string, number>>();
+  const firmenAusUebertrag = new Map<string, Set<string>>();
+  const zaehle = (emp: string, k: string, d: number) => {
+    const m = paarung.get(emp) ?? new Map<string, number>();
+    m.set(k, (m.get(k) ?? 0) + d);
+    paarung.set(emp, m);
+  };
   for (const s of schon) {
-    const k = schluessel(s.employeeId, s.firmaId);
-    uebertragen.set(k, (uebertragen.get(k) ?? 0) + deltaCents(s.kind, s.betrag));
+    const gegen = istGegenbuchung(s);
+    if (s.quelle !== "uebertrag" && !gegen) continue;
     mitUebertrag.add(s.employeeId);
+    const f = firmenAusUebertrag.get(s.employeeId) ?? new Set<string>();
+    f.add(s.firmaId ?? "");
+    firmenAusUebertrag.set(s.employeeId, f);
+    if (s.quelle === "uebertrag" && !s.aktiv) {
+      storniert.add(s.employeeId);
+      continue;
+    }
+    const cents = betragCents(s.betrag);
+    if (s.quelle === "uebertrag") {
+      const k = schluessel(s.employeeId, s.firmaId);
+      uebertragen.set(k, (uebertragen.get(k) ?? 0) + deltaCents(s.kind, s.betrag));
+      zaehle(s.employeeId, `${s.firmaId ?? ""}|${s.kind}|${cents}`, 1);
+      aktivU.set(s.employeeId, (aktivU.get(s.employeeId) ?? 0) + 1);
+    } else {
+      zaehle(s.employeeId, `${s.firmaId ?? ""}|${s.kind}|${-cents}`, -1);
+    }
   }
+  const sauber = (emp: string) =>
+    !storniert.has(emp) && (aktivU.get(emp) ?? 0) > 0 && [...(paarung.get(emp)?.values() ?? [])].every((n) => n === 0);
 
   const mitFirma = new Map<string, UebertragPosten>();
   const ohne = new Map<string, OhneFirmaPosten>();
@@ -208,8 +264,7 @@ export function uebertragPlanen(zeilen: readonly AltZeile[], schon: Iterable<Ueb
     mitFirma.set(k, p);
   }
 
-  const ordnung = (a: UebertragPosten, b: UebertragPosten) =>
-    a.firmaId.localeCompare(b.firmaId) || a.employeeId.localeCompare(b.employeeId);
+  const ordnung = (a: UebertragPosten, b: UebertragPosten) => vgl(a.firmaId, b.firmaId) || vgl(a.employeeId, b.employeeId);
   const alle = [...mitFirma.values()].sort(ordnung);
   const zuSchreiben: UebertragPosten[] = [];
   const schonUebertragen: UebertragPosten[] = [];
@@ -223,20 +278,22 @@ export function uebertragPlanen(zeilen: readonly AltZeile[], schon: Iterable<Ueb
   // Personen mit Übertrag: je Firma vergleichen.
   const abweichungen: Abweichung[] = [];
   for (const emp of [...mitUebertrag].sort()) {
-    const firmen = new Set<string>();
-    for (const k of [...mitFirma.keys(), ...uebertragen.keys()]) {
+    const firmen = new Set<string>(firmenAusUebertrag.get(emp) ?? []);
+    for (const k of mitFirma.keys()) {
       const [e, f] = [k.slice(0, k.indexOf("|")), k.slice(k.indexOf("|") + 1)];
       if (e === emp) firmen.add(f);
     }
-    const liste: AbweichungFirma[] = [...firmen].sort().map((f) => {
+    const liste: AbweichungFirma[] = [...firmen].sort(vgl).map((f) => {
       const k = schluessel(emp, f === "" ? null : f);
       const altCents = mitFirma.get(k)?.saldoCents ?? 0;
       const uebertragenCents = uebertragen.get(k) ?? 0;
       return { firmaId: f, uebertragenCents, altCents, differenzCents: altCents - uebertragenCents };
     });
-    if (liste.some((f) => f.differenzCents !== 0)) {
+    const istSauber = sauber(emp);
+    if (!istSauber || liste.some((f) => f.differenzCents !== 0)) {
       abweichungen.push({
         employeeId: emp,
+        grund: istSauber ? "betrag" : "geaendert",
         firmen: liste,
         gesamtUebertragenCents: liste.reduce((s, f) => s + f.uebertragenCents, 0),
         gesamtAltCents: liste.reduce((s, f) => s + f.altCents, 0),
@@ -262,8 +319,8 @@ export function uebertragPlanen(zeilen: readonly AltZeile[], schon: Iterable<Ueb
     schonUebertragen,
     abweichungen,
     ausgeglichen,
-    ohneFirma: [...ohne.values()].sort((a, b) => a.employeeId.localeCompare(b.employeeId)),
-    summenJeFirma: [...summen.values()].sort((a, b) => a.firmaId.localeCompare(b.firmaId)),
+    ohneFirma: [...ohne.values()].sort((a, b) => vgl(a.employeeId, b.employeeId)),
+    summenJeFirma: [...summen.values()].sort((a, b) => vgl(a.firmaId, b.firmaId)),
   };
 }
 
@@ -344,15 +401,36 @@ export interface PlanInhalt {
 export function planKanonisch(p: PlanInhalt): string {
   const geldorte = p.geldorte
     .map((g) => [g.firmaId, g.name, g.art, g.liegtBeiText, g.startDatum] as const)
-    .sort((a, b) => `${a[0]}|${a[1]}`.localeCompare(`${b[0]}|${b[1]}`));
-  const einstellungen = p.einstellungen.map((e) => [e.firmaId, e.cents] as const).sort((a, b) => a[0].localeCompare(b[0]));
+    .sort((a, b) => vgl(`${a[0]}|${a[1]}`, `${b[0]}|${b[1]}`));
+  const einstellungen = p.einstellungen.map((e) => [e.firmaId, e.cents] as const).sort((a, b) => vgl(a[0], b[0]));
   const paare = (p.ohneUebertrag ? [] : p.paare)
     .map((x) => [x.employeeId, x.firmaId, x.saldoCents, uebertragsZeilen(x, p.stichtag).map((z) => [z.kind, z.betragCents, z.quelle, z.beschreibung])] as const)
-    .sort((a, b) => `${a[0]}|${a[1]}`.localeCompare(`${b[0]}|${b[1]}`));
+    .sort((a, b) => vgl(`${a[0]}|${a[1]}`, `${b[0]}|${b[1]}`));
   return JSON.stringify({ v: 1, ws: p.ws, stichtag: p.stichtag, ohneUebertrag: p.ohneUebertrag, geldorte, einstellungen, paare });
 }
 
 /** Plan-Code: die ersten 10 Hex-Zeichen von SHA-256 über die kanonische Form. */
 export function planCode(p: PlanInhalt): string {
   return createHash("sha256").update(planKanonisch(p), "utf8").digest("hex").slice(0, 10);
+}
+
+/**
+ * Host einer Postgres-Adresse (postgres:// oder postgresql://), Teil nach dem
+ * letzten „@“ vor Pfad, Abfrage und Port, klein geschrieben. null, wenn die
+ * Form nicht eindeutig ist. Gibt nie etwas anderes aus der Adresse zurück.
+ */
+export function hostAusUrl(url: string | null | undefined): string | null {
+  const u = (url ?? "").trim();
+  const m = /^postgres(?:ql)?:\/\/(.*)$/i.exec(u);
+  if (!m) return null;
+  const rest = m[1];
+  const vorne = rest.split("?")[0].split("#")[0];
+  if (rest.includes("@") && !vorne.includes("@")) return null;
+  const host = vorne.slice(vorne.lastIndexOf("@") + 1).split("/")[0].split(":")[0].toLowerCase();
+  return /^[a-z0-9.-]+$/.test(host) ? host : null;
+}
+
+/** Gepoolte Adresse (PgBouncer, Host mit „-pooler“): darauf schreibt das Startskript nicht. */
+export function istGepoolt(url: string | null | undefined): boolean {
+  return (hostAusUrl(url) ?? "").includes("-pooler");
 }
