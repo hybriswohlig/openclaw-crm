@@ -7,6 +7,7 @@ import {
   timestamp,
   boolean,
   index,
+  jsonb,
 } from "drizzle-orm/pg-core";
 import { workspaces } from "./workspace";
 import { employees } from "./employees";
@@ -86,6 +87,20 @@ export const employeeLedger = pgTable(
     dueDate: date("due_date"),
     /** Beleg / Rechnung als base64 data URL (z.B. Sprit-Quittung). */
     receiptFile: text("receipt_file"),
+    /** Herkunft (Migration 0073); der Code prüft die Werte, Altzeilen bleiben null. */
+    quelle: text("quelle").$type<"lohn" | "spritgeld" | "auslage" | "auszahlung" | "vorschuss" | "korrektur">(),
+    /** Rechenbasis der Zeile (z.B. Minuten und Sätze bei Lohn). */
+    basis: jsonb("basis"),
+    /** Gegenbuchung: diese Zeile wurde durch die genannte Zeile storniert. */
+    storniertVonId: text("storniert_von_id"),
+    /** Neue Zeile ersetzt die genannte (Neuberechnung). */
+    ersetztId: text("ersetzt_id"),
+    expenseId: text("expense_id"),
+    /** Geldort, aus dem ausgezahlt oder in den kassiert wurde (FK im SQL, hier nur Spalte). */
+    geldortId: text("geldort_id"),
+    pruefen: text("pruefen"),
+    sammelId: text("sammel_id"),
+    erhaltenUeberEmployeeId: text("erhalten_ueber_employee_id"),
     createdAt: timestamp("created_at").notNull().defaultNow(),
     updatedAt: timestamp("updated_at").notNull().defaultNow(),
   },

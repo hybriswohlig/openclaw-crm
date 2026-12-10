@@ -46,6 +46,9 @@ export const employees = pgTable(
     locale: text("locale").$type<"de" | "en" | "tr" | "ar" | "pl" | "uk" | "ru">().notNull().default("de"),
     /** Schriftliche Einwilligung für echte Teamfotos im Portal; null = nur Initialen. */
     photoConsentAt: timestamp("photo_consent_at", { withTimezone: true }),
+    /** Lohn und Geld (0073): nach Stunden oder Pauschale je Auftrag. */
+    lohnart: text("lohnart").$type<"stunden" | "pauschale">().notNull().default("stunden"),
+    pauschaleCents: integer("pauschale_cents"),
     createdAt: timestamp("created_at").notNull().defaultNow(),
     updatedAt: timestamp("updated_at").notNull().defaultNow(),
   },
@@ -78,6 +81,10 @@ export const dealEmployees = pgTable(
     plannedWorkMinutes: integer("planned_work_minutes"),
     confirmedAt: timestamp("confirmed_at", { withTimezone: true }),
     confirmedBy: text("confirmed_by"),
+    /** Lohn und Geld (0073): Abweichung von Lohnart und Pauschale der Person für diesen Auftrag. */
+    lohnartOverride: text("lohnart_override").$type<"stunden" | "pauschale">(),
+    pauschaleOverrideCents: integer("pauschale_override_cents"),
+    istGefahren: boolean("ist_gefahren").notNull().default(false),
     createdAt: timestamp("created_at").notNull().defaultNow(),
   },
   (table) => [
