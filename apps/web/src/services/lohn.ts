@@ -17,7 +17,7 @@ import { centZuDezimal } from "@/lib/kosten-aufteilen";
 import { lohnRechnen, stundenBetragCents, type LohnBasis } from "@/lib/lohn";
 import { dealTerminLesen, teamLohnLesen, type TeamLohnZeile } from "./einsatz";
 import type { DbExecutor } from "./einsatz-personen";
-import { vorschussAnwenden, zuordnungSperren } from "./auszahlung";
+import { vorschussAnwenden, zuordnungenSperren } from "./auszahlung";
 import { resolveDealOperatingCompany } from "./financial";
 import { ladeDealKopf } from "./kalkulations-ansicht-db";
 
@@ -244,6 +244,10 @@ export async function lohnFuerAuftragBuchen(
 
   let gebucht = 0;
   await db.transaction(async (tx) => {
+    // Vor jedem Schreiben alle Personen sperren, sortiert wie die Sammelauszahlung. Sonst
+    // nähme der Lauf die Sperren erst beim Einfügen in Teamreihenfolge (Verklemmung mit
+    // Sammelauszahlung oder Korrektur, und der ganze Lauf fiele aus).
+    if (k.firmaId) await zuordnungenSperren(tx, ws, ids, k.firmaId);
     const vorhanden = await tx
       .select({
         id: employeeLedger.id,
@@ -322,6 +326,8 @@ export async function lohnErneutBuchen(
   const r = rechnen(p, k.stempel.get(employeeId) ?? null);
 
   return db.transaction(async (tx) => {
+    // Sperre vor jedem Schreiben, wie im normalen Lauf.
+    if (k.firmaId) await zuordnungenSperren(tx, ws, [employeeId], k.firmaId);
     const [aktiv] = await tx
       .select({ id: employeeLedger.id })
       .from(employeeLedger)
@@ -391,7 +397,7 @@ async function gegenbuchen(
     .where(and(eq(employeeLedger.id, ledgerId), eq(employeeLedger.workspaceId, ws)))
     .limit(1);
   if (!kopf) throw new LohnFehler("NICHT_GEFUNDEN");
-  if (kopf.firmaId) await zuordnungSperren(tx, ws, kopf.employeeId, kopf.firmaId);
+  if (kopf.firmaId) await zuordnungenSperren(tx, ws, [kopf.employeeId], kopf.firmaId);
   const [alt] = await tx
     .select()
     .from(employeeLedger)

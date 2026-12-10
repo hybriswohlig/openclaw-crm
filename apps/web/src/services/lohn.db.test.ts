@@ -358,4 +358,83 @@ describe.skipIf(!url)("Lohn auf Postgres", { timeout: 20_000 }, () => {
     expect((await svc.ladeLohnZeilen(ws, deal1)).find((z) => z.id === vorher.id)?.pruefen).toBeNull();
     expect((await svc.ladePruefliste(ws)).some((p) => p.ledgerId === vorher.id)).toBe(false);
   });
+
+  it("Lauf, Sammelauszahlung und Korrektur gleichzeitig: Sperren in fester Reihenfolge, keine Verklemmung", { timeout: 120_000 }, async () => {
+    const auszahlung = await import("./auszahlung");
+    // x sortiert vor y (Reihenfolge der Sammelauszahlung); im Team steht y vor x (Reihenfolge des Laufs).
+    const [x, y] = [randomUUID(), randomUUID()].sort();
+    await sql`insert into employees (id, workspace_id, name, hourly_rate, rate_work_cents, rate_drive_cents, lohnart, pauschale_cents) values
+      (${x}, ${ws}, 'Xaver', '20.00', 2000, 1500, 'stunden', null),
+      (${y}, ${ws}, 'Yara', '20.00', 2000, 1500, 'pauschale', 10000)`;
+    const kasse = randomUUID();
+    await sql`insert into geldorte (id, workspace_id, operating_company_id, art, name) values (${kasse}, ${ws}, ${firmaK}, 'bar', 'Kasse Gleichzeitig')`;
+    const warte = (ms: number) => new Promise((r) => setTimeout(r, ms));
+    const deals: string[] = [];
+
+    for (let i = 0; i < 12; i++) {
+      const deal = randomUUID();
+      deals.push(deal);
+      await sql`insert into records (id, object_id) values (${deal}, ${dealObj})`;
+      await sql`insert into record_values (id, record_id, attribute_id, text_value, referenced_record_id, date_value) values
+        (${randomUUID()}, ${deal}, ${aName}, ${`Umzug Gleichzeitig ${i}`}, null, null),
+        (${randomUUID()}, ${deal}, ${aFirma}, null, ${firmaK}, null),
+        (${randomUUID()}, ${deal}, ${aDatum}, null, null, '2026-12-09'),
+        (${randomUUID()}, ${deal}, ${aStufe}, ${stDone}, null, null)`;
+      await sql`insert into deal_employees (id, deal_record_id, employee_id, planned_drive_minutes, planned_work_minutes, confirmed_at, ist_gefahren, created_at) values
+        (gen_random_uuid()::text, ${deal}, ${y}, null, null, now(), false, now() - interval '1 minute'),
+        (gen_random_uuid()::text, ${deal}, ${x}, 0, 120, now(), false, now())`;
+      await sql`insert into employee_time_entries (id, workspace_id, deal_record_id, employee_id, date, start_at, end_at, break_minutes) values
+        (${randomUUID()}, ${ws}, ${deal}, ${x}, '2026-12-09', '2026-12-09 08:00', '2026-12-09 10:00', 0)`;
+      expect((await svc.lohnFuerAuftragBuchen(ws, deal, null)).gebucht).toBe(2);
+      const [rx] = (await lohnZeilen(x, deal)).filter((z) => z.quelle === "lohn");
+
+      // Jetzt beide gefahren (der Lauf fügt Spritgeld für y, dann für x ein) und neue Zeiten für x
+      // (der Lauf markiert die Lohnzeile von x, bevor er ihr Spritgeld einfügt).
+      await sql`update deal_employees set ist_gefahren = true where deal_record_id = ${deal}`;
+      await sql`insert into employee_time_entries (id, workspace_id, deal_record_id, employee_id, date, start_at, end_at, break_minutes) values
+        (${randomUUID()}, ${ws}, ${deal}, ${x}, '2026-12-09', '2026-12-09 11:00', '2026-12-09 12:00', 0)`;
+
+      const ergebnisse = await Promise.allSettled([
+        svc.lohnFuerAuftragBuchen(ws, deal, null),
+        warte(i % 4).then(() =>
+          auszahlung.sammelAuszahlungBuchen(
+            ws,
+            {
+              empfaengerEmployeeId: x,
+              firmaId: firmaK,
+              datum: "2026-12-10",
+              geldortId: kasse,
+              teile: [
+                { employeeId: x, betragCents: 3000 },
+                { employeeId: y, betragCents: 3000 },
+              ],
+            },
+            null
+          )
+        ),
+        warte((i * 3) % 7).then(() => svc.lohnKorrigieren(ws, rx.id, { basis: { art: "pauschale", betragCents: 5000 + i } }, null)),
+      ]);
+      expect(ergebnisse.flatMap((r) => (r.status === "rejected" ? [String(r.reason)] : []))).toEqual([]);
+    }
+
+    // Je Person und Auftrag genau eine aktive Lohn- und eine aktive Spritgeldzeile: kein Lauf ging verloren.
+    const aktiv = await sql`select employee_id, deal_record_id, quelle, count(*)::int as n from employee_ledger
+      where workspace_id = ${ws} and employee_id in (${x}, ${y}) and quelle in ('lohn', 'spritgeld') and storniert_von_id is null
+      group by 1, 2, 3`;
+    expect(aktiv).toHaveLength(deals.length * 4);
+    expect(aktiv.every((r) => r.n === 1)).toBe(true);
+    // Keine Auszahlung und keine Forderung ist über ihren Betrag hinaus zugeordnet.
+    const ueberAuszahlung = await sql`select l.id from employee_ledger l join ledger_zuordnungen z on z.auszahlung_id = l.id
+      where l.workspace_id = ${ws} and l.employee_id in (${x}, ${y}) and l.kind = 'payment'
+      group by l.id, l.amount having sum(z.betrag_cents) > round(l.amount * 100)`;
+    expect(ueberAuszahlung).toHaveLength(0);
+    const ueberForderung = await sql`select l.id from employee_ledger l join ledger_zuordnungen z on z.forderung_id = l.id
+      where l.workspace_id = ${ws} and l.employee_id in (${x}, ${y})
+      group by l.id, l.amount having sum(z.betrag_cents) > round(l.amount * 100)`;
+    expect(ueberForderung).toHaveLength(0);
+    // Stornierte Zeilen tragen keine Zuordnung mehr.
+    const aufStorniert = await sql`select z.id from ledger_zuordnungen z join employee_ledger l on l.id = z.forderung_id
+      where z.workspace_id = ${ws} and l.employee_id in (${x}, ${y}) and l.storniert_von_id is not null`;
+    expect(aufStorniert).toHaveLength(0);
+  });
 });

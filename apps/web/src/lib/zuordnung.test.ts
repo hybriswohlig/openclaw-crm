@@ -8,8 +8,18 @@ const f = [
 ];
 
 describe("verteile", () => {
-  it("älteste zuerst, bei gleichem Datum nach id", () => {
+  it("älteste zuerst, bei gleichem Datum in Eingabereihenfolge", () => {
     expect(verteile(30000, f)).toEqual({ zuordnungen: [{ forderungId: "a", betragCents: 20000 }, { forderungId: "b", betragCents: 10000 }], vorschussCents: 0 });
+  });
+  it("gleiches Datum: Eingabereihenfolge bleibt, nicht die id", () => {
+    const gleich = [
+      { id: "c", datum: "2026-12-02", offenCents: 5000 },
+      { id: "b", datum: "2026-12-02", offenCents: 15000 },
+    ];
+    expect(verteile(6000, gleich).zuordnungen).toEqual([
+      { forderungId: "c", betragCents: 5000 },
+      { forderungId: "b", betragCents: 1000 },
+    ]);
   });
   it("Überschuss wird Vorschuss", () => {
     expect(verteile(50000, f).vorschussCents).toBe(10000);

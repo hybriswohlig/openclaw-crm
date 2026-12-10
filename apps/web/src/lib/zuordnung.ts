@@ -4,8 +4,15 @@ export interface Zuordnung { forderungId: string; betragCents: number }
 export interface Verteilung { zuordnungen: Zuordnung[]; vorschussCents: number }
 export type ZuordnungFehler = "SUMME_UEBER_BETRAG" | "UEBER_OFFEN" | "FORDERUNG_UNBEKANNT" | "DOPPELT" | "BETRAG_UNGUELTIG";
 
+/**
+ * Älteste Forderung zuerst. Sortiert nur nach `datum`, und zwar stabil: bei
+ * gleichem Datum bleibt die Reihenfolge der Eingabe. Aufrufer übergeben die
+ * Forderungen in Anlagereihenfolge (Datum, created_at, id wie
+ * `offeneForderungen`), damit der Vorschlag der Anzeige entspricht.
+ */
 export function verteile(betragCents: number, forderungen: readonly OffeneForderung[]): Verteilung {
-  const sortiert = [...forderungen].filter((x) => x.offenCents > 0).sort((a, b) => a.datum.localeCompare(b.datum) || a.id.localeCompare(b.id));
+  // Array.prototype.sort ist stabil (ES2019): gleiche Daten behalten die Eingabereihenfolge.
+  const sortiert = [...forderungen].filter((x) => x.offenCents > 0).sort((a, b) => a.datum.localeCompare(b.datum));
   let rest = betragCents;
   const zuordnungen: Zuordnung[] = [];
   for (const x of sortiert) {

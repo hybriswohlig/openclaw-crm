@@ -14,7 +14,8 @@
  * (Rest = Vorschuss). Gegenzeilen des Übertrags (`korrektur`) zählen nie.
  *
  * Alles, was offene Beträge liest und Zuordnungen schreibt, hält vorher eine
- * Transaktionssperre je Workspace, Person und Firma (`zuordnungSperren`).
+ * Transaktionssperre je Workspace, Person und Firma (`zuordnungSperren`);
+ * mehrere Personen immer vorab und sortiert über `zuordnungenSperren`.
  * Jede Abfrage ist auf den Workspace beschränkt.
  */
 import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
@@ -67,6 +68,17 @@ const betragGueltig = (n: unknown): n is number => typeof n === "number" && Numb
  */
 export async function zuordnungSperren(tx: DbExecutor, ws: string, employeeId: string, firmaId: string): Promise<void> {
   await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`zuordnung:${ws}:${employeeId}:${firmaId}`}, 0))`);
+}
+
+/**
+ * Sperren mehrerer Personen derselben Firma in fester Reihenfolge (nach id
+ * sortiert, doppelte einmal). Wer mehr als eine Person sperrt, nimmt alle
+ * Sperren vorab über diese Funktion, bevor er etwas schreibt: so warten zwei
+ * Transaktionen nie im Kreis aufeinander. Erneutes Sperren derselben Person in
+ * derselben Transaktion (etwa in `vorschussAnwenden`) ist danach harmlos.
+ */
+export async function zuordnungenSperren(tx: DbExecutor, ws: string, employeeIds: readonly string[], firmaId: string): Promise<void> {
+  for (const id of [...new Set(employeeIds)].sort()) await zuordnungSperren(tx, ws, id, firmaId);
 }
 
 /** Anzeigetext einer Forderung: Beschreibung, sonst Lohn/Auslage; Übertrag als „Altsaldo“. */
@@ -234,8 +246,8 @@ export async function sammelAuszahlungBuchen(ws: string, e: SammelEingabe, _user
   const sammelId = crypto.randomUUID();
 
   return db.transaction(async (tx) => {
-    // Alle Sperren vorab in fester Reihenfolge, damit zwei Sammelauszahlungen sich nicht gegenseitig blockieren.
-    for (const id of [...personen].sort()) await zuordnungSperren(tx, ws, id, e.firmaId);
+    // Alle Sperren vorab in fester Reihenfolge (wie der Lohnlauf), sonst warten zwei Transaktionen im Kreis.
+    await zuordnungenSperren(tx, ws, personen, e.firmaId);
     const ledgerIds: string[] = [];
     for (const t of teile) {
       const r = await buchenInTx(
