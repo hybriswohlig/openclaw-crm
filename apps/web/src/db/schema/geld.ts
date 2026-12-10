@@ -5,6 +5,7 @@ import { records } from "./records";
 import { employees } from "./employees";
 import { employeeLedger } from "./employee-ledger";
 import { payments } from "./financial";
+import type { GeldortArt, UmbuchungArt } from "@/lib/geldorte";
 
 // ─── Geldorte (Migration 0073) ────────────────────────────────────────────────
 // Orte, an denen Geld einer Firma liegt: Bank, PayPal, Bargeld, Person usw.
@@ -20,8 +21,8 @@ export const geldorte = pgTable(
     operatingCompanyId: text("operating_company_id")
       .notNull()
       .references(() => records.id, { onDelete: "restrict" }),
-    /** bank, paypal, bar, person, inhaber, fremdkonto (CHECK `geldorte_art_check`). Typ folgt in Task 4. */
-    art: text("art").notNull(),
+    /** bank, paypal, bar, person, inhaber, fremdkonto (CHECK `geldorte_art_check`). */
+    art: text("art").$type<GeldortArt>().notNull(),
     name: text("name").notNull(),
     /** Bei wem das Geld liegt (z.B. Bargeld beim Inhaber). */
     liegtBeiEmployeeId: text("liegt_bei_employee_id").references(() => employees.id, { onDelete: "set null" }),
@@ -58,8 +59,8 @@ export const geldUmbuchungen = pgTable(
     betragCents: integer("betrag_cents").notNull(),
     vonGeldortId: text("von_geldort_id").references(() => geldorte.id, { onDelete: "restrict" }),
     nachGeldortId: text("nach_geldort_id").references(() => geldorte.id, { onDelete: "restrict" }),
-    /** abhebung, einzahlung, abgabe, inhaber, firmenausgleich, sonstiges, storno. Typ folgt in Task 4. */
-    art: text("art").notNull(),
+    /** abhebung, einzahlung, abgabe, inhaber, firmenausgleich, sonstiges, storno (CHECK `geld_umbuchungen_art_check`). */
+    art: text("art").$type<UmbuchungArt>().notNull(),
     notiz: text("notiz"),
     paymentId: text("payment_id").references(() => payments.id, { onDelete: "set null" }),
     /** Gegenbuchung: diese Umbuchung wurde durch die genannte Zeile storniert. */

@@ -1,3 +1,4 @@
+import { sql } from "drizzle-orm";
 import {
   pgTable,
   pgEnum,
@@ -8,6 +9,7 @@ import {
   boolean,
   index,
   jsonb,
+  uniqueIndex,
 } from "drizzle-orm/pg-core";
 import { workspaces } from "./workspace";
 import { employees } from "./employees";
@@ -114,5 +116,15 @@ export const employeeLedger = pgTable(
     ),
     index("employee_ledger_kind_idx").on(table.kind),
     index("employee_ledger_date_idx").on(table.date),
+    // Migration 0073: je Person und Auftrag höchstens eine aktive Lohn- bzw. Spritgeldzeile.
+    uniqueIndex("employee_ledger_lohn_uq")
+      .on(table.employeeId, table.dealRecordId)
+      .where(sql`${table.quelle} = 'lohn' AND ${table.storniertVonId} IS NULL`),
+    uniqueIndex("employee_ledger_spritgeld_uq")
+      .on(table.employeeId, table.dealRecordId)
+      .where(sql`${table.quelle} = 'spritgeld' AND ${table.storniertVonId} IS NULL`),
+    index("employee_ledger_sammel_idx")
+      .on(table.sammelId)
+      .where(sql`${table.sammelId} IS NOT NULL`),
   ]
 );
