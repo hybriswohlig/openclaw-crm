@@ -112,8 +112,8 @@ function LeadSeitenpanel({
 
   useEffect(() => {
     const taste = (e: KeyboardEvent) => {
-      // Ein offener Dialog (Foto im Vollbild) nimmt Escape für sich.
-      if (e.key === "Escape" && !document.querySelector('[role="dialog"][data-state="open"]')) schliessen();
+      // Dialog, Menü und Auswahl (Radix) nehmen Escape zuerst und markieren es als verbraucht.
+      if (e.key === "Escape" && !e.defaultPrevented) schliessen();
     };
     document.addEventListener("keydown", taste);
     return () => document.removeEventListener("keydown", taste);

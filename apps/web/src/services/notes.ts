@@ -97,6 +97,7 @@ export async function listNotes(workspaceId: string, options: { limit?: number; 
     const info = displayMap.get(note.recordId);
     return {
       ...note,
+      source: notizQuelle(note.source, note.createdBy),
       recordDisplayName: info?.displayName || "Unknown",
       objectSlug: info?.objectSlug || "",
       objectName: info?.objectName || "",

@@ -64,11 +64,9 @@ export function UpdatesAnsicht({ dealId, onAnzahl }: { dealId: string; onAnzahl?
     setText("");
     // Die Antwort des Speicherns kennt den Namen noch nicht; die Liste lädt ihn beim nächsten Öffnen.
     const neu: UpdateNotiz = { ...r.data, source: r.data.source ?? "mensch", authorName: r.data.authorName ?? "Du" };
-    setZustand((z) => {
-      const notizen = sortiert([neu, ...(z.art === "fertig" ? z.notizen : [])]);
-      onAnzahl?.(notizen.length);
-      return { art: "fertig", notizen };
-    });
+    const notizen = sortiert([neu, ...(zustand.art === "fertig" ? zustand.notizen : [])]);
+    setZustand({ art: "fertig", notizen });
+    onAnzahl?.(notizen.length);
   }
 
   return (

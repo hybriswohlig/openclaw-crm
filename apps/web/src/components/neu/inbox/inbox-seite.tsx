@@ -35,7 +35,7 @@ import { InboxMitte, type KvAuftrag } from "./inbox-mitte";
 import { KontaktKarte } from "./kontakt-karte";
 import { KurzfassungSpalte } from "./kurzfassung-spalte";
 import { useLaneAktionen } from "./lane-aktionen";
-import { RechteSpalte } from "./rechte-spalte";
+import { RechteSpalte, type InboxReiter } from "./rechte-spalte";
 
 /** Liste und offenes Gespräch alle 60 s still neu (Entscheidung 14). */
 const TAKT_MS = 60_000;
@@ -78,6 +78,7 @@ export function InboxSeite() {
   const [liste, setListe] = useState<ListeZustand>({ art: "laden" });
   const [chipsGesamt, setChipsGesamt] = useState<InboxChips | null>(null);
   const [mitte, setMitte] = useState<MitteZustand>({ art: "leer" });
+  const [rechtsReiter, setRechtsReiter] = useState<InboxReiter>("deal");
   const [infoOffen, setInfoOffen] = useState(false);
   const [verfassen, setVerfassen] = useState<VerfassenZustand>({ art: "zu" });
   /** Nach dem Senden: dieses Gespräch wählen, sobald die neu geladene Liste da ist. */
@@ -438,6 +439,8 @@ export function InboxSeite() {
             mitte.kurz ? (
               <RechteSpalte
                 dealId={mitte.kurz.dealId}
+                reiter={rechtsReiter}
+                onReiter={setRechtsReiter}
                 deal={
                   <KurzfassungSpalte
                     kurz={mitte.kurz}

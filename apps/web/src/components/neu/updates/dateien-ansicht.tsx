@@ -32,7 +32,7 @@ type Zustand =
 
 /** Überschrift und Zusatz je Herkunft, in der Reihenfolge der Anzeige. */
 export const FOTO_GRUPPEN: { herkunft: FotoHerkunft; titel: string; zusatz: string }[] = [
-  { herkunft: "kunde", titel: "Vom Kunden", zusatz: "WhatsApp, E-Mail, Portal" },
+  { herkunft: "kunde", titel: "Vom Kunden", zusatz: "WhatsApp, E-Mail, Upload fürs Portal" },
   { herkunft: "wir", titel: "Von uns gesendet", zusatz: "zählt nicht fürs Inventar" },
   { herkunft: "intern", titel: "Intern hochgeladen", zusatz: "nur fürs Team" },
 ];

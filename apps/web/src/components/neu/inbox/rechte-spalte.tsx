@@ -5,7 +5,8 @@ import { GlassPanel } from "@/components/glassyui/glass-panel";
 import { apiAufruf } from "@/components/neu/akte/api";
 import { DEAL_REITER, DealReiterInhalt, ReiterLeiste, type DealReiter } from "@/components/neu/updates/deal-reiter";
 
-type Reiter = "deal" | DealReiter;
+export type InboxReiter = "deal" | DealReiter;
+type Reiter = InboxReiter;
 
 const REITER: { wert: Reiter; label: string }[] = [{ wert: "deal", label: "Deal" }, ...DEAL_REITER];
 
@@ -15,8 +16,18 @@ const REITER: { wert: Reiter; label: string }[] = [{ wert: "deal", label: "Deal"
  * Deals. Der gewählte Reiter bleibt beim Wechsel des Gesprächs stehen, damit
  * man mehrere Leads nacheinander auf ihre Updates durchsehen kann.
  */
-export function RechteSpalte({ dealId, deal }: { dealId: string; deal: ReactNode }) {
-  const [reiter, setReiter] = useState<Reiter>("deal");
+export function RechteSpalte({
+  dealId,
+  deal,
+  reiter,
+  onReiter,
+}: {
+  dealId: string;
+  deal: ReactNode;
+  /** Liegt in der Inbox-Seite: die Spalte wird bei jedem Gesprächswechsel neu aufgebaut. */
+  reiter: Reiter;
+  onReiter: (reiter: Reiter) => void;
+}) {
   const [anzahl, setAnzahl] = useState<number | null>(null);
 
   // Zähler am Reiter „Updates“, auch solange ein anderer Reiter offen ist.
@@ -33,7 +44,7 @@ export function RechteSpalte({ dealId, deal }: { dealId: string; deal: ReactNode
 
   return (
     <div className="inbox-rechts-stapel">
-      <ReiterLeiste reiter={REITER} aktiv={reiter} onWaehlen={setReiter} anzahl={anzahl} label="Rechte Spalte" />
+      <ReiterLeiste reiter={REITER} aktiv={reiter} onWaehlen={onReiter} anzahl={anzahl} label="Rechte Spalte" />
       {reiter === "deal" ? (
         deal
       ) : (
