@@ -74,6 +74,7 @@ const STAGE_FILTERS: Array<{
 ];
 import { PersonRow } from "@/components/inbox/person-row";
 import { MergeSuggestions } from "@/components/inbox/merge-suggestions";
+import { OutboundStatusMark } from "@/components/inbox/outbound-status-mark";
 import { PersonTimeline } from "@/components/inbox/person-timeline";
 import {
   ComposeWhatsAppModal,
@@ -630,13 +631,7 @@ function MessageBubble({
           title={fullTime}
         >
           <span>{time}</span>
-          {isOut && (
-            msg.status === "sent" ? <Check className="h-3 w-3" />
-              : msg.status === "delivered" ? <CheckCheck className="h-3 w-3" />
-              : msg.status === "read" ? <CheckCheck className="h-3 w-3 text-sky-300" />
-              : msg.status === "failed" ? <AlertCircle className="h-3 w-3 text-red-300" />
-              : null
-          )}
+          {isOut && <OutboundStatusMark channel={conv.channelType} status={msg.status} />}
         </div>
       </div>
       {/* "+ Aufgabe" action sits next to inbound bubbles only. On desktop
