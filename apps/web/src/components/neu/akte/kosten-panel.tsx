@@ -486,7 +486,7 @@ export function KostenPanel({
                   <LohnZeileAnsicht
                     titel="Lohn"
                     zeile={p.lohn}
-                    aendernText="Stunden ändern"
+                    aendernText={p.lohn.basis?.art === "pauschale" ? "Pauschale ändern" : "Stunden ändern"}
                     gesperrt={gesperrt}
                     prueftGerade={beschaeftigt === `geprueft:${p.lohn.id}`}
                     onAendern={() => p.lohn && setOffen({ art: "korrektur", zeile: p.lohn, name: p.name })}
