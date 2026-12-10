@@ -7,7 +7,7 @@ import { and, asc, eq, isNull, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { attributes, employees, geldorte, objects, recordValues, records } from "@/db/schema";
 import { berlinDateString } from "@/lib/berlin-date";
-import type { GeldortArt } from "@/lib/geldorte";
+import { GeldortBuchungFehler, type GeldortArt } from "@/lib/geldorte";
 import type { DbExecutor } from "@/services/einsatz-personen";
 
 export type GeldortZeile = typeof geldorte.$inferSelect;
@@ -28,6 +28,25 @@ export async function geldortImWorkspace(ws: string, id: string): Promise<Geldor
     .where(and(eq(geldorte.id, id), eq(geldorte.workspaceId, ws)))
     .limit(1);
   return row ?? null;
+}
+
+/**
+ * Geldort für eine Zahlung oder Ausgabe: muss in diesem Workspace liegen und
+ * aktiv sein, sonst `GeldortBuchungFehler` (UNBEKANNT, INAKTIV).
+ */
+export async function geldortFuerBuchung(
+  ws: string,
+  id: string,
+  ex: DbExecutor = db
+): Promise<{ id: string; firmaId: string; art: GeldortArt }> {
+  const [row] = await ex
+    .select({ id: geldorte.id, firmaId: geldorte.operatingCompanyId, art: geldorte.art, aktiv: geldorte.aktiv })
+    .from(geldorte)
+    .where(and(eq(geldorte.id, id), eq(geldorte.workspaceId, ws)))
+    .limit(1);
+  if (!row) throw new GeldortBuchungFehler("UNBEKANNT");
+  if (!row.aktiv) throw new GeldortBuchungFehler("INAKTIV");
+  return { id: row.id, firmaId: row.firmaId, art: row.art };
 }
 
 /** Firma, Art und Name hat die Route geprüft (Art nie `person`, die legt `personGeldort` an). */

@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 import { ZAHLUNGSART_FEHLER } from "@/lib/zahlungsart";
+import { GeldortBuchungFehler } from "@/lib/geldorte";
 
 const mocks = vi.hoisted(() => ({
   getAuthContext: vi.fn(),
@@ -109,6 +110,35 @@ describe("POST /api/v1/deals/[recordId]/payments", () => {
       expect.objectContaining({ paymentMethod: "cash" }),
     );
     fehler.mockRestore();
+  });
+});
+
+describe("POST payments: Geldort", () => {
+  it("ohne Feld kein geldortId an den Dienst (Verhalten wie bisher)", async () => {
+    await post({ date: "2026-11-06", amount: "5", paymentMethod: "bar" });
+    expect(mocks.createPayment.mock.calls[0][2]).not.toHaveProperty("geldortId");
+  });
+
+  it("reicht geldortId durch, leer wird null", async () => {
+    await post({ date: "2026-11-06", amount: "5", paymentMethod: "bar", geldortId: "g-1" });
+    expect(mocks.createPayment.mock.calls[0][2]).toMatchObject({ geldortId: "g-1" });
+    await post({ date: "2026-11-06", amount: "5", paymentMethod: "bar", geldortId: "" });
+    expect(mocks.createPayment.mock.calls[1][2]).toMatchObject({ geldortId: null });
+  });
+
+  it("falscher Typ 400; unbekannter oder stillgelegter Geldort 400 mit Text", async () => {
+    expect((await post({ date: "2026-11-06", amount: "5", geldortId: 42 })).status).toBe(400);
+    expect(mocks.createPayment).not.toHaveBeenCalled();
+
+    mocks.createPayment.mockRejectedValueOnce(new GeldortBuchungFehler("UNBEKANNT"));
+    const r = await post({ date: "2026-11-06", amount: "5", geldortId: "fremd" });
+    expect(r.status).toBe(400);
+    expect((await r.json()).error.message).toBe("Diesen Geldort gibt es nicht.");
+    mocks.createPayment.mockRejectedValueOnce(new GeldortBuchungFehler("INAKTIV"));
+    const s = await post({ date: "2026-11-06", amount: "5", geldortId: "alt" });
+    expect(s.status).toBe(400);
+    expect((await s.json()).error.message).toBe("Dieser Geldort ist stillgelegt.");
+    expect(mocks.nachZahlung).not.toHaveBeenCalled();
   });
 });
 

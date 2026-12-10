@@ -235,7 +235,7 @@ export function AkteSeite({ dealId }: { dealId: string }) {
       </div>
 
       {dialog?.art === "zahlung" ? (
-        <ZahlungDialog dealId={dealId} zahlung={akte.zahlung} portalZiel={portalZiel} onSchliessen={schliessen} onNeuLaden={neuLadenStill} />
+        <ZahlungDialog dealId={dealId} zahlung={akte.zahlung} firmaId={akte.firma.id} portalZiel={portalZiel} onSchliessen={schliessen} onNeuLaden={neuLadenStill} />
       ) : null}
       {dialog?.art === "bewertung" ? (
         <BewertungDialog dealId={dealId} portalZiel={portalZiel} onSchliessen={schliessen} onNeuLaden={neuLadenStill} />

@@ -31,7 +31,7 @@ type Zustand =
   | { art: "fehler"; meldung: string }
   | { art: "fertig"; antwort: KasseAntwort };
 type Offen =
-  | { art: "zahlung"; dealId: string; zahlung: ZahlungAkte }
+  | { art: "zahlung"; dealId: string; firmaId: string | null; zahlung: ZahlungAkte }
   | { art: "rechnung"; dealId: string };
 
 /** Was der Zahlungsdialog braucht: Rest der Zeile und die offenen Meldungen. */
@@ -104,7 +104,7 @@ export function KasseSeite() {
     // Meldung ohne Zeile in „offen“ bleibt der Rest unbekannt; bestätigt wird oben im Dialog.
     const ausOffen = zustand.art === "fertig" ? zustand.antwort.schlangen.offen.find((o) => o.dealId === z.dealId) : undefined;
     const rest = schlange === "meldung" ? (ausOffen?.betragCent ?? null) : z.betragCent;
-    setOffen({ art: "zahlung", dealId: z.dealId, zahlung: zahlungFuerDialog(rest, meldungen) });
+    setOffen({ art: "zahlung", dealId: z.dealId, firmaId: z.firmaId ?? null, zahlung: zahlungFuerDialog(rest, meldungen) });
   }
 
   const a = zustand.art === "fertig" ? zustand.antwort : null;
@@ -202,6 +202,7 @@ export function KasseSeite() {
         <ZahlungDialog
           dealId={offen.dealId}
           zahlung={offen.zahlung}
+          firmaId={offen.firmaId}
           portalZiel={portalZiel}
           onSchliessen={() => setOffen(null)}
           onNeuLaden={async () => {

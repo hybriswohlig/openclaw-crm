@@ -7,6 +7,8 @@ import {
   type ExpenseCategory,
 } from "@/services/financial";
 import { EXPENSE_CATEGORIES } from "@/lib/expense-categories";
+import { GELDORT_FELD_FEHLER, geldortFehlerAntwort, idFeld } from "@/lib/geldort-feld";
+import { mitarbeiterImWorkspace } from "@/services/einsatz-personen";
 
 const CATEGORY_VALUES = EXPENSE_CATEGORIES.map((c) => c.value);
 type Category = ExpenseCategory;
@@ -65,6 +67,13 @@ export async function POST(
   if (category && !CATEGORY_VALUES.includes(category)) {
     return badRequest(`category must be one of: ${CATEGORY_VALUES.join(", ")}`);
   }
+  const geldort = idFeld(body.geldortId);
+  if (!geldort.ok) return badRequest(GELDORT_FELD_FEHLER);
+  const privat = idFeld(body.bezahltVonEmployeeId);
+  if (!privat.ok) return badRequest("bezahltVonEmployeeId muss eine Personen-id oder null sein.");
+  if (privat.wert && !(await mitarbeiterImWorkspace(ctx.workspaceId, privat.wert))) {
+    return badRequest("Die Person gibt es nicht.");
+  }
 
   // --- Steuerliche Behandlung ------------------------------------------
   let resolvedTreatment: ExpenseTreatment | undefined;
@@ -103,18 +112,27 @@ export async function POST(
     recordId
   );
 
-  const row = await createExpense(ctx.workspaceId, recordId, {
-    date,
-    amount: String(amount),
-    category: effectiveCategory,
-    description,
-    recipient,
-    paymentMethod,
-    receiptFile,
-    ...(resolvedTreatment !== undefined && { taxTreatment: resolvedTreatment }),
-    ...(resolvedPercent !== undefined && { deductiblePercent: resolvedPercent }),
-    payingOperatingCompanyId: payingOperatingCompanyId ?? null,
-    operatingCompanyId,
-  });
+  let row;
+  try {
+    row = await createExpense(ctx.workspaceId, recordId, {
+      date,
+      amount: String(amount),
+      category: effectiveCategory,
+      description,
+      recipient,
+      paymentMethod,
+      receiptFile,
+      ...(resolvedTreatment !== undefined && { taxTreatment: resolvedTreatment }),
+      ...(resolvedPercent !== undefined && { deductiblePercent: resolvedPercent }),
+      payingOperatingCompanyId: payingOperatingCompanyId ?? null,
+      operatingCompanyId,
+      ...(geldort.wert !== undefined && { geldortId: geldort.wert }),
+      ...(privat.wert !== undefined && { bezahltVonEmployeeId: privat.wert }),
+    });
+  } catch (err) {
+    const antwort = geldortFehlerAntwort(err);
+    if (antwort) return antwort;
+    throw err;
+  }
   return success(row, 201);
 }

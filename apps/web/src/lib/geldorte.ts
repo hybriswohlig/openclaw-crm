@@ -84,3 +84,88 @@ export function zahlwegText(art: GeldortArt): string {
   if (art === "inhaber") return "privat ausgelegt";
   return "bar";
 }
+
+// ─── Umbuchung prüfen ─────────────────────────────────────────────────────────
+
+/** Obergrenze je Umbuchung (Spalte `betrag_cents` ist integer). */
+export const UMBUCHUNG_MAX_CENTS = 1_000_000_000;
+
+export type UmbuchungFehler =
+  | "BETRAG_UNGUELTIG"
+  | "ORT_FEHLT"
+  | "ORTE_GLEICH"
+  | "ORT_UNBEKANNT"
+  | "ORT_INAKTIV"
+  | "AUSGLEICH_GLEICHE_FIRMA"
+  | "ART_UNGUELTIG";
+
+/**
+ * Prüfregeln einer Umbuchung (rein). `orte` sind die Geldorte des Workspace
+ * (mindestens die beiden beteiligten). Ein Ort, der dort fehlt, gilt als
+ * unbekannt. `storno` kommt nie von außen, das schreibt nur
+ * `umbuchungStornieren`. `firmenausgleich` braucht beide Orte, und die
+ * gehören verschiedenen Firmen.
+ */
+export function pruefeUmbuchung(
+  e: { betragCents: number; vonGeldortId: string | null; nachGeldortId: string | null; art: UmbuchungArt },
+  orte: { id: string; firmaId: string; aktiv: boolean }[]
+): UmbuchungFehler | null {
+  if (!(UMBUCHUNG_ARTEN as readonly string[]).includes(e.art) || e.art === "storno") return "ART_UNGUELTIG";
+  if (!Number.isInteger(e.betragCents) || e.betragCents <= 0 || e.betragCents > UMBUCHUNG_MAX_CENTS) return "BETRAG_UNGUELTIG";
+  if (!e.vonGeldortId && !e.nachGeldortId) return "ORT_FEHLT";
+  if (e.vonGeldortId === e.nachGeldortId) return "ORTE_GLEICH";
+  const beteiligt: { id: string; firmaId: string; aktiv: boolean }[] = [];
+  for (const id of [e.vonGeldortId, e.nachGeldortId]) {
+    if (!id) continue;
+    const ort = orte.find((o) => o.id === id);
+    if (!ort) return "ORT_UNBEKANNT";
+    beteiligt.push(ort);
+  }
+  if (beteiligt.some((o) => !o.aktiv)) return "ORT_INAKTIV";
+  if (e.art === "firmenausgleich") {
+    if (beteiligt.length < 2) return "ORT_FEHLT";
+    if (beteiligt[0].firmaId === beteiligt[1].firmaId) return "AUSGLEICH_GLEICHE_FIRMA";
+  }
+  return null;
+}
+
+// ─── Geldort an Zahlung und Ausgabe ───────────────────────────────────────────
+
+/**
+ * Zahlende Firma einer Ausgabe aus einem Geldort (Entwurf 3.2): Ist sie leer,
+ * wird sie die Firma des Geldorts, wenn diese von der Firma der Ausgabe
+ * abweicht (Quersubvention), sonst bleibt sie leer. Ist sie gesetzt, muss sie
+ * zur Firma des Geldorts passen.
+ */
+export function zahlendeFirmaMitGeldort(e: {
+  firmaId: string | null;
+  zahlendeFirmaId: string | null | undefined;
+  geldortFirmaId: string;
+}): { ok: true; zahlendeFirmaId: string | null } | { ok: false } {
+  if (e.zahlendeFirmaId) {
+    return e.zahlendeFirmaId === e.geldortFirmaId ? { ok: true, zahlendeFirmaId: e.zahlendeFirmaId } : { ok: false };
+  }
+  return { ok: true, zahlendeFirmaId: e.geldortFirmaId !== e.firmaId ? e.geldortFirmaId : null };
+}
+
+export type GeldortBuchungCode = "UNBEKANNT" | "INAKTIV" | "ZAHLENDE_FIRMA" | "PRIVAT_MIT_GELDORT" | "ABGEGEBEN";
+
+export const GELDORT_BUCHUNG_TEXT: Record<GeldortBuchungCode, string> = {
+  UNBEKANNT: "Diesen Geldort gibt es nicht.",
+  INAKTIV: "Dieser Geldort ist stillgelegt.",
+  ZAHLENDE_FIRMA: "Die zahlende Firma passt nicht zum Geldort.",
+  PRIVAT_MIT_GELDORT: "Privat ausgelegt hat keinen Geldort. Wähl eins von beiden.",
+  ABGEGEBEN: "Das Bargeld dieser Zahlung ist schon abgegeben. Storniere zuerst die Abgabe.",
+};
+
+/** Fehler beim Geldort einer Zahlung oder Ausgabe. `ABGEGEBEN` ist 409, der Rest 400. */
+export class GeldortBuchungFehler extends Error {
+  readonly code: GeldortBuchungCode;
+  readonly status: 400 | 409;
+  constructor(code: GeldortBuchungCode) {
+    super(GELDORT_BUCHUNG_TEXT[code]);
+    this.name = "GeldortBuchungFehler";
+    this.code = code;
+    this.status = code === "ABGEGEBEN" ? 409 : 400;
+  }
+}

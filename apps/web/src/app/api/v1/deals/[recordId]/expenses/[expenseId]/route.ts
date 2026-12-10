@@ -2,6 +2,8 @@ import { NextRequest } from "next/server";
 import { getAuthContext, unauthorized, notFound, badRequest, success } from "@/lib/api-utils";
 import { updateExpense, deleteExpense, type ExpenseCategory } from "@/services/financial";
 import { EXPENSE_CATEGORIES } from "@/lib/expense-categories";
+import { GELDORT_FELD_FEHLER, geldortFehlerAntwort, idFeld } from "@/lib/geldort-feld";
+import { mitarbeiterImWorkspace } from "@/services/einsatz-personen";
 
 const CATEGORY_VALUES = EXPENSE_CATEGORIES.map((c) => c.value);
 type Category = ExpenseCategory;
@@ -51,6 +53,13 @@ export async function PUT(
   if (category && !CATEGORY_VALUES.includes(category)) {
     return badRequest(`category must be one of: ${CATEGORY_VALUES.join(", ")}`);
   }
+  const geldort = idFeld(body.geldortId);
+  if (!geldort.ok) return badRequest(GELDORT_FELD_FEHLER);
+  const privat = idFeld(body.bezahltVonEmployeeId);
+  if (!privat.ok) return badRequest("bezahltVonEmployeeId muss eine Personen-id oder null sein.");
+  if (privat.wert && !(await mitarbeiterImWorkspace(ctx.workspaceId, privat.wert))) {
+    return badRequest("Die Person gibt es nicht.");
+  }
 
   // --- Steuerliche Behandlung ------------------------------------------
   let resolvedTreatment: ExpenseTreatment | undefined;
@@ -82,20 +91,29 @@ export async function PUT(
     resolvedPercent = undefined;
   }
 
-  const row = await updateExpense(expenseId, ctx.workspaceId, {
-    ...(date !== undefined && { date }),
-    ...(amount !== undefined && { amount: String(amount) }),
-    ...(category !== undefined && { category: category as Category }),
-    ...(description !== undefined && { description }),
-    ...(recipient !== undefined && { recipient }),
-    ...(paymentMethod !== undefined && { paymentMethod }),
-    ...(receiptFile !== undefined && { receiptFile }),
-    ...(resolvedTreatment !== undefined && { taxTreatment: resolvedTreatment }),
-    ...(resolvedPercent !== undefined && { deductiblePercent: resolvedPercent }),
-    ...(payingOperatingCompanyId !== undefined && {
-      payingOperatingCompanyId: payingOperatingCompanyId || null,
-    }),
-  });
+  let row;
+  try {
+    row = await updateExpense(expenseId, ctx.workspaceId, {
+      ...(date !== undefined && { date }),
+      ...(amount !== undefined && { amount: String(amount) }),
+      ...(category !== undefined && { category: category as Category }),
+      ...(description !== undefined && { description }),
+      ...(recipient !== undefined && { recipient }),
+      ...(paymentMethod !== undefined && { paymentMethod }),
+      ...(receiptFile !== undefined && { receiptFile }),
+      ...(resolvedTreatment !== undefined && { taxTreatment: resolvedTreatment }),
+      ...(resolvedPercent !== undefined && { deductiblePercent: resolvedPercent }),
+      ...(payingOperatingCompanyId !== undefined && {
+        payingOperatingCompanyId: payingOperatingCompanyId || null,
+      }),
+      ...(geldort.wert !== undefined && { geldortId: geldort.wert }),
+      ...(privat.wert !== undefined && { bezahltVonEmployeeId: privat.wert }),
+    });
+  } catch (err) {
+    const antwort = geldortFehlerAntwort(err);
+    if (antwort) return antwort;
+    throw err;
+  }
   if (!row) return notFound("Expense not found");
   return success(row);
 }

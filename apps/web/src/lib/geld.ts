@@ -813,6 +813,8 @@ export interface KasseZeile {
   dealId: string;
   name: string;
   nummer: string | null;
+  /** Betriebsfirma des Auftrags (Geldort-Auswahl im Zahlungsdialog). */
+  firmaId?: string | null;
   firmaName: string | null;
   betragCent: number | null;
   /** „fällig 12.11.“, „überfällig seit 19.11.“, „Termin Sa 21.11.“, „Erinnerung 1 gesendet 26.11.“ */
@@ -838,7 +840,7 @@ const akteHref = (dealId: string) => `/app/leads/${dealId}`;
 /** Die vier Warteschlangen (Entscheidung 13). `heute` = Berliner Tag. */
 export function kasseEintraege(deals: KasseDealRoh[], heute: string, stand: string): KasseAntwort {
   const schlangen: Record<KasseSchlange, KasseZeile[]> = { meldung: [], ohne_rechnung: [], offen: [], anzahlung: [] };
-  const basis = (d: KasseDealRoh) => ({ dealId: d.dealId, name: d.name, nummer: d.nummer, firmaName: d.firmaName, href: akteHref(d.dealId) });
+  const basis = (d: KasseDealRoh) => ({ dealId: d.dealId, name: d.name, nummer: d.nummer, firmaId: d.firmaId, firmaName: d.firmaName, href: akteHref(d.dealId) });
   const bis = tagPlusTage(heute, ANZAHLUNG_VORAUS_TAGE);
   for (const d of deals) {
     if (d.kategorie === "lost") continue;
