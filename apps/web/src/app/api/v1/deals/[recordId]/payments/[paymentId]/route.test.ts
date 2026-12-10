@@ -123,6 +123,20 @@ describe("PUT payments: Geldort", () => {
     expect((await r.json()).error.code).toBe("ABGEGEBEN");
   });
 
+  it("DELETE einer abgegebenen Barzahlung → 409 ABGEGEBEN mit demselben Text wie PUT", async () => {
+    mocks.updatePayment.mockRejectedValueOnce(new GeldortBuchungFehler("ABGEGEBEN"));
+    const put = await (await PUT(req("PUT", { geldortId: "g-2" }), params)).json();
+    mocks.deletePayment.mockRejectedValueOnce(new GeldortBuchungFehler("ABGEGEBEN"));
+    const r = await DELETE(req("DELETE"), params);
+    expect(r.status).toBe(409);
+    const del = await r.json();
+    expect(del.error).toEqual({
+      code: "ABGEGEBEN",
+      message: "Das Bargeld dieser Zahlung ist schon abgegeben. Storniere zuerst die Abgabe.",
+    });
+    expect(del.error).toEqual(put.error);
+  });
+
   it("stornierte Zahlung: Geldort ändern 409 mit Text", async () => {
     mocks.updatePayment.mockRejectedValueOnce(new GeldortBuchungFehler("STORNIERT"));
     const r = await PUT(req("PUT", { geldortId: "g-2" }), params);

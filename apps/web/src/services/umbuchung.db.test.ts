@@ -26,6 +26,7 @@ import {
   barErhalten,
   createExpense,
   createPayment,
+  deletePayment,
   stornierePayment,
   updateExpense,
   updatePayment,
@@ -323,6 +324,45 @@ describe.skipIf(!url)("Umbuchungen und Bargeld auf Postgres", { timeout: 30_000 
     expect(await barErhalten(ws, dealK, [neu.id], "u1")).toBe(0);
     expect(await umbuchungenZu(neu.id)).toHaveLength(0);
     expect(await bestand(barK)).toBe(vorherBar! + 75000);
+
+    // Zweite Korrektur: die Zeile liegt schon in der Kasse; „kassiert von“ bleibt.
+    const { neu: zweite } = await zahlungKorrigieren(ws, dealK, neu.id, korrektur(70000), "u2");
+    expect(zweite).toMatchObject({ geldortId: barK, quelle: "mitarbeiter", employeeId: carl, barErhaltenVon: "u1", amount: "700.00" });
+    expect(zweite.barErhaltenAm).not.toBeNull();
+    expect(await bestand(p.geldortId!)).toBe(0);
+    expect(await bestand(barK)).toBe(vorherBar! + 70000);
+    expect(await barErhalten(ws, dealK, [zweite.id], "u1")).toBe(0);
+    expect(await umbuchungenZu(zweite.id)).toHaveLength(0);
+    expect(await umbuchungenZu(neu.id)).toHaveLength(0);
+    expect(await bestand(p.geldortId!)).toBe(0);
+    expect(await bestand(barK)).toBe(vorherBar! + 70000);
+  });
+
+  it("Löschen: abgegebene Zahlung ohne Belegnummer wird abgelehnt, vor der Abgabe geht es", async () => {
+    const gina = await neuePerson("Gina");
+    const vorherBar = await bestand(barK);
+    // Kaution: nicht steuerbar, also ohne Belegnummer und damit grundsätzlich löschbar.
+    const p = await kassiert(dealK, "300.00", { employeeId: gina, taxTreatment: "nicht_steuerbar" });
+    expect(p.receiptNumber).toBeNull();
+    expect(await barErhalten(ws, dealK, [p.id], "u1")).toBe(1);
+    expect(await bestand(p.geldortId!)).toBe(0);
+    expect(await bestand(barK)).toBe(vorherBar! + 30000);
+
+    const fehler = await deletePayment(p.id, ws, dealK).catch((e: unknown) => e);
+    expect(fehler).toBeInstanceOf(GeldortBuchungFehler);
+    expect(fehler).toMatchObject({ code: "ABGEGEBEN", status: 409 });
+    const [noch] = await sql`select id from payments where id = ${p.id}`;
+    expect(noch).toBeDefined();
+    expect((await umbuchungenZu(p.id)).filter((u) => u.art === "abgabe")).toHaveLength(1);
+    expect(await bestand(p.geldortId!)).toBe(0);
+    expect(await bestand(barK)).toBe(vorherBar! + 30000);
+
+    // Vor der Abgabe: löschbar, die Person steht danach wieder auf 0.
+    const q = await kassiert(dealK, "120.00", { employeeId: gina, taxTreatment: "nicht_steuerbar" });
+    expect(await bestand(q.geldortId!)).toBe(12000);
+    expect(await deletePayment(q.id, ws, dealK)).toEqual({ id: q.id, dealRecordId: dealK });
+    expect(await bestand(q.geldortId!)).toBe(0);
+    expect(await bestand(barK)).toBe(vorherBar! + 30000);
   });
 
   it("Korrektur vor der Abgabe: neue Zahlung bleibt bei der Person, Bar erhalten gibt den neuen Betrag ab", async () => {

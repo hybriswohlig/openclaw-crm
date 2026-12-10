@@ -91,4 +91,17 @@ describe.skipIf(!url)("Mitarbeiterkonto frei ändern auf Postgres", { timeout: 2
     expect(await lesen(altLoeschen)).toBeUndefined();
     expect(await fin.deleteEmployeeLedgerEntry(altLoeschen, ws)).toBeNull();
   });
+
+  it("Altzeile als Auszahlung einer Zuordnung (quelle NULL): Ändern und Löschen gesperrt", async () => {
+    const altAuszahlung = randomUUID();
+    await sql`insert into employee_ledger (id, workspace_id, employee_id, date, kind, amount, quelle, description) values
+      (${altAuszahlung}, ${ws}, ${ali}, '2026-11-05', 'payment', '20.00', null, 'Alt ausgezahlt')`;
+    await sql`insert into ledger_zuordnungen (id, workspace_id, auszahlung_id, forderung_id, betrag_cents) values
+      (${randomUUID()}, ${ws}, ${altAuszahlung}, ${lohn}, 2000)`;
+    const vorher = await lesen(altAuszahlung);
+    // Nur die Zuordnung sperrt: quelle ist NULL.
+    await expect(fin.updateEmployeeLedgerEntry(altAuszahlung, ws, { amount: "1.00" })).rejects.toBeInstanceOf(fin.LedgerGesperrt);
+    await expect(fin.deleteEmployeeLedgerEntry(altAuszahlung, ws)).rejects.toBeInstanceOf(fin.LedgerGesperrt);
+    expect(await lesen(altAuszahlung)).toEqual(vorher);
+  });
 });

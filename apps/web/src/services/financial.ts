@@ -596,7 +596,8 @@ export async function updatePayment(
 
 /**
  * Harter Delete nur ohne Belegnummer (Altbestand, Kaution ohne Nummer) und nie
- * für Storno-Zeilen oder stornierte Zahlungen: sonst `NUR_STORNO` (G4).
+ * für Storno-Zeilen oder stornierte Zahlungen: sonst `NUR_STORNO` (G4). Mit
+ * geltender Bargeldabgabe → `GeldortBuchungFehler("ABGEGEBEN")`.
  */
 export async function deletePayment(id: string, workspaceId: string, dealRecordId?: string) {
   const row = await db.transaction(async (tx) => {
@@ -621,6 +622,9 @@ export async function deletePayment(id: string, workspaceId: string, dealRecordI
     if (z.receiptNumber || z.stornoVonPaymentId || z.quelle === "storno" || gegen) {
       throw new GeldFehler("NUR_STORNO");
     }
+    // Abgegebenes Bargeld: Löschen ließe die Abgabe ohne Zahlung stehen (FK setzt
+    // payment_id auf null), Person −X, Kasse +X. Erst die Abgabe stornieren.
+    if (await hatGeltendeUmbuchung(tx, workspaceId, id)) throw new GeldortBuchungFehler("ABGEGEBEN");
     const [geloescht] = await tx
       .delete(payments)
       .where(eq(payments.id, id))
@@ -833,9 +837,13 @@ export async function zahlungKorrigieren(
         .limit(1);
       altOrtArt = ort?.art ?? null;
     }
-    // Bar von einer Person kassiert und bleibt bar: Herkunft und Person bleiben,
-    // damit das Bargeld weiter zur Abgabe ansteht bzw. als erhalten gilt.
-    const vonPersonBar = gleicheArt && neu.paymentMethod === "cash" && altOrtArt === "person";
+    // Bar von einer Person kassiert und bleibt bar: Herkunft und Person bleiben
+    // („kassiert von“ in der Akte), auch wenn die alte Zeile nach einer Abgabe
+    // schon in der Kasse liegt (zweite Korrektur). Der Geldort folgt unten.
+    const vonPersonBar =
+      gleicheArt &&
+      neu.paymentMethod === "cash" &&
+      (altOrtArt === "person" || (alt?.quelle === "mitarbeiter" && !!alt.employeeId));
     const neueZeile = await createPayment(
       ws,
       deal,
@@ -863,6 +871,12 @@ export async function zahlungKorrigieren(
       nachtrag = { geldortId: abgabe.nachGeldortId, barErhaltenAm: alt?.barErhaltenAm ?? null, barErhaltenVon: alt?.barErhaltenVon ?? null };
     } else if (gleicheArt && alt?.geldortId) {
       nachtrag = { geldortId: alt.geldortId };
+      // Kassiert von einer Person, liegt aber nicht mehr bei ihr (zweite Korrektur nach
+      // der Abgabe): „erhalten“ bleibt, sonst stünde die Zeile in der Akte wieder offen.
+      if (vonPersonBar && altOrtArt !== "person") {
+        nachtrag.barErhaltenAm = alt.barErhaltenAm ?? null;
+        nachtrag.barErhaltenVon = alt.barErhaltenVon ?? null;
+      }
     }
     if (nachtrag) {
       const [mitOrt] = await tx
@@ -2013,7 +2027,12 @@ async function ledgerZeileFreiAendern(tx: DbExecutor, id: string, workspaceId: s
   const [zuordnung] = await tx
     .select({ id: ledgerZuordnungen.id })
     .from(ledgerZuordnungen)
-    .where(or(eq(ledgerZuordnungen.auszahlungId, id), eq(ledgerZuordnungen.forderungId, id)))
+    .where(
+      and(
+        eq(ledgerZuordnungen.workspaceId, workspaceId),
+        or(eq(ledgerZuordnungen.auszahlungId, id), eq(ledgerZuordnungen.forderungId, id))
+      )
+    )
     .limit(1);
   if (zuordnung) throw new LedgerGesperrt();
   return true;
