@@ -3,7 +3,9 @@
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { GlassButton } from "@/components/glassyui/glass-button";
+import { AuszahlungStornoFrage } from "@/components/neu/geld/auszahlung-storno";
 import { BezahlenDialog } from "@/components/neu/geld/bezahlen-dialog";
+import { kontoAuszahlungStornierbar } from "@/components/neu/geld/geld-logik";
 import { usePortalZiel } from "@/components/neu/portal-ziel";
 import { datumKurz, euroText } from "@/lib/anzeige";
 import { berlinDateString } from "@/lib/berlin-date";
@@ -37,7 +39,9 @@ function saldoZusatz(cent: number): string {
  * Konto einer Person (Lohn P1a, Task 11): Saldo gesamt und je Firma, darunter
  * alle Buchungen, neueste zuerst. Stornierte Zeilen sind durchgestrichen,
  * Gegenzeilen grau. „Bezahlen“ öffnet den Dialog der Seite Geld mit der
- * Person (und der Firma, wenn nur bei einer etwas offen ist).
+ * Person (und der Firma, wenn nur bei einer etwas offen ist). Auszahlungen des
+ * neuen Ablaufs, die noch nicht storniert sind, lassen sich stornieren (nur
+ * diese Person); danach laden Konto und Saldo der Liste neu.
  */
 export function KontoPanel({ personId, personName, onGeaendert }: { personId: string; personName: string; onGeaendert?: () => void }) {
   const portalZiel = usePortalZiel();
@@ -45,6 +49,7 @@ export function KontoPanel({ personId, personName, onGeaendert }: { personId: st
   const [neuLaden, setNeuLaden] = useState(false);
   const [alle, setAlle] = useState(false);
   const [bezahlen, setBezahlen] = useState(false);
+  const [storno, setStorno] = useState<KontoZeile | null>(null);
   // Antworten zu einer vorher gewählten Person verwerfen.
   const aktuelleId = useRef(personId);
   useEffect(() => {
@@ -67,6 +72,7 @@ export function KontoPanel({ personId, personName, onGeaendert }: { personId: st
     let aktiv = true;
     setAlle(false);
     setBezahlen(false);
+    setStorno(null);
     void laden(false, () => aktiv);
     return () => {
       aktiv = false;
@@ -75,6 +81,12 @@ export function KontoPanel({ personId, personName, onGeaendert }: { personId: st
 
   function nachBezahlen() {
     setBezahlen(false);
+    void laden(true);
+    onGeaendert?.();
+  }
+
+  function nachStorno() {
+    setStorno(null);
     void laden(true);
     onGeaendert?.();
   }
@@ -107,7 +119,7 @@ export function KontoPanel({ personId, personName, onGeaendert }: { personId: st
         <div className="ma-konto-hinweis" role="alert">
           <p className="ma-fehler">Konto konnte nicht geladen werden. {zustand.meldung}</p>
           <GlassButton type="button" size="sm" variant="ghost" onClick={() => void laden(false)} disabled={neuLaden} aria-busy={neuLaden || undefined}>
-            {neuLaden ? "Lädt …" : "Erneut versuchen"}
+            {neuLaden ? "Wird geladen …" : "Erneut versuchen"}
           </GlassButton>
         </div>
       ) : null}
@@ -137,7 +149,7 @@ export function KontoPanel({ personId, personName, onGeaendert }: { personId: st
             <>
               <ul className="ma-konto-liste" aria-label={`Buchungen von ${personName}`} aria-busy={neuLaden || undefined}>
                 {zeilen.map((z) => (
-                  <KontoZeileAnsicht key={z.id} z={z} mitFirma={mehrereFirmen} />
+                  <KontoZeileAnsicht key={z.id} z={z} mitFirma={mehrereFirmen} onStornieren={kontoAuszahlungStornierbar(z) ? () => setStorno(z) : undefined} />
                 ))}
               </ul>
               {konto.zeilen.length > ERSTE_ZEILEN ? (
@@ -159,11 +171,22 @@ export function KontoPanel({ personId, personName, onGeaendert }: { personId: st
           onSchliessen={() => setBezahlen(false)}
         />
       ) : null}
+      {storno ? (
+        <AuszahlungStornoFrage
+          ledgerId={storno.id}
+          name={personName}
+          betragCents={Math.abs(storno.betragCents)}
+          sammel={null}
+          portalZiel={portalZiel}
+          onSchliessen={() => setStorno(null)}
+          onFertig={nachStorno}
+        />
+      ) : null}
     </section>
   );
 }
 
-function KontoZeileAnsicht({ z, mitFirma }: { z: KontoZeile; mitFirma: boolean }) {
+function KontoZeileAnsicht({ z, mitFirma, onStornieren }: { z: KontoZeile; mitFirma: boolean; onStornieren?: () => void }) {
   const meta = kontoMeta(z, mitFirma);
   const richtung = z.betragCents > 0 ? "plus" : z.betragCents < 0 ? "minus" : undefined;
   const offen =
@@ -198,6 +221,16 @@ function KontoZeileAnsicht({ z, mitFirma }: { z: KontoZeile; mitFirma: boolean }
           <small className="ma-konto-offen" data-offen={z.offenCents! > 0 || undefined}>
             {offen}
           </small>
+        ) : null}
+        {onStornieren ? (
+          <button
+            type="button"
+            className="ez-link ma-konto-storno"
+            aria-label={`Auszahlung über ${euroText(Math.abs(z.betragCents))} vom ${datumText(z.datum)} stornieren`}
+            onClick={onStornieren}
+          >
+            Stornieren
+          </button>
         ) : null}
       </span>
     </li>

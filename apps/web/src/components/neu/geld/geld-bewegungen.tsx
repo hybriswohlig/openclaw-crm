@@ -14,12 +14,14 @@ import { GlassPanel } from "@/components/glassyui/glass-panel";
 import { euroText, tagKurz } from "@/lib/anzeige";
 import { berlinDateString } from "@/lib/berlin-date";
 import type { Bewegung } from "@/lib/geldorte";
+import { AuszahlungStornoFrage } from "./auszahlung-storno";
 import {
   alleOrteLaden,
   bewegungenLaden,
   gruppeLaden,
   umbuchungStornieren,
   type AuszahlungGruppe,
+  type AuszahlungTeil,
   type GeldortRoh,
   type PersonKurz,
 } from "./geld-api";
@@ -27,6 +29,7 @@ import {
   ART_FILTER,
   ART_TEXT,
   betragText,
+  bewegungText,
   gruppiereSammel,
   istAufklappbar,
   istStornierbar,
@@ -34,11 +37,14 @@ import {
   richtung,
   summen,
   tageZurueck,
+  teilStornierbar,
   textOhneOrtHinweis,
 } from "./geld-logik";
 
 type Liste = { art: "laden" } | { art: "fehler"; meldung: string } | { art: "fertig"; bewegungen: Bewegung[] };
 type Auf = { art: "laden" } | { art: "fehler"; meldung: string } | { art: "fertig"; gruppe: AuszahlungGruppe };
+/** Offene Rückfrage „Auszahlung stornieren“. */
+type AuszahlungStorno = { ledgerId: string; name: string; betragCents: number; sammel: { anzahl: number; summeCents: number } | null };
 
 const STANDARD_TAGE = 30;
 
@@ -47,7 +53,10 @@ const STANDARD_TAGE = 30;
  * dem Kopf), Summen rein und raus, darunter die Liste mit Datum, Art, Text,
  * Geldort (Umbuchung „von → nach“) und Betrag mit Vorzeichen aus Sicht des
  * gefilterten Geldorts. Sammelauszahlungen stehen als eine Zeile; Auszahlungen
- * klappen auf und laden ihre Zuordnung, Umbuchungen bieten „Stornieren“.
+ * klappen auf und laden ihre Zuordnung, Umbuchungen bieten „Stornieren“,
+ * Auszahlungen des neuen Ablaufs (keine Altbuchung, nicht storniert)
+ * „Auszahlung stornieren“. Gegenzeilen beginnen mit „Storno: “, stornierte
+ * Zeilen tragen die Marke „storniert“.
  * Zeitraum anfangs die letzten 30 Tage. `stand` zählt hoch, wenn auf der Seite
  * gebucht wurde: dann lädt die Liste still neu.
  */
@@ -79,6 +88,7 @@ export function GeldBewegungen({
   const [orte, setOrte] = useState<GeldortRoh[]>([]);
   const [auf, setAuf] = useState<Record<string, Auf>>({});
   const [storno, setStorno] = useState<Bewegung | null>(null);
+  const [auszahlungStorno, setAuszahlungStorno] = useState<AuszahlungStorno | null>(null);
   const lauf = useRef(0);
 
   // Alle Geldorte (auch stillgelegte) für Namen und Filter; ein Fehler lässt nur die Namen weg.
@@ -277,7 +287,10 @@ export function GeldBewegungen({
                     <span className="gs-zeile-tag">{tagKurz(b.datum)}</span>
                     <span className="gs-zeile-art">{ART_TEXT[b.art]}</span>
                     <span className="gs-zeile-text">
-                      <span className="gs-zeile-haupt">{textOhneOrtHinweis(b.text)}</span>
+                      <span className="gs-zeile-haupt">
+                        {bewegungText(b)}
+                        {b.storniert ? <span className="gs-marke">storniert</span> : null}
+                      </span>
                       {b.dealId || b.beleg ? (
                         <span className="gs-zeile-meta">
                           {b.dealId ? <Link href={`/app/leads/${b.dealId}`}>{b.dealName ?? "Auftrag"}</Link> : null}
@@ -313,7 +326,12 @@ export function GeldBewegungen({
                         {b.art === "umbuchung" ? (
                           <UmbuchungDetails b={b} onStornieren={() => setStorno(b)} />
                         ) : (
-                          <AuszahlungDetails zustand={zustand} onNochmal={() => void zuordnungLaden(b)} />
+                          <AuszahlungDetails
+                            zustand={zustand}
+                            zeileStorniert={!!b.storniert}
+                            onNochmal={() => void zuordnungLaden(b)}
+                            onStornieren={setAuszahlungStorno}
+                          />
                         )}
                       </div>
                     ) : null}
@@ -338,6 +356,18 @@ export function GeldBewegungen({
           }}
         />
       ) : null}
+      {auszahlungStorno ? (
+        <AuszahlungStornoFrage
+          {...auszahlungStorno}
+          portalZiel={portalZiel}
+          onSchliessen={() => setAuszahlungStorno(null)}
+          onFertig={() => {
+            setAuszahlungStorno(null);
+            onGeaendert();
+            void laden(true);
+          }}
+        />
+      ) : null}
     </GlassPanel>
   );
 }
@@ -356,7 +386,18 @@ function UmbuchungDetails({ b, onStornieren }: { b: Bewegung; onStornieren: () =
   );
 }
 
-function AuszahlungDetails({ zustand, onNochmal }: { zustand: Auf; onNochmal: () => void }) {
+function AuszahlungDetails({
+  zustand,
+  zeileStorniert,
+  onNochmal,
+  onStornieren,
+}: {
+  zustand: Auf;
+  /** Die Zeile der Liste ist schon storniert: dann nichts mehr anbieten. */
+  zeileStorniert: boolean;
+  onNochmal: () => void;
+  onStornieren: (s: AuszahlungStorno) => void;
+}) {
   if (zustand.art === "laden") return <span className="lg-skeleton gs-skelett-zeile" aria-label="Zuordnung wird geladen" />;
   if (zustand.art === "fehler") {
     return (
@@ -369,13 +410,22 @@ function AuszahlungDetails({ zustand, onNochmal }: { zustand: Auf; onNochmal: ()
     );
   }
   const g = zustand.gruppe;
+  // Noch nicht stornierte Teile einer Sammelauszahlung: nur mit mehreren gibt es „Ganze Sammelauszahlung“.
+  const aktiv = g.teile.filter((t) => teilStornierbar(t, zeileStorniert));
+  const sammel = g.sammelId && aktiv.length > 1 ? { anzahl: aktiv.length, summeCents: aktiv.reduce((s, t) => s + t.betragCents, 0) } : null;
+  const stornieren = (t: AuszahlungTeil) =>
+    onStornieren({ ledgerId: t.ledgerId, name: t.employeeName ?? "Mitarbeiter", betragCents: t.betragCents, sammel });
   return (
     <>
       {g.empfaenger ? <p>Entgegengenommen von {g.empfaenger.name ?? "einem Mitarbeiter"}.</p> : null}
+      {zeileStorniert && g.teile.length <= 1 && !g.teile[0]?.storniert ? <p>Diese Auszahlung ist storniert.</p> : null}
       {g.teile.map((t) => (
         <div key={t.ledgerId} className="gs-teil">
           <div className="gs-teil-kopf">
-            <span>{t.employeeName ?? "Mitarbeiter"}</span>
+            <span>
+              {t.employeeName ?? "Mitarbeiter"}
+              {t.storniert ? <span className="gs-marke">storniert</span> : null}
+            </span>
             <span>{euroText(t.betragCents)}</span>
           </div>
           {t.zuordnungen.map((z) => (
@@ -407,6 +457,14 @@ function AuszahlungDetails({ zustand, onNochmal }: { zustand: Auf; onNochmal: ()
             <div className="gs-teil-zeile">
               <span>Gegenbuchung</span>
               <span />
+            </div>
+          ) : null}
+          {teilStornierbar(t, zeileStorniert) ? (
+            <div className="gs-details-zeile">
+              <span>Falsch ausgezahlt? Ein Storno nimmt die Auszahlung zurück.</span>
+              <GlassButton type="button" size="sm" variant="ghost" aria-label={`Auszahlung stornieren: ${t.employeeName ?? "Mitarbeiter"}`} onClick={() => stornieren(t)}>
+                Auszahlung stornieren
+              </GlassButton>
             </div>
           ) : null}
         </div>
@@ -464,7 +522,7 @@ function StornoFrage({
             Abbrechen
           </GlassButton>
           <GlassButton type="button" onClick={() => void bestaetigen()} disabled={laeuft} aria-busy={laeuft || undefined}>
-            {laeuft ? "Storniert …" : "Stornieren"}
+            {laeuft ? "Wird storniert …" : "Stornieren"}
           </GlassButton>
         </div>
       </GlassDialogContent>

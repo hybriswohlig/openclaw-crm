@@ -9,10 +9,14 @@ import type { EinsatzPerson } from "@/lib/einsatz";
 import type { Bewegung, GeldortArt, GeldortAnsicht, GeldUebersicht, UmbuchungArt } from "@/lib/geldorte";
 import type { Verteilung } from "@/lib/zuordnung";
 import type { OffeneForderungZeile } from "@/services/auszahlung";
-import type { AuszahlungGruppe } from "@/services/auszahlung-gruppe";
+import type { AuszahlungGruppe as GruppeDienst, AuszahlungTeil as TeilDienst } from "@/services/auszahlung-gruppe";
 import { bewegungenSuche, type BewegungFilter } from "./geld-logik";
 
-export type { AuszahlungGruppe };
+/** Teil einer Auszahlung; `storniert` (dann Vorschuss 0) kommt mit dem Storno dazu, fehlt es, gilt false. */
+export type AuszahlungTeil = TeilDienst & { storniert?: boolean };
+
+/** Antwort von `GET /api/v1/geld/auszahlung/[id]/zuordnungen` mit dem Feld `storniert` je Teil. */
+export type AuszahlungGruppe = Omit<GruppeDienst, "teile"> & { teile: AuszahlungTeil[] };
 
 // ─── Lesen ────────────────────────────────────────────────────────────────────
 
@@ -82,6 +86,16 @@ export interface SammelAuszahlung {
 
 export function sammelBezahlen(e: SammelAuszahlung): Promise<ApiAntwort<{ sammelId: string; ledgerIds: string[] }>> {
   return apiAufruf("/api/v1/geld/auszahlung", jsonAufruf("POST", { art: "sammel", ...e }));
+}
+
+/**
+ * Auszahlung stornieren (`POST /api/v1/geld/auszahlung`, Art „stornieren“):
+ * Gegenzeile, die Zuordnungen fallen weg, die Löhne sind wieder offen. Mit
+ * `gruppe` die ganze Sammelauszahlung. 404 unbekannt, 409 schon storniert oder
+ * nicht stornierbar (deutscher Text).
+ */
+export function auszahlungStornieren(ledgerId: string, gruppe: boolean): Promise<ApiAntwort<{ storniert: number }>> {
+  return apiAufruf("/api/v1/geld/auszahlung", jsonAufruf("POST", { art: "stornieren", ledgerId, ...(gruppe ? { gruppe: true } : {}) }));
 }
 
 export function umbuchungBuchen(e: {

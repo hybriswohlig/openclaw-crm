@@ -2062,6 +2062,12 @@
   margin-top: 8px;
 }
 
+[data-neu] .ma-konto-storno {
+  margin-top: 2px;
+  padding: 2px 0;
+  font-size: 12px;
+}
+
 [data-neu] .ma-konto-leer {
   padding: 12px;
   border-radius: 12px;
