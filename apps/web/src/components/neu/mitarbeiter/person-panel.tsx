@@ -26,6 +26,7 @@ import { CREW_LOCALES, type CrewLocale } from "@/lib/crew/contract";
 import { CREW_LOCALE_TEXT } from "@/lib/crew/telefon";
 import { AbwesenheitListe } from "./abwesenheit-liste";
 import { CrewLinkKarte } from "./crew-link-karte";
+import { euroFeldCent, euroFeldText } from "./geld-feld";
 import { KontoPanel } from "./konto-panel";
 import { abwesenheitenLaden, personAendern, personAnlegen } from "./mitarbeiter-api";
 
@@ -70,12 +71,6 @@ interface Form {
   fotoEinwilligung: boolean;
 }
 
-const euroFeld = (cent: number) => (cent / 100).toLocaleString("de-DE", { maximumFractionDigits: 2 });
-const centAus = (t: string): number => {
-  const n = Number(t.trim().replace(",", "."));
-  return Number.isFinite(n) ? Math.round(n * 100) : Number.NaN;
-};
-
 function formAus(p: EinsatzPerson | null): Form {
   return {
     name: p?.name ?? "",
@@ -85,10 +80,10 @@ function formAus(p: EinsatzPerson | null): Form {
     fuehrerschein: p?.fuehrerschein ?? "",
     kannSprinter: p?.kannSprinter ?? false,
     eigenerPkw: p?.eigenerPkw ?? false,
-    satzFahrt: euroFeld(p?.satzFahrtCent ?? SATZ_FAHRT_CENT_VORGABE),
-    satzArbeit: euroFeld(p?.satzArbeitCent ?? SATZ_ARBEIT_CENT_VORGABE),
+    satzFahrt: euroFeldText(p?.satzFahrtCent ?? SATZ_FAHRT_CENT_VORGABE),
+    satzArbeit: euroFeldText(p?.satzArbeitCent ?? SATZ_ARBEIT_CENT_VORGABE),
     lohnart: p?.lohnart ?? "stunden",
-    pauschale: p?.pauschaleCent ? euroFeld(p.pauschaleCent) : "",
+    pauschale: p?.pauschaleCent ? euroFeldText(p.pauschaleCent) : "",
     telefon: p?.telefon ?? "",
     sprache: p?.sprache ?? "de",
     fotoEinwilligung: !!p?.fotoEinwilligungAm,
@@ -104,11 +99,11 @@ function eingabeAus(f: Form): StammdatenEingabe {
     fuehrerschein: f.fuehrerschein === "" ? null : f.fuehrerschein,
     kannSprinter: f.kannSprinter,
     eigenerPkw: f.eigenerPkw,
-    satzFahrtCent: centAus(f.satzFahrt),
-    satzArbeitCent: centAus(f.satzArbeit),
+    satzFahrtCent: euroFeldCent(f.satzFahrt),
+    satzArbeitCent: euroFeldCent(f.satzArbeit),
     lohnart: f.lohnart,
     // Nach Stunden bleibt die gemerkte Pauschale in der Datenbank stehen.
-    ...(f.lohnart === "pauschale" ? { pauschaleCent: f.pauschale.trim() === "" ? null : centAus(f.pauschale) } : {}),
+    ...(f.lohnart === "pauschale" ? { pauschaleCent: f.pauschale.trim() === "" ? null : euroFeldCent(f.pauschale) } : {}),
     telefon: f.telefon.trim() === "" ? null : f.telefon.trim(),
     sprache: f.sprache,
     fotoEinwilligung: f.fotoEinwilligung,

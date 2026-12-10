@@ -30,4 +30,31 @@ describe("ladeKonto", () => {
     expect(await ladeKonto("ws_1", "e1")).toEqual({ salden: [], gesamtCents: 0, zeilen: [] });
     expect(mocks.select).not.toHaveBeenCalled();
   });
+
+  it("Forderung ohne gespeicherte Firma: offener Rest unbekannt (null), keine Suche in den offenen Forderungen", async () => {
+    mocks.getEmployeeDetailExtras.mockResolvedValue({
+      ledger: [
+        {
+          id: "l1",
+          date: "2026-12-01",
+          kind: "earning",
+          amount: 120,
+          description: "Lohn",
+          notes: null,
+          dealRecordId: null,
+          dealName: null,
+          operatingCompanyId: null,
+          operatingCompanyName: "",
+          paymentMethod: null,
+        },
+      ],
+      saldoByCompany: [],
+      saldoTotal: 120,
+    });
+    const zusatz = [{ id: "l1", quelle: "lohn", storniertVonId: null, geldortId: null, erhaltenUeberEmployeeId: null, gespeicherteFirmaId: null }];
+    mocks.select.mockImplementationOnce((() => ({ from: () => ({ where: () => Promise.resolve(zusatz) }) })) as never);
+    const konto = await ladeKonto("ws_1", "e1");
+    expect(konto?.zeilen[0]).toMatchObject({ quelle: "lohn", betragCents: 12000, offenCents: null });
+    expect(mocks.offeneForderungen).not.toHaveBeenCalled();
+  });
 });

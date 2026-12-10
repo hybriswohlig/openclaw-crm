@@ -47,6 +47,9 @@ describe("kontoZeileAus", () => {
     const z = kontoZeileAus(roh({ offenCents: 4000 }));
     expect(z).toMatchObject({ betragCents: 12000, text: "Lohn", hinweis: null, offenCents: 4000, storniert: false, gegenzeile: false });
     expect(kontoZeileAus(roh()).offenCents).toBe(0);
+    // Rest nicht zu ermitteln (keine gespeicherte Firma): nicht als bezahlt zeigen.
+    expect(kontoZeileAus(roh({ offenCents: null })).offenCents).toBeNull();
+    expect(kontoZeileAus(roh({ quelle: "spritgeld", offenCents: null })).offenCents).toBeNull();
   });
 
   it("stornierte Zeile: durchgestrichen, kein offener Rest; Gegenzeile negativ und grau", () => {

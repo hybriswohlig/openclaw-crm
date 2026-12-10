@@ -116,7 +116,7 @@ export function KontoPanel({ personId, personName, onGeaendert }: { personId: st
         <>
           <div className="ma-konto-salden" aria-live="polite">
             <div className="ma-konto-saldo" data-gesamt="" data-vorzeichen={Math.sign(konto.gesamtCents)}>
-              <small>{konto.salden.length === 1 ? `Saldo ${konto.salden[0]!.firmaName}` : "Saldo gesamt"}</small>
+              <small>{konto.salden.length === 1 ? (konto.salden[0]!.firmaId === null ? "Saldo" : `Saldo ${konto.salden[0]!.firmaName}`) : "Saldo gesamt"}</small>
               <b>{euroText(konto.gesamtCents)}</b>
               <span>{saldoZusatz(konto.gesamtCents)}</span>
             </div>
@@ -132,7 +132,7 @@ export function KontoPanel({ personId, personName, onGeaendert }: { personId: st
           </div>
 
           {konto.zeilen.length === 0 ? (
-            <p className="ma-leer ma-konto-leer">Noch keine Buchungen. Lohn kommt automatisch, sobald ein Auftrag durchgeführt ist.</p>
+            <p className="ma-leer ma-konto-leer">Noch keine Buchungen. Lohn wird gebucht, sobald ein Auftrag durchgeführt ist.</p>
           ) : (
             <>
               <ul className="ma-konto-liste" aria-label={`Buchungen von ${personName}`} aria-busy={neuLaden || undefined}>

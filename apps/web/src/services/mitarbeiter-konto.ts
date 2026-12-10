@@ -74,7 +74,8 @@ export async function ladeKonto(ws: string, employeeId: string): Promise<Mitarbe
       geldortName: z?.geldortId ? ortName.get(z.geldortId) ?? null : null,
       ueberName: z?.erhaltenUeberEmployeeId ? ueberName.get(z.erhaltenUeberEmployeeId) ?? null : null,
       storniertVonId: z?.storniertVonId ?? null,
-      offenCents: offen.get(r.id),
+      // Ohne gespeicherte Firma wird nicht unter den offenen Forderungen gesucht: Rest unbekannt.
+      offenCents: z?.gespeicherteFirmaId ? offen.get(r.id) : null,
     });
   });
   return { ...kontoSalden(zeilen), zeilen };

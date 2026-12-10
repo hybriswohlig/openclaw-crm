@@ -98,8 +98,11 @@ export interface KontoRoh {
   geldortName: string | null;
   ueberName: string | null;
   storniertVonId: string | null;
-  /** Offener Rest aus `offeneForderungen`; fehlt die Zeile dort, ist sie beglichen. */
-  offenCents: number | undefined;
+  /**
+   * Offener Rest aus `offeneForderungen`; fehlt die Zeile dort, ist sie beglichen.
+   * `null`: nicht zu ermitteln (Zeile ohne gespeicherte Firma, dort wird nicht gesucht).
+   */
+  offenCents: number | null | undefined;
 }
 
 function leer(x: string | null | undefined): string | null {
@@ -161,7 +164,7 @@ export function kontoZeileAus(r: KontoRoh): KontoZeile {
     zahlweg: istZahlung && leer(r.zahlungsart) ? zahlungsartText(r.zahlungsart) : null,
     geldortName: leer(r.geldortName),
     ueberName: leer(r.ueberName),
-    offenCents: istForderung ? Math.max(0, r.offenCents ?? 0) : null,
+    offenCents: istForderung && r.offenCents !== null ? Math.max(0, r.offenCents ?? 0) : null,
     storniert,
     gegenzeile: quelle === "korrektur" || gespeichertCents < 0,
   };
