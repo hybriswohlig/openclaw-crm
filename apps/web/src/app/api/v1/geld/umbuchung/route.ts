@@ -1,5 +1,5 @@
 /**
- * POST /api/v1/geld/umbuchung (Nur-Lese-Schlüssel 403):
+ * POST /api/v1/geld/umbuchung, nur für Menschen (jeder API-Schlüssel 403):
  *   `{ aktion: "buchen", datum, betragCents, vonGeldortId?, nachGeldortId?, art, notiz? }` → 201 `{ id }`
  *   `{ aktion: "stornieren", id }` → 201 `{ id }` (id der Gegenzeile)
  * Fehler mit deutschem Text: Eingabe und Prüfregeln 400, unbekannte Umbuchung
@@ -29,6 +29,8 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
   const ctx = await getAuthContext(req);
   if (!ctx) return unauthorized(req);
   if (isReadOnlyApiKey(ctx)) return forbidden("Nur-Lese-Schlüssel darf keine Umbuchung buchen.");
+  // Wie die Zahlungsrouten (Plan 9, Entscheidung 9): Agenten lesen nur.
+  if (ctx.authMethod === "api_key") return forbidden("Umbuchungen bucht nur ein Mensch.");
 
   let body: unknown;
   try {

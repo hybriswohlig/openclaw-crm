@@ -1,12 +1,12 @@
 import { NextRequest } from "next/server";
-import { getAuthContext, unauthorized, notFound, badRequest, conflict, success } from "@/lib/api-utils";
+import { getAuthContext, unauthorized, notFound, badRequest, conflict, forbidden, isReadOnlyApiKey, success } from "@/lib/api-utils";
 import { LedgerGesperrt, updateEmployeeLedgerEntry, deleteEmployeeLedgerEntry } from "@/services/financial";
 
 const VALID_KINDS = ["earning", "reimbursement", "payment", "in_kind"] as const;
 const VALID_METHODS = ["cash", "bank_transfer", "other"] as const;
 type PaymentMethod = typeof VALID_METHODS[number];
 
-/** Zeilen der Lohnabrechnung ändert nur Korrektur oder Storno im Auftrag → 409. */
+/** Zeilen der Lohnabrechnung (und Altzeilen im Altsaldo) ändert nur Korrektur oder Storno im Auftrag → 409. */
 function gesperrt(err: unknown) {
   if (err instanceof LedgerGesperrt) return conflict(err.message);
   throw err;
@@ -23,6 +23,7 @@ export async function PATCH(
 ) {
   const ctx = await getAuthContext(req);
   if (!ctx) return unauthorized(req);
+  if (isReadOnlyApiKey(ctx)) return forbidden("Nur-Lese-Schlüssel darf keine Buchung ändern.");
 
   const { entryId } = await params;
   const body = await req.json();
@@ -48,10 +49,10 @@ export async function PATCH(
     return badRequest("Betrag muss größer 0 sein");
   }
   if (kind && !VALID_KINDS.includes(kind)) {
-    return badRequest(`kind must be one of: ${VALID_KINDS.join(", ")}`);
+    return badRequest("Diese Art gibt es nicht.");
   }
   if (paymentMethod && paymentMethod !== null && !VALID_METHODS.includes(paymentMethod)) {
-    return badRequest(`paymentMethod must be one of: ${VALID_METHODS.join(", ")}`);
+    return badRequest("Diese Zahlungsart gibt es nicht.");
   }
 
   let row;
@@ -73,7 +74,7 @@ export async function PATCH(
   } catch (err) {
     return gesperrt(err);
   }
-  if (!row) return notFound("Ledger entry not found");
+  if (!row) return notFound("Buchung nicht gefunden.");
   return success(row);
 }
 
@@ -83,6 +84,7 @@ export async function DELETE(
 ) {
   const ctx = await getAuthContext(req);
   if (!ctx) return unauthorized(req);
+  if (isReadOnlyApiKey(ctx)) return forbidden("Nur-Lese-Schlüssel darf keine Buchung löschen.");
 
   const { entryId } = await params;
   let row;
@@ -91,6 +93,6 @@ export async function DELETE(
   } catch (err) {
     return gesperrt(err);
   }
-  if (!row) return notFound("Ledger entry not found");
+  if (!row) return notFound("Buchung nicht gefunden.");
   return success({ deleted: true });
 }

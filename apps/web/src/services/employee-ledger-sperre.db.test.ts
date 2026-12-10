@@ -104,4 +104,66 @@ describe.skipIf(!url)("Mitarbeiterkonto frei ändern auf Postgres", { timeout: 2
     await expect(fin.deleteEmployeeLedgerEntry(altAuszahlung, ws)).rejects.toBeInstanceOf(fin.LedgerGesperrt);
     expect(await lesen(altAuszahlung)).toEqual(vorher);
   });
+
+  it("Altzeile einer Person mit Übertrag (Altsaldo): Ändern und Löschen gesperrt, ohne Übertrag frei", async () => {
+    const [bea, cem] = [randomUUID(), randomUUID()];
+    await sql`insert into employees (id, workspace_id, name, hourly_rate) values (${bea}, ${ws}, 'Bea', '20.00'), (${cem}, ${ws}, 'Cem', '20.00')`;
+    const [beaAlt, beaAlt2, cemAlt] = [randomUUID(), randomUUID(), randomUUID()];
+    await sql`insert into employee_ledger (id, workspace_id, employee_id, date, kind, amount, quelle, description) values
+      (${beaAlt}, ${ws}, ${bea}, '2026-10-01', 'earning', '180.00', null, 'Alt Bea'),
+      (${beaAlt2}, ${ws}, ${bea}, '2026-10-02', 'in_kind', '20.00', null, 'Alt Bea Sachbezug'),
+      (${randomUUID()}, ${ws}, ${bea}, '2026-12-01', 'earning', '160.00', 'uebertrag', 'Altsaldo bis 01.12.2026'),
+      (${randomUUID()}, ${ws}, ${bea}, '2026-12-01', 'earning', '-160.00', 'korrektur', 'Übertrag Altsaldo (Gegenbuchung)'),
+      (${cemAlt}, ${ws}, ${cem}, '2026-10-01', 'earning', '50.00', null, 'Alt Cem')`;
+
+    for (const id of [beaAlt, beaAlt2]) {
+      const vorher = await lesen(id);
+      const fehler = await fin.updateEmployeeLedgerEntry(id, ws, { amount: "1.00" }).catch((e: unknown) => e);
+      expect(fehler).toBeInstanceOf(fin.LedgerGesperrt);
+      expect((fehler as Error).message).toBe("Diese Buchung steckt schon im Altsaldo. Bitte Claude Bescheid sagen, wenn sie falsch ist.");
+      await expect(fin.deleteEmployeeLedgerEntry(id, ws)).rejects.toThrow(fin.LEDGER_IM_ALTSALDO_TEXT);
+      expect(await lesen(id)).toEqual(vorher);
+    }
+    // Ohne Übertrag (Cem): wie bisher frei.
+    expect(await fin.updateEmployeeLedgerEntry(cemAlt, ws, { amount: "55.00" })).toMatchObject({ amount: "55.00" });
+  });
+
+  it("alte Erfassung nach dem Start: Lohn und Auszahlung abgelehnt, Erstattung und Sachbezug erlaubt", async () => {
+    const neu = randomUUID();
+    const dana = randomUUID();
+    await sql`insert into workspaces (id, name, slug) values (${neu}, 'Start-Test', ${`t-${neu}`})`;
+    await sql`insert into employees (id, workspace_id, name, hourly_rate) values (${dana}, ${neu}, 'Dana', '20.00')`;
+    const firma = randomUUID();
+    const obj = randomUUID();
+    await sql`insert into objects (id, workspace_id, slug, singular_name, plural_name) values (${obj}, ${neu}, 'operating_companies', 'Firma', 'Firmen')`;
+    await sql`insert into records (id, object_id) values (${firma}, ${obj})`;
+    const eingabe = (kind: "earning" | "payment" | "reimbursement" | "in_kind") => ({
+      employeeId: dana,
+      date: "2026-12-10",
+      kind,
+      amount: "10.00",
+      operatingCompanyId: firma,
+    });
+    try {
+      // Vor dem Start (kein Geldort): alles wie bisher.
+      expect(await fin.createEmployeeLedgerEntry(neu, eingabe("earning"))).toMatchObject({ kind: "earning", quelle: null });
+      expect(await fin.createEmployeeLedgerEntry(neu, eingabe("payment"))).toMatchObject({ kind: "payment" });
+
+      await sql`insert into geldorte (id, workspace_id, operating_company_id, art, name) values (${randomUUID()}, ${neu}, ${firma}, 'bar', 'Barkasse')`;
+      const anzahl = async () => (await sql`select count(*)::int as n from employee_ledger where workspace_id = ${neu}`)[0].n as number;
+      const vorher = await anzahl();
+      for (const kind of ["earning", "payment"] as const) {
+        const fehler = await fin.createEmployeeLedgerEntry(neu, eingabe(kind)).catch((e: unknown) => e);
+        expect(fehler).toBeInstanceOf(fin.AlteLohnerfassungGesperrt);
+        expect((fehler as Error).message).toBe("Lohn und Auszahlungen buchst du jetzt in der neuen Oberfläche (Auftrag › Kosten und Geld).");
+      }
+      expect(await anzahl()).toBe(vorher);
+      expect(await fin.createEmployeeLedgerEntry(neu, eingabe("reimbursement"))).toMatchObject({ kind: "reimbursement" });
+      expect(await fin.createEmployeeLedgerEntry(neu, eingabe("in_kind"))).toMatchObject({ kind: "in_kind" });
+    } finally {
+      await sql`delete from employee_ledger where workspace_id = ${neu}`;
+      await sql`delete from geldorte where workspace_id = ${neu}`;
+      await sql`delete from workspaces where id = ${neu}`;
+    }
+  });
 });

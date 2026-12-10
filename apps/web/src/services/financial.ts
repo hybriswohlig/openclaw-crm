@@ -23,7 +23,7 @@ import {
 import { berlinDateString, berlinYear } from "@/lib/berlin-date";
 import { GeldortBuchungFehler, zahlendeFirmaMitGeldort } from "@/lib/geldorte";
 import { euroZuCent } from "@/lib/kosten-aufteilen";
-import { geldortFuerBuchung, personGeldort } from "./geldorte";
+import { featureStart, geldortFuerBuchung, personGeldort } from "./geldorte";
 import { geldortBestandCents } from "./geld-bewegungen";
 import { umbuchungBuchen, umbuchungStornieren } from "./umbuchung";
 import { personalkostenFilter } from "./auftragskosten";
@@ -2102,15 +2102,36 @@ export interface CreateLedgerInput {
   receiptFile?: string | null;
 }
 
+/** Text für 409, wenn die alte Oberfläche nach dem Start Lohn oder Auszahlungen anlegen will. */
+export const ALTE_LOHNERFASSUNG_TEXT =
+  "Lohn und Auszahlungen buchst du jetzt in der neuen Oberfläche (Auftrag › Kosten und Geld).";
+
+/**
+ * Nach dem Start der neuen Lohn- und Geldlogik (`featureStart`) legt die alte
+ * Erfassung keine Lohn- oder Auszahlungszeilen mehr an: sie nähmen weder an
+ * Zuordnung noch am Übertrag teil (Lohn bliebe offen und würde doppelt bezahlt).
+ */
+export class AlteLohnerfassungGesperrt extends Error {
+  constructor() {
+    super(ALTE_LOHNERFASSUNG_TEXT);
+    this.name = "AlteLohnerfassungGesperrt";
+  }
+}
+
 /**
  * Create a ledger entry (earning / reimbursement / payment). If
  * `operatingCompanyId` is omitted but a deal is given, it is resolved from the
- * deal's operating company.
+ * deal's operating company. Sobald der Workspace einen Geldort hat
+ * (`featureStart`), wirft `kind` earning oder payment `AlteLohnerfassungGesperrt`;
+ * Erstattung und Sachbezug bleiben erlaubt.
  */
 export async function createEmployeeLedgerEntry(
   workspaceId: string,
   input: CreateLedgerInput
 ) {
+  if ((input.kind === "earning" || input.kind === "payment") && (await featureStart(workspaceId))) {
+    throw new AlteLohnerfassungGesperrt();
+  }
   let operatingCompanyId = input.operatingCompanyId ?? null;
   if (!operatingCompanyId && input.dealRecordId) {
     operatingCompanyId = await resolveDealOperatingCompany(
@@ -2145,33 +2166,52 @@ export async function createEmployeeLedgerEntry(
 export const LEDGER_GESPERRT_TEXT =
   "Diese Buchung gehört zur Lohnabrechnung. Ändere sie über Korrektur oder Storno im Auftrag.";
 
+/** Text für 409, wenn eine Altzeile einer Person mit Übertrag geändert oder gelöscht werden soll. */
+export const LEDGER_IM_ALTSALDO_TEXT = "Diese Buchung steckt schon im Altsaldo. Bitte Claude Bescheid sagen, wenn sie falsch ist.";
+
 /**
  * Zeilen aus der Lohnabrechnung (`quelle` gesetzt) und Zeilen mit Zuordnungen
  * dürfen nicht frei geändert oder gelöscht werden: sonst stimmen Zuordnungen,
  * Gegenzeilen und die eine aktive Lohnzeile je Person und Auftrag nicht mehr.
+ * Altzeilen einer Person mit Übertrag ebenso nicht (`LEDGER_IM_ALTSALDO_TEXT`):
+ * sonst stimmt die Forderung „Altsaldo“ nicht mehr.
  */
 export class LedgerGesperrt extends Error {
-  constructor() {
-    super(LEDGER_GESPERRT_TEXT);
+  constructor(text: string = LEDGER_GESPERRT_TEXT) {
+    super(text);
     this.name = "LedgerGesperrt";
   }
 }
 
 /**
  * Sperrt die Zeile dieses Workspace für Ändern oder Löschen. null, wenn es sie
- * nicht gibt; `LedgerGesperrt`, wenn sie zur Lohnabrechnung gehört. Die
+ * nicht gibt; `LedgerGesperrt`, wenn sie zur Lohnabrechnung gehört oder die
+ * Person schon einen Übertrag (Altsaldo) hat. Die
  * Zeilensperre hält neue Zuordnungen auf diese Zeile bis zum Ende der
  * Transaktion auf (der Fremdschlüssel braucht eine Sperre auf dieselbe Zeile).
  */
 async function ledgerZeileFreiAendern(tx: DbExecutor, id: string, workspaceId: string): Promise<boolean> {
   const [row] = await tx
-    .select({ quelle: employeeLedger.quelle })
+    .select({ quelle: employeeLedger.quelle, employeeId: employeeLedger.employeeId })
     .from(employeeLedger)
     .where(and(eq(employeeLedger.id, id), eq(employeeLedger.workspaceId, workspaceId)))
     .limit(1)
     .for("update");
   if (!row) return false;
   if (row.quelle !== null) throw new LedgerGesperrt();
+  // Altzeile einer Person, deren Altsaldo schon übertragen ist: steckt im Übertrag.
+  const [uebertrag] = await tx
+    .select({ id: employeeLedger.id })
+    .from(employeeLedger)
+    .where(
+      and(
+        eq(employeeLedger.workspaceId, workspaceId),
+        eq(employeeLedger.employeeId, row.employeeId),
+        eq(employeeLedger.quelle, "uebertrag")
+      )
+    )
+    .limit(1);
+  if (uebertrag) throw new LedgerGesperrt(LEDGER_IM_ALTSALDO_TEXT);
   const [zuordnung] = await tx
     .select({ id: ledgerZuordnungen.id })
     .from(ledgerZuordnungen)

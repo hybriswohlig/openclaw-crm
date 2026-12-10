@@ -1,6 +1,7 @@
 import { NextRequest } from "next/server";
-import { getAuthContext, unauthorized, badRequest, success } from "@/lib/api-utils";
-import { listDealEmployeeLedger, createEmployeeLedgerEntry } from "@/services/financial";
+import { getAuthContext, unauthorized, badRequest, conflict, notFound, success } from "@/lib/api-utils";
+import { dealImWorkspace } from "@/lib/kalkulation-versionen-antwort";
+import { AlteLohnerfassungGesperrt, listDealEmployeeLedger, createEmployeeLedgerEntry } from "@/services/financial";
 
 const VALID_KINDS = ["earning", "reimbursement", "payment", "in_kind"] as const;
 const VALID_METHODS = ["cash", "bank_transfer", "other"] as const;
@@ -19,6 +20,8 @@ export async function GET(
   if (!ctx) return unauthorized(req);
 
   const { recordId } = await params;
+  // Nur Aufträge dieses Workspace (wie die Lohnroute).
+  if (!(await dealImWorkspace(ctx.workspaceId, recordId))) return notFound("Auftrag nicht gefunden.");
   const data = await listDealEmployeeLedger(recordId);
   return success(data);
 }
@@ -58,20 +61,27 @@ export async function POST(
     return badRequest(`paymentMethod must be one of: ${VALID_METHODS.join(", ")}`);
   }
 
-  const row = await createEmployeeLedgerEntry(ctx.workspaceId, {
-    employeeId,
-    dealRecordId: recordId,
-    date,
-    kind,
-    amount: String(amount),
-    description,
-    notes,
-    paymentMethod: (paymentMethod as PaymentMethod | undefined) ?? null,
-    isTaxDeductible: typeof isTaxDeductible === "boolean" ? isTaxDeductible : undefined,
-    payingOperatingCompanyId: payingOperatingCompanyId ?? null,
-    operatingCompanyId: operatingCompanyId ?? null,
-    dueDate: dueDate ?? null,
-    receiptFile: receiptFile ?? null,
-  });
+  let row;
+  try {
+    row = await createEmployeeLedgerEntry(ctx.workspaceId, {
+      employeeId,
+      dealRecordId: recordId,
+      date,
+      kind,
+      amount: String(amount),
+      description,
+      notes,
+      paymentMethod: (paymentMethod as PaymentMethod | undefined) ?? null,
+      isTaxDeductible: typeof isTaxDeductible === "boolean" ? isTaxDeductible : undefined,
+      payingOperatingCompanyId: payingOperatingCompanyId ?? null,
+      operatingCompanyId: operatingCompanyId ?? null,
+      dueDate: dueDate ?? null,
+      receiptFile: receiptFile ?? null,
+    });
+  } catch (err) {
+    // Nach dem Start der neuen Lohnlogik: Lohn und Auszahlung nur noch über Auftrag › Kosten und Geld.
+    if (err instanceof AlteLohnerfassungGesperrt) return conflict(err.message);
+    throw err;
+  }
   return success(row, 201);
 }

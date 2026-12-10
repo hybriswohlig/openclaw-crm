@@ -1,5 +1,5 @@
 import { NextRequest } from "next/server";
-import { getAuthContext, unauthorized, notFound, badRequest, conflict, success } from "@/lib/api-utils";
+import { getAuthContext, unauthorized, notFound, badRequest, conflict, forbidden, isReadOnlyApiKey, success } from "@/lib/api-utils";
 import { LedgerGesperrt, updateEmployeeLedgerEntry, deleteEmployeeLedgerEntry } from "@/services/financial";
 
 const VALID_KINDS = ["earning", "reimbursement", "payment", "in_kind"] as const;
@@ -23,6 +23,7 @@ export async function PUT(
 ) {
   const ctx = await getAuthContext(req);
   if (!ctx) return unauthorized(req);
+  if (isReadOnlyApiKey(ctx)) return forbidden("Nur-Lese-Schlüssel darf keine Buchung ändern.");
 
   const { transactionId } = await params;
   const body = await req.json();
@@ -81,6 +82,7 @@ export async function DELETE(
 ) {
   const ctx = await getAuthContext(req);
   if (!ctx) return unauthorized(req);
+  if (isReadOnlyApiKey(ctx)) return forbidden("Nur-Lese-Schlüssel darf keine Buchung löschen.");
 
   const { transactionId } = await params;
   let row;

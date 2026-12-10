@@ -38,6 +38,17 @@ describe("POST /api/v1/geld/umbuchung", () => {
     expect(m.stornieren).not.toHaveBeenCalled();
   });
 
+  it("voller API-Schlüssel (Agent über crm_api): 403 für buchen und stornieren", async () => {
+    m.ctx = { userId: "u1", workspaceId: "w1", authMethod: "api_key", apiKeyAccess: "full" };
+    for (const b of [buchen, { aktion: "stornieren", id: "x" }]) {
+      const r = await POST(req(b));
+      expect(r.status).toBe(403);
+      expect((await r.json()).error.message).toBe("Umbuchungen bucht nur ein Mensch.");
+    }
+    expect(m.buchen).not.toHaveBeenCalled();
+    expect(m.stornieren).not.toHaveBeenCalled();
+  });
+
   it("buchen im Workspace, Notiz getrimmt, fehlender Ort ist null", async () => {
     const r = await POST(req({ ...buchen, vonGeldortId: undefined, notiz: "  Einlage  " }));
     expect(r.status).toBe(201);
