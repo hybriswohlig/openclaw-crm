@@ -7,7 +7,7 @@
  * `bewegungenAus` ist rein und getestet. Beträge kommen als numeric-Strings
  * (Euro) aus der Datenbank und werden hier in Cent umgerechnet.
  */
-import { and, eq, gte, inArray, isNotNull, lte, sql, type SQL } from "drizzle-orm";
+import { and, eq, gte, inArray, isNotNull, lte, or, sql, type SQL } from "drizzle-orm";
 import { db } from "@/db";
 import {
   attributes,
@@ -32,6 +32,7 @@ import {
   type UmbuchungArt,
 } from "@/lib/geldorte";
 import { euroZuCent } from "@/lib/kosten-aufteilen";
+import type { DbExecutor } from "@/services/einsatz-personen";
 import { ladeFirmen } from "@/services/geldorte";
 
 // ─── Rohzeilen ────────────────────────────────────────────────────────────────
@@ -490,6 +491,54 @@ export async function ladeBewegungen(
     }
     return true;
   });
+}
+
+/**
+ * Bestand eines Geldorts in der Transaktion des Aufrufers: dieselbe Rechnung
+ * wie die Übersicht (`bewegungenAus` + `bestandCents`), aber nur über die
+ * Zeilen dieses Orts. null, wenn es den Geldort in diesem Workspace nicht
+ * gibt. Wer danach bucht, sperrt den Geldort vorher (`FOR UPDATE`).
+ */
+export async function geldortBestandCents(ex: DbExecutor, ws: string, ortId: string): Promise<number | null> {
+  const [ort] = await ex
+    .select({ id: geldorte.id, startbestandCents: geldorte.startbestandCents, startDatum: geldorte.startDatum })
+    .from(geldorte)
+    .where(and(eq(geldorte.id, ortId), eq(geldorte.workspaceId, ws)))
+    .limit(1);
+  if (!ort) return null;
+  const [zahl, ausg, aus, umb] = await Promise.all([
+    ex
+      .select({ id: payments.id, datum: payments.date, betrag: payments.amount })
+      .from(payments)
+      .where(and(eq(payments.workspaceId, ws), eq(payments.geldortId, ortId))),
+    ex
+      .select({ id: expenses.id, datum: expenses.date, betrag: expenses.amount, kategorie: expenses.category })
+      .from(expenses)
+      .where(and(eq(expenses.workspaceId, ws), eq(expenses.geldortId, ortId))),
+    ex
+      .select({ id: employeeLedger.id, datum: employeeLedger.date, betrag: employeeLedger.amount, employeeId: employeeLedger.employeeId })
+      .from(employeeLedger)
+      .where(and(eq(employeeLedger.workspaceId, ws), eq(employeeLedger.kind, "payment"), eq(employeeLedger.geldortId, ortId))),
+    ex
+      .select({
+        id: geldUmbuchungen.id,
+        datum: geldUmbuchungen.datum,
+        betragCents: geldUmbuchungen.betragCents,
+        vonGeldortId: geldUmbuchungen.vonGeldortId,
+        nachGeldortId: geldUmbuchungen.nachGeldortId,
+        art: geldUmbuchungen.art,
+      })
+      .from(geldUmbuchungen)
+      .where(and(eq(geldUmbuchungen.workspaceId, ws), or(eq(geldUmbuchungen.vonGeldortId, ortId), eq(geldUmbuchungen.nachGeldortId, ortId)))),
+  ]);
+  const ohne = { firmaId: null, dealId: null, dealName: null };
+  const fluesse = bewegungenAus({
+    zahlungen: zahl.map((z) => ({ ...z, ...ohne, geldortId: ortId, zahler: null, employeeId: null, employeeName: null, beleg: null })),
+    ausgaben: ausg.map((a) => ({ ...a, ...ohne, geldortId: ortId, beschreibung: null, bezahltVonEmployeeId: null, employeeName: null, beleg: null })),
+    auszahlungen: aus.map((l) => ({ ...l, ...ohne, geldortId: ortId, employeeName: null, sammelId: null })),
+    umbuchungen: umb.map((u) => ({ ...u, notiz: null, firmaId: null })),
+  });
+  return bestandCents(ort, fluesse);
 }
 
 /**

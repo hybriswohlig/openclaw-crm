@@ -24,6 +24,7 @@ import { berlinDateString, berlinYear } from "@/lib/berlin-date";
 import { GeldortBuchungFehler, zahlendeFirmaMitGeldort } from "@/lib/geldorte";
 import { euroZuCent } from "@/lib/kosten-aufteilen";
 import { geldortFuerBuchung, personGeldort } from "./geldorte";
+import { geldortBestandCents } from "./geld-bewegungen";
 import { umbuchungBuchen, umbuchungStornieren } from "./umbuchung";
 import { personalkostenFilter } from "./auftragskosten";
 import { aktualisiereWartet } from "./wartet";
@@ -903,11 +904,24 @@ export async function zahlungKorrigieren(
 /**
  * Bargeldabgabe zu erhaltenem Bargeld (Entwurf 4.4): je Zahlung mit Geldort
  * `person` eine Umbuchung `abgabe` vom Personen-Geldort in die Barkasse der
- * Firma dieses Geldorts (erster aktiver Geldort `bar`, nach Name). Ohne
- * Barkasse keine Umbuchung, nur eine Warnung. Eine Zahlung mit geltender
- * Umbuchung (nicht storniert) und stornierte Zahlungen werden übersprungen;
- * die Zahlungszeilen sind dafür gesperrt (`FOR UPDATE`), damit zwei
- * gleichzeitige Aufrufe nicht doppelt buchen.
+ * Firma dieses Geldorts (erster aktiver Geldort `bar`, nach Name). Abgegeben
+ * wird höchstens, was am Personen-Geldort noch liegt: min(Zahlungsbetrag,
+ * aktueller Bestand), nie negativ; bei Bestand 0 oder weniger keine Umbuchung
+ * (die Zahlung gilt trotzdem als erhalten). Mehrere Zahlungen derselben Person
+ * zählen nacheinander gegen denselben Bestand (Datum, Anlage, id).
+ *
+ * Fehlt einer Firma die aktive Barkasse, wirft die Funktion
+ * `GeldortBuchungFehler("KEINE_BARKASSE")`; der Aufrufer rollt alles zurück.
+ * Eine Zahlung mit geltender Umbuchung (nicht storniert) und stornierte
+ * Zahlungen werden übersprungen.
+ *
+ * Sperren in dieser Reihenfolge: erst die Zahlungszeilen (`FOR UPDATE`, damit
+ * zwei gleichzeitige Aufrufe nicht doppelt buchen), dann die Personen-Geldorte
+ * nach id sortiert (`FOR UPDATE`), erst danach den Bestand lesen. Auszahlungen
+ * und ihr Storno nehmen nach ihren Zuordnungssperren eine `FOR KEY SHARE`-Sperre
+ * auf ihren Geldort (in Produktion zusätzlich über den Fremdschlüssel jeder
+ * Zeile mit `geldort_id`), sperren aber nie Zahlungszeilen; die Abgabe nimmt
+ * keine Zuordnungssperre. So wartet höchstens eine Seite auf die andere, nie im Kreis.
  */
 async function bargeldAbgeben(tx: DbExecutor, ws: string, deal: string, paymentIds: string[], userId: string, jetzt: Date): Promise<void> {
   const zeilen = await tx
@@ -924,8 +938,10 @@ async function bargeldAbgeben(tx: DbExecutor, ws: string, deal: string, paymentI
         eq(geldorte.art, "person")
       )
     )
-    .orderBy(asc(payments.id))
+    .orderBy(asc(payments.date), asc(payments.createdAt), asc(payments.id))
     .for("update", { of: payments });
+
+  const offen: { id: string; cent: number; ortId: string; firmaId: string }[] = [];
   for (const z of zeilen) {
     if (await hatGeltendeUmbuchung(tx, ws, z.id)) continue;
     const [storno] = await tx
@@ -936,36 +952,59 @@ async function bargeldAbgeben(tx: DbExecutor, ws: string, deal: string, paymentI
     if (storno) continue;
     const cent = euroZuCent(String(z.amount));
     if (cent === null || cent <= 0) continue;
+    offen.push({ id: z.id, cent, ortId: z.ortId, firmaId: z.firmaId });
+  }
+  if (offen.length === 0) return;
+
+  // Ohne Barkasse bliebe das Geld für immer bei der Person: ganzen Aufruf ablehnen.
+  const kassen = new Map<string, string>();
+  for (const firmaId of [...new Set(offen.map((z) => z.firmaId))].sort()) {
     const [kasse] = await tx
       .select({ id: geldorte.id })
       .from(geldorte)
       .where(
         and(
           eq(geldorte.workspaceId, ws),
-          eq(geldorte.operatingCompanyId, z.firmaId),
+          eq(geldorte.operatingCompanyId, firmaId),
           eq(geldorte.art, "bar"),
           eq(geldorte.aktiv, true)
         )
       )
       .orderBy(asc(geldorte.name), asc(geldorte.id))
       .limit(1);
-    if (!kasse) {
-      console.warn(`[bar-erhalten] Keine aktive Barkasse für Firma ${z.firmaId}, Zahlung ${z.id} ohne Bargeldabgabe.`);
-      continue;
-    }
+    if (!kasse) throw new GeldortBuchungFehler("KEINE_BARKASSE");
+    kassen.set(firmaId, kasse.id);
+  }
+
+  // Personen-Geldorte sperren, dann erst den Bestand lesen (READ COMMITTED: neue Abfrage, neuer Stand).
+  const bestand = new Map<string, number>();
+  for (const ortId of [...new Set(offen.map((z) => z.ortId))].sort()) {
+    await tx
+      .select({ id: geldorte.id })
+      .from(geldorte)
+      .where(and(eq(geldorte.id, ortId), eq(geldorte.workspaceId, ws)))
+      .for("update");
+    bestand.set(ortId, (await geldortBestandCents(tx, ws, ortId)) ?? 0);
+  }
+
+  for (const z of offen) {
+    const rest = bestand.get(z.ortId) ?? 0;
+    const betrag = Math.min(z.cent, Math.max(0, rest));
+    if (betrag <= 0) continue;
     await umbuchungBuchen(
       ws,
       {
         datum: berlinDateString(jetzt),
-        betragCents: cent,
+        betragCents: betrag,
         vonGeldortId: z.ortId,
-        nachGeldortId: kasse.id,
+        nachGeldortId: kassen.get(z.firmaId)!,
         art: "abgabe",
         paymentId: z.id,
       },
       userId,
       tx
     );
+    bestand.set(z.ortId, rest - betrag);
   }
 }
 
@@ -973,6 +1012,8 @@ async function bargeldAbgeben(tx: DbExecutor, ws: string, deal: string, paymentI
  * „Bar erhalten“ (Tagesabschluss): Bargeld des Teams ist bei den Inhabern.
  * Setzt `barErhaltenAm` und bucht in derselben Transaktion die Bargeldabgabe
  * (`bargeldAbgeben`). Liefert die Zahl der neu als erhalten markierten Zeilen.
+ * Liegt eine Zahlung auf einem Personen-Geldort und hat ihre Firma keine aktive
+ * Barkasse, wirft sie `GeldortBuchungFehler("KEINE_BARKASSE")` (409) und ändert nichts.
  */
 export async function barErhalten(ws: string, deal: string, paymentIds: string[], userId: string): Promise<number> {
   if (paymentIds.length === 0) return 0;

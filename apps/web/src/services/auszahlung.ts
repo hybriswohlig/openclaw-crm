@@ -20,7 +20,7 @@
  */
 import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { db } from "@/db";
-import { employeeLedger, ledgerZuordnungen } from "@/db/schema";
+import { employeeLedger, geldorte, ledgerZuordnungen } from "@/db/schema";
 import { centZuDezimal, euroZuCent } from "@/lib/kosten-aufteilen";
 import { pruefeZuordnung, verteile, type OffeneForderung, type Zuordnung, type ZuordnungFehler } from "@/lib/zuordnung";
 import type { DbExecutor } from "./einsatz-personen";
@@ -162,6 +162,22 @@ export async function offeneForderungen(ws: string, employeeId: string, firmaId:
   return out;
 }
 
+/**
+ * `FOR KEY SHARE` auf den Geldort, wie ein Fremdschlüssel sie beim Einfügen
+ * nimmt: Auszahlungen untereinander blockieren sich nicht, aber eine
+ * Bargeldabgabe (`FOR UPDATE` auf den Personen-Geldort, `bargeldAbgeben`)
+ * liest ihren Bestand erst, wenn diese Transaktion fertig ist. Immer nach den
+ * Zuordnungssperren nehmen; die Abgabe nimmt keine Zuordnungssperre, darum
+ * kein Warten im Kreis.
+ */
+async function geldortTeilen(tx: DbExecutor, ws: string, geldortId: string): Promise<void> {
+  await tx
+    .select({ id: geldorte.id })
+    .from(geldorte)
+    .where(and(eq(geldorte.id, geldortId), eq(geldorte.workspaceId, ws)))
+    .for("key share");
+}
+
 /** Geldort im Workspace und aktiv, sonst `AuszahlungFehler`. */
 async function geldortFuerAuszahlung(ws: string, geldortId: string): Promise<GeldortZeile> {
   const ort = await geldortImWorkspace(ws, geldortId);
@@ -179,6 +195,7 @@ async function buchenInTx(
   sammel: { sammelId: string; erhaltenUeberEmployeeId: string | null } | null
 ): Promise<{ ledgerId: string; vorschussCents: number }> {
   await zuordnungSperren(tx, ws, e.employeeId, e.firmaId);
+  await geldortTeilen(tx, ws, ort.id);
   // Erst nach der Sperre lesen: so sieht diese Auszahlung, was eine gleichzeitige schon zugeordnet hat.
   const offen = await offeneForderungen(ws, e.employeeId, e.firmaId, tx);
   let zuordnungen: Zuordnung[];

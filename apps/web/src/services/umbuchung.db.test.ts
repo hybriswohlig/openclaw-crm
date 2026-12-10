@@ -33,6 +33,7 @@ import {
   zahlungKorrigieren,
 } from "./financial";
 import { ladeBewegungen, ladeGeldUebersicht } from "./geld-bewegungen";
+import { auszahlungBuchen } from "./auszahlung";
 import { geldortAendern, geldortAnlegen } from "./geldorte";
 import { UmbuchungAbgelehnt, umbuchungBuchen, umbuchungStornieren } from "./umbuchung";
 
@@ -118,6 +119,8 @@ describe.skipIf(!url)("Umbuchungen und Bargeld auf Postgres", { timeout: 30_000 
   afterAll(async () => {
     if (!sql) return;
     await sql`delete from geld_umbuchungen where workspace_id in (${ws}, ${fremdWs})`;
+    await sql`delete from ledger_zuordnungen where workspace_id in (${ws}, ${fremdWs})`;
+    await sql`delete from employee_ledger where workspace_id in (${ws}, ${fremdWs})`;
     await sql`delete from payments where workspace_id in (${ws}, ${fremdWs})`;
     await sql`delete from expenses where workspace_id in (${ws}, ${fremdWs})`;
     await sql`delete from geldorte where workspace_id in (${ws}, ${fremdWs})`;
@@ -155,19 +158,105 @@ describe.skipIf(!url)("Umbuchungen und Bargeld auf Postgres", { timeout: 30_000 
     expect((await createPayment(ws, dealK, { date: heute, amount: "10.00", quelle: "hand", geldortId: bankK })).geldortId).toBe(bankK);
   });
 
-  it("ohne Barkasse keine Umbuchung; sobald es eine gibt, holt ein neuer Aufruf sie nach", async () => {
+  it("ohne Barkasse lehnt Bar erhalten ab (409, nichts geändert); mit Barkasse geht es", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const p = await kassiert(dealC, "50.00");
-    expect(await barErhalten(ws, dealC, [p.id], "u1")).toBe(1);
+    const fehler = await barErhalten(ws, dealC, [p.id], "u1").catch((e: unknown) => e);
+    expect(fehler).toBeInstanceOf(GeldortBuchungFehler);
+    expect(fehler).toMatchObject({
+      code: "KEINE_BARKASSE",
+      status: 409,
+      message: "Für diese Firma gibt es noch keine Barkasse. Leg sie unter Einstellungen › Geld an.",
+    });
+    const [zeile] = await sql`select bar_erhalten_am from payments where id = ${p.id}`;
+    expect(zeile.bar_erhalten_am).toBeNull();
     expect(await umbuchungenZu(p.id)).toHaveLength(0);
-    expect(warn).toHaveBeenCalled();
+
+    // Altdaten ohne Geldort: wie bisher, nur als erhalten markiert.
+    const ohneOrt = await kassiert(dealC, "20.00", { geldortId: null });
+    expect(ohneOrt.geldortId).toBeNull();
+    expect(await barErhalten(ws, dealC, [ohneOrt.id], "u1")).toBe(1);
+    expect(await umbuchungenZu(ohneOrt.id)).toHaveLength(0);
+    expect(warn).not.toHaveBeenCalled();
     warn.mockRestore();
 
     const barC = await geldortAnlegen(ws, { firmaId: firmaC, art: "bar", name: "Kasse C", startDatum: "2026-01-01" });
-    expect(await barErhalten(ws, dealC, [p.id], "u1")).toBe(0);
+    expect(await barErhalten(ws, dealC, [p.id], "u1")).toBe(1);
     const u = await umbuchungenZu(p.id);
     expect(u).toHaveLength(1);
     expect(u[0]).toMatchObject({ nach_geldort_id: barC.id, betrag_cents: 5000 });
+  });
+
+  it("Bar erhalten gibt nur ab, was noch bei der Person liegt (1.000 kassiert, 155 ausgezahlt → 845)", async () => {
+    const fahrer = await neuePerson("Fahrer Dirk");
+    const helfer = await neuePerson("Helfer Hans");
+    const vorherBar = await bestand(barK);
+    const p = await kassiert(dealK, "1000.00", { employeeId: fahrer });
+    expect(await bestand(p.geldortId!)).toBe(100000);
+    // Der Fahrer zahlt dem Helfer 155 € Lohn aus seinem Bargeld.
+    await auszahlungBuchen(ws, { employeeId: helfer, firmaId: firmaK, betragCents: 15500, datum: heute, geldortId: p.geldortId! }, "u1");
+    expect(await bestand(p.geldortId!)).toBe(84500);
+
+    expect(await barErhalten(ws, dealK, [p.id], "u1")).toBe(1);
+    const u = await umbuchungenZu(p.id);
+    expect(u.map((x) => [x.art, x.betrag_cents, x.von_geldort_id, x.nach_geldort_id])).toEqual([["abgabe", 84500, p.geldortId, barK]]);
+    expect(await bestand(p.geldortId!)).toBe(0);
+    expect(await bestand(barK)).toBe(vorherBar! + 84500);
+
+    // Ein zweites „Bar erhalten“ ändert nichts.
+    expect(await barErhalten(ws, dealK, [p.id], "u1")).toBe(0);
+    expect(await umbuchungenZu(p.id)).toHaveLength(1);
+    expect(await bestand(p.geldortId!)).toBe(0);
+    expect(await bestand(barK)).toBe(vorherBar! + 84500);
+  });
+
+  it("Bestand 0 oder weniger: keine Umbuchung, Zahlung trotzdem erhalten", async () => {
+    const fahrer = await neuePerson("Fahrer Null");
+    const helfer = await neuePerson("Helfer Null");
+    const vorherBar = await bestand(barK);
+    const p = await kassiert(dealK, "100.00", { employeeId: fahrer });
+    await auszahlungBuchen(ws, { employeeId: helfer, firmaId: firmaK, betragCents: 12000, datum: heute, geldortId: p.geldortId! }, "u1");
+    expect(await bestand(p.geldortId!)).toBe(-2000);
+    expect(await barErhalten(ws, dealK, [p.id], "u1")).toBe(1);
+    expect(await umbuchungenZu(p.id)).toHaveLength(0);
+    const [zeile] = await sql`select bar_erhalten_am from payments where id = ${p.id}`;
+    expect(zeile.bar_erhalten_am).not.toBeNull();
+    expect(await bestand(p.geldortId!)).toBe(-2000);
+    expect(await bestand(barK)).toBe(vorherBar);
+  });
+
+  it("zwei Zahlungen 600 + 400 mit 155 Auszahlung dazwischen: zusammen 845 abgegeben", async () => {
+    const fahrer = await neuePerson("Fahrer Zwei");
+    const helfer = await neuePerson("Helfer Zwei");
+    const vorherBar = await bestand(barK);
+    const p1 = await kassiert(dealK, "600.00", { employeeId: fahrer });
+    await auszahlungBuchen(ws, { employeeId: helfer, firmaId: firmaK, betragCents: 15500, datum: heute, geldortId: p1.geldortId! }, "u1");
+    const p2 = await kassiert(dealK, "400.00", { employeeId: fahrer });
+    expect(p2.geldortId).toBe(p1.geldortId);
+
+    // Reihenfolge im Aufruf egal: älteste Zahlung zuerst (Datum, dann Anlage).
+    expect(await barErhalten(ws, dealK, [p2.id, p1.id], "u1")).toBe(2);
+    expect((await umbuchungenZu(p1.id)).map((x) => x.betrag_cents)).toEqual([60000]);
+    expect((await umbuchungenZu(p2.id)).map((x) => x.betrag_cents)).toEqual([24500]);
+    expect(await bestand(p1.geldortId!)).toBe(0);
+    expect(await bestand(barK)).toBe(vorherBar! + 84500);
+  });
+
+  it("Bar erhalten und Auszahlung aus demselben Personen-Geldort gleichzeitig: nie mehr abgegeben als da ist", { timeout: 60_000 }, async () => {
+    for (let i = 0; i < 6; i++) {
+      const fahrer = await neuePerson(`Fahrer Parallel ${i}`);
+      const helfer = await neuePerson(`Helfer Parallel ${i}`);
+      const p = await kassiert(dealK, "500.00", { employeeId: fahrer });
+      const ergebnisse = await Promise.allSettled([
+        barErhalten(ws, dealK, [p.id], "u1"),
+        auszahlungBuchen(ws, { employeeId: helfer, firmaId: firmaK, betragCents: 20000, datum: heute, geldortId: p.geldortId! }, "u1"),
+      ]);
+      expect(ergebnisse.flatMap((r) => (r.status === "rejected" ? [String(r.reason)] : []))).toEqual([]);
+      const abgabe = (await umbuchungenZu(p.id)).reduce((s, x) => s + Number(x.betrag_cents), 0);
+      // Entweder zuerst abgegeben (500, dann −200) oder zuerst ausgezahlt (300 abgegeben, dann 0).
+      expect([50000, 30000]).toContain(abgabe);
+      expect(await bestand(p.geldortId!)).toBe(abgabe === 50000 ? -20000 : 0);
+    }
   });
 
   it("Storno: Gegenzeile mit vertauschten Orten, beide in der Liste, Bestand hebt sich auf", async () => {
