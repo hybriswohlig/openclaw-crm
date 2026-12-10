@@ -12,6 +12,8 @@ import {
   gruppiereSammel,
   istAufklappbar,
   istStornierbar,
+  NEU_GELADEN_TEXT,
+  offeneGeaendert,
   OHNE_BEARBEITUNG,
   type EinzelnLage,
   orteNachFirma,
@@ -477,6 +479,11 @@ describe("einzelnEntscheid (Stand × bearbeitet × Häkchen)", () => {
     { id: "f1", offenCents: 20000 },
     { id: "f2", offenCents: 15000 },
   ];
+  // Angezeigter Vorschlag für 250 €: f1 ganz, f2 mit 50 €.
+  const angezeigt = [
+    { forderungId: "f1", betragCents: 20000 },
+    { forderungId: "f2", betragCents: 5000 },
+  ];
   const lage = (x: Partial<EinzelnLage> = {}): EinzelnLage => ({
     stand: "fertig",
     aktuell: true,
@@ -484,6 +491,7 @@ describe("einzelnEntscheid (Stand × bearbeitet × Häkchen)", () => {
     forderungen,
     bearbeitung: OHNE_BEARBEITUNG,
     ohneZuordnung: false,
+    verteilung: angezeigt,
     ...x,
   });
   const bearbeitet = { werte: { f1: "100", f2: "" }, bearbeitet: true };
@@ -513,11 +521,20 @@ describe("einzelnEntscheid (Stand × bearbeitet × Häkchen)", () => {
     });
   });
 
-  it("fertig, nicht bearbeitet: Server verteilt (auch ohne offene Forderungen, dann Vorschuss); Häkchen zählt nicht", () => {
-    expect(einzelnEntscheid(lage())).toEqual({ darf: true, zuordnungen: null });
-    expect(einzelnEntscheid(lage({ ohneZuordnung: true }))).toEqual({ darf: true, zuordnungen: null });
-    expect(einzelnEntscheid(lage({ forderungen: [] }))).toEqual({ darf: true, zuordnungen: null });
+  it("fertig, nicht bearbeitet, offene Forderungen: genau die angezeigte Verteilung geht mit; Häkchen zählt nicht", () => {
+    expect(einzelnEntscheid(lage())).toEqual({ darf: true, zuordnungen: angezeigt });
+    expect(einzelnEntscheid(lage({ ohneZuordnung: true }))).toEqual({ darf: true, zuordnungen: angezeigt });
+    // Eine Kopie, nicht die Liste des Vorschlags selbst.
+    const e = einzelnEntscheid(lage());
+    expect(e.darf && e.zuordnungen).not.toBe(angezeigt);
+    // Ohne Verteilung (sollte bei „fertig“ mit Betrag nicht vorkommen): warten statt still verteilen.
+    expect(einzelnEntscheid(lage({ verteilung: null }))).toEqual({ darf: false, grund: BEZAHLEN_GRUND.laden });
     expect(einzelnEntscheid(lage({ betragCents: null }))).toEqual({ darf: false, grund: BEZAHLEN_GRUND.betrag });
+  });
+
+  it("fertig, nicht bearbeitet, nichts offen: keine Zuordnung, alles Vorschuss", () => {
+    expect(einzelnEntscheid(lage({ forderungen: [], verteilung: [] }))).toEqual({ darf: true, zuordnungen: null });
+    expect(einzelnEntscheid(lage({ forderungen: [], verteilung: null }))).toEqual({ darf: true, zuordnungen: null });
   });
 
   it("fertig, bearbeitet: geprüfte Zuordnungen gehen mit, Fehler sperren", () => {
@@ -539,5 +556,27 @@ describe("einzelnEntscheid (Stand × bearbeitet × Häkchen)", () => {
       darf: false,
       grund: "Die Zuordnungen sind zusammen höher als die Auszahlung.",
     });
+  });
+});
+
+describe("offeneGeaendert (nach abgelehnter Auszahlung)", () => {
+  const vorher = [
+    { id: "f1", offenCents: 20000 },
+    { id: "f2", offenCents: 15000 },
+  ];
+
+  it("gleiche Forderungen und Beträge: unverändert, auch in anderer Reihenfolge", () => {
+    expect(offeneGeaendert(vorher, [...vorher].reverse())).toBe(false);
+  });
+
+  it("anderer offener Betrag, Forderung weg oder neu: geändert", () => {
+    expect(offeneGeaendert(vorher, [{ id: "f1", offenCents: 5000 }, vorher[1]])).toBe(true);
+    expect(offeneGeaendert(vorher, [vorher[1]])).toBe(true);
+    expect(offeneGeaendert(vorher, [...vorher, { id: "f3", offenCents: 100 }])).toBe(true);
+    expect(offeneGeaendert(vorher, [vorher[0], { id: "f3", offenCents: 15000 }])).toBe(true);
+  });
+
+  it("Satz ohne Gedankenstrich", () => {
+    expect(NEU_GELADEN_TEXT).toBe("Die offenen Beträge haben sich geändert. Bitte prüf die Verteilung noch einmal.");
   });
 });

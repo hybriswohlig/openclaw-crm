@@ -92,11 +92,24 @@ export function bestandCents(
   return s;
 }
 
+/** Zahlweg zur Art des Geldorts. Jede Art steht ausdrücklich da; eine neue Art bricht hier den Typcheck. */
 export function zahlwegText(art: GeldortArt): string {
-  if (art === "bank" || art === "fremdkonto") return "Überweisung";
-  if (art === "paypal") return "PayPal";
-  if (art === "inhaber") return "privat ausgelegt";
-  return "bar";
+  switch (art) {
+    case "bank":
+    case "fremdkonto":
+      return "Überweisung";
+    case "paypal":
+      return "PayPal";
+    case "inhaber":
+      return "privat ausgelegt";
+    case "bar":
+    case "person":
+      return "bar";
+    default: {
+      const unbekannt: never = art;
+      return unbekannt;
+    }
+  }
 }
 
 // ─── Umbuchung prüfen ─────────────────────────────────────────────────────────

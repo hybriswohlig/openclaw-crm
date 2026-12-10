@@ -21,6 +21,9 @@ it("zahlwegText", () => {
   expect(zahlwegText("bank")).toBe("Überweisung");
   expect(zahlwegText("bar")).toBe("bar");
   expect(zahlwegText("person")).toBe("bar");
+  expect(zahlwegText("fremdkonto")).toBe("Überweisung");
+  expect(zahlwegText("paypal")).toBe("PayPal");
+  expect(zahlwegText("inhaber")).toBe("privat ausgelegt");
 });
 
 describe("pruefeUmbuchung", () => {

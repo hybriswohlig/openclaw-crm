@@ -403,11 +403,13 @@ export interface EinzelnLage {
   bearbeitung: Bearbeitung;
   /** Häkchen „Ohne Zuordnung als Vorschuss buchen“ (zählt nur bei „fehler“). */
   ohneZuordnung: boolean;
+  /** Verteilung des angezeigten Vorschlags (nur bei „fertig“ mit Betrag), so wie der Dialog sie zeigt. */
+  verteilung: readonly { forderungId: string; betragCents: number }[] | null;
 }
 
 export type EinzelnEntscheid =
   | { darf: false; grund: string }
-  /** `zuordnungen` null: der Server verteilt wie im Vorschlag; leer: alles Vorschuss. */
+  /** `zuordnungen` null: nichts offen, der Server bucht alles als Vorschuss; leer: ausdrücklich alles Vorschuss. */
   | { darf: true; zuordnungen: { forderungId: string; betragCents: number }[] | null };
 
 export const BEZAHLEN_GRUND = {
@@ -421,9 +423,11 @@ export const BEZAHLEN_GRUND = {
  * Darf „Eine Person“ auszahlen, und was geht an den Server? Nur mit einem
  * fertigen Vorschlag für genau diese Person, Firma und diesen Betrag; nie mit
  * still leerer Zuordnung. Ist das Laden gescheitert, nur mit Häkchen „Ohne
- * Zuordnung“ (dann ausdrücklich `[]`). Unverändert lässt der Dialog den
- * Server verteilen (gleiche Regel wie der Vorschlag, ohne Forderungen wird
- * alles Vorschuss), von Hand geändert gehen die geprüften Zuordnungen mit.
+ * Zuordnung“ (dann ausdrücklich `[]`). Unverändert geht genau die angezeigte
+ * Verteilung mit: hat sich inzwischen etwas geändert, lehnt der Server ab,
+ * statt anders zu verteilen als gezeigt. Ohne offene Forderungen geht keine
+ * Zuordnung mit (alles Vorschuss). Von Hand geändert gehen die geprüften
+ * Eingaben mit.
  */
 export function einzelnEntscheid(l: EinzelnLage): EinzelnEntscheid {
   if (l.stand === "aus") return { darf: false, grund: BEZAHLEN_GRUND.aus };
@@ -434,12 +438,33 @@ export function einzelnEntscheid(l: EinzelnLage): EinzelnEntscheid {
     return { darf: true, zuordnungen: [] };
   }
   if (l.betragCents === null) return { darf: false, grund: BEZAHLEN_GRUND.betrag };
-  if (!l.bearbeitung.bearbeitet) return { darf: true, zuordnungen: null };
+  if (!l.bearbeitung.bearbeitet) {
+    if (l.forderungen.length === 0) return { darf: true, zuordnungen: null };
+    if (!l.verteilung) return { darf: false, grund: BEZAHLEN_GRUND.laden };
+    return { darf: true, zuordnungen: l.verteilung.map((z) => ({ forderungId: z.forderungId, betragCents: z.betragCents })) };
+  }
   const z = zuordnungAusEingabe(
     l.betragCents,
     l.forderungen.map((f) => ({ forderungId: f.id, offenCents: f.offenCents, eingabe: l.bearbeitung.werte[f.id] ?? "" })),
   );
   return z.ok ? { darf: true, zuordnungen: z.zuordnungen } : { darf: false, grund: z.fehler };
+}
+
+/** Satz unter „neu geladen“, wenn der Server eine Auszahlung abgelehnt hat und die offenen Beträge jetzt anders sind. */
+export const NEU_GELADEN_TEXT = "Die offenen Beträge haben sich geändert. Bitte prüf die Verteilung noch einmal.";
+
+/**
+ * Nach einer abgelehnten Auszahlung: sind die offenen Forderungen des neu
+ * geladenen Vorschlags anders als die, auf denen die Auszahlung beruhte
+ * (andere Forderungen oder andere offene Beträge)?
+ */
+export function offeneGeaendert(
+  vorher: readonly { id: string; offenCents: number }[],
+  nachher: readonly { id: string; offenCents: number }[],
+): boolean {
+  if (vorher.length !== nachher.length) return true;
+  const alt = new Map(vorher.map((f) => [f.id, f.offenCents]));
+  return nachher.some((f) => alt.get(f.id) !== f.offenCents);
 }
 
 /** Summe der lesbaren Beträge (Sammelauszahlung). */
