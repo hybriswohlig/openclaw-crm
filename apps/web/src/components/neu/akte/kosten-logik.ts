@@ -37,7 +37,7 @@ export interface LohnDaten {
   zeilen: LohnZeile[];
   team: TeamPerson[];
   alt?: AltLohn[];
-  /** Auftrag lief vor dem Start der neuen Lohnabrechnung (fehlt: false). Buchen nur nach Rückfrage. */
+  /** Termin des Auftrags liegt vor dem Start der neuen Lohnabrechnung (fehlt: false). Buchen nur nach Rückfrage. */
   altauftrag?: boolean;
 }
 
@@ -46,7 +46,7 @@ export interface LohnDaten {
 /** Rückfrage vor jedem Buchen an einem alten Auftrag; nur „Trotzdem buchen“ schickt `bestaetigt: true`. */
 export const ALTAUFTRAG_FRAGE = {
   titel: "Lohn für einen alten Auftrag buchen?",
-  text: "Dieser Auftrag wurde vor dem Start der neuen Lohnabrechnung durchgeführt. Wurde der Lohn schon auf dem alten Weg gebucht oder bezahlt (zum Beispiel auf der alten Mitarbeiter-Seite), dann bitte nicht noch einmal buchen.",
+  text: "Dieser Auftrag liegt vor dem Start der neuen Lohnabrechnung. Wurde der Lohn schon auf dem alten Weg gebucht oder bezahlt (zum Beispiel auf der alten Mitarbeiter-Seite), dann bitte nicht noch einmal buchen.",
   abbrechen: "Abbrechen",
   knopf: "Trotzdem buchen",
 } as const;
@@ -84,6 +84,16 @@ export function buchenFehlerWeg(f: { status: number; code: string | null }, best
  */
 export function gefahrenLaufStarten(wert: boolean, hatZeilen: boolean, altauftrag: boolean): boolean {
   return wert && hatZeilen && !altauftrag;
+}
+
+/**
+ * Abgelehnter Buchungslauf nach „ist gefahren“: 409 ALTAUFTRAG heißt, die
+ * Daten wussten noch nicht, dass der Auftrag alt ist. Der Schalter fragt nie
+ * nach (er bucht an alten Aufträgen gar nicht): gespeichert-Hinweis und neu
+ * laden. Jeder andere Fehler zeigt den Text des Servers.
+ */
+export function gefahrenFehlerWeg(f: { status: number; code: string | null }): "altauftrag" | "fehler" {
+  return f.status === 409 && f.code === "ALTAUFTRAG" ? "altauftrag" : "fehler";
 }
 
 /** Fuß: Hinweis, wenn die Kosten mehr enthalten als Lohn und Ausgaben des Abschnitts (Altbuchungen anderer Art); sonst null. */

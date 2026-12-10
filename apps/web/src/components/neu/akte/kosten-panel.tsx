@@ -31,6 +31,7 @@ import {
   erneutGrund,
   fussAus,
   GEFAHREN_ALTAUFTRAG_TEXT,
+  gefahrenFehlerWeg,
   gefahrenLaufStarten,
   gefahrenText,
   KEINE_FIRMA_HINWEIS,
@@ -200,10 +201,20 @@ export function KostenPanel({
    * Rückfrage statt eines Fehlers (die Daten wussten es noch nicht).
    * Liefert die Daten oder null.
    */
-  async function lohnPost<T>(body: Record<string, unknown>, buchen?: { was: Buchen; bestaetigt: boolean }): Promise<T | null> {
+  async function lohnPost<T>(
+    body: Record<string, unknown>,
+    buchen?: { was: Buchen; bestaetigt: boolean } | { schalter: true }
+  ): Promise<T | null> {
     const r = await apiAufruf<T>(`/api/v1/deals/${dealId}/lohn`, jsonAufruf("POST", body));
     if (r.ok) return r.data;
-    if (buchen && buchenFehlerWeg(r, buchen.bestaetigt) === "frage") {
+    if (buchen && "schalter" in buchen) {
+      // Lauf nach „ist gefahren“ an einem Auftrag, der inzwischen als alt gilt: nie nachfragen.
+      if (gefahrenFehlerWeg(r) === "altauftrag") {
+        toast.message(GEFAHREN_ALTAUFTRAG_TEXT);
+        await laden();
+        return null;
+      }
+    } else if (buchen && buchenFehlerWeg(r, buchen.bestaetigt) === "frage") {
       setOffen({ art: "altauftrag", buchen: buchen.was });
       await laden();
       return null;
@@ -249,7 +260,7 @@ export function KostenPanel({
       // Spritgeld bucht nur ein Buchungslauf. Vor dem ersten Lauf (noch keine Zeile) kommt es mit dem Lohn;
       // an einem alten Auftrag nie (sonst würde dort ohne Rückfrage gebucht).
       if (gefahrenLaufStarten(wert, hatZeilen, altauftrag)) {
-        const d = await lohnPost<Lauf>({ aktion: "buchen" });
+        const d = await lohnPost<Lauf>({ aktion: "buchen" }, { schalter: true });
         if (d) {
           setLauf(d.uebersprungen);
           // Der Lauf gilt dem ganzen Auftrag: sagen, für wen er gebucht hat (ältere Antwort ohne Liste: still wie bisher).

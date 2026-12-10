@@ -7,6 +7,7 @@ import {
   buchenFehlerWeg,
   buchenWeg,
   GEFAHREN_ALTAUFTRAG_TEXT,
+  gefahrenFehlerWeg,
   gefahrenLaufStarten,
   KEINE_FIRMA_HINWEIS,
   KOSTEN_ALT_HINWEIS,
@@ -522,8 +523,18 @@ describe("alter Auftrag (vor der neuen Lohnabrechnung)", () => {
     expect(GEFAHREN_ALTAUFTRAG_TEXT).toBe("Gespeichert. Spritgeld wird bei alten Aufträgen nicht automatisch gebucht.");
   });
 
+  it("veralteter Stand nach „ist gefahren“: 409 ALTAUFTRAG nur Hinweis und neu laden, keine Rückfrage", () => {
+    expect(gefahrenFehlerWeg({ status: 409, code: "ALTAUFTRAG" })).toBe("altauftrag");
+    expect(gefahrenFehlerWeg({ status: 409, code: null })).toBe("fehler");
+    expect(gefahrenFehlerWeg({ status: 404, code: "ALTAUFTRAG" })).toBe("fehler");
+  });
+
   it("Texte der Rückfrage und des Hinweises, ohne Gedankenstrich", () => {
     expect(ALTAUFTRAG_FRAGE.titel).toBe("Lohn für einen alten Auftrag buchen?");
+    expect(ALTAUFTRAG_FRAGE.text).toBe(
+      "Dieser Auftrag liegt vor dem Start der neuen Lohnabrechnung. Wurde der Lohn schon auf dem alten Weg gebucht oder bezahlt (zum Beispiel auf der alten Mitarbeiter-Seite), dann bitte nicht noch einmal buchen."
+    );
+    expect(ALTAUFTRAG_FRAGE.text).not.toMatch(/durchgeführt/);
     expect(ALTAUFTRAG_FRAGE.knopf).toBe("Trotzdem buchen");
     expect(ALTAUFTRAG_FRAGE.abbrechen).toBe("Abbrechen");
     expect(ALTAUFTRAG_HINWEIS).toBe("Auftrag aus der Zeit vor der neuen Lohnabrechnung. Löhne von damals stehen eventuell nur im Mitarbeiterkonto.");
