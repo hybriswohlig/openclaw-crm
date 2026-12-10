@@ -306,7 +306,7 @@ export interface Bericht {
      * mit bestätigten Personen ganz ohne Lohnbuchung (nur Information): nach dem Start Altaufträge.
      */
     ohneLohn30: { dealId: string; name: string; datum: string; stufe: string; personen: string[] }[];
-    /** Offene Aufträge ganz ohne Datum (kein move_date, keine Kundenwahl, kein move_completed_at), angelegt vor heute. */
+    /** Offene Aufträge ganz ohne Datum, angelegt vor heute (nur wichtig bei direktem „Bezahlt“: dann alt). */
     ohneDatumOffen: number;
     /** Stichtag vor der jüngsten Altbuchung bei OHNE_UEBERTRAG=j: nur ein Hinweis. */
     stichtagHinweis: string | null;
@@ -522,7 +522,8 @@ export async function lesen(ex: DbExecutor, o: StartOptionen): Promise<Bericht> 
     }
     d.personen.push(z.person?.trim() || "Ohne Namen");
   }
-  // Offene Aufträge ganz ohne Datum: ihr Auftragsdatum ist der Tag der Anlage, vor heute also alt.
+  // Offene Aufträge ganz ohne Datum: nur wichtig, wenn sie direkt auf „Bezahlt“ gehen; dann zählt der Tag der
+  // Anlage und sie gelten als alt. Auf „Durchgeführt“ setzt der Hook vorher den Erledigt-Tag, der Lohn bucht dann.
   const [ohneDatum] = await lies<{ n: number }>(
     ex,
     sql`
@@ -816,7 +817,9 @@ export function drucke(b: Bericht, o: StartOptionen, log: Log = console.log): vo
       "    Diese Aufträge liegen vor dem Start. Nach dem Start wird ihr Lohn nicht automatisch gebucht. Falls er noch fehlt, bitte in der Akte unter Kosten nachbuchen (die Akte fragt vorher nach).",
     );
   }
-  log(`  Offene Aufträge ganz ohne Datum, angelegt vor heute: ${b.alt.ohneDatumOffen}`);
+  log(
+    `  Offene Aufträge ganz ohne Datum, angelegt vor heute: ${b.alt.ohneDatumOffen} (nur von Bedeutung, wenn sie direkt auf „Bezahlt“ gesetzt werden: dann gelten sie als alt)`,
+  );
   if (b.alt.stichtagHinweis) log(`  Hinweis (OHNE_UEBERTRAG=j, daher kein Abbruch): ${b.alt.stichtagHinweis}`);
 
   log(`\n6. Übertrag der Altsalden (Stichtag ${deDatum(o.stichtag)})`);

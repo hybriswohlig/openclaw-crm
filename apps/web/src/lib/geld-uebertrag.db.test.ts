@@ -750,7 +750,7 @@ describe.skipIf(!url)("Geld-Start auf Postgres", { timeout: 60_000 }, () => {
         `    Umzug Geplant · ${de(vor5)} · Geplant · ohne Lohn: Vera\n` +
         `    Umzug Offen · ${de(vor5)} · Durchgeführt · ohne Lohn: Walt\n` +
         "    Diese Aufträge liegen vor dem Start. Nach dem Start wird ihr Lohn nicht automatisch gebucht. Falls er noch fehlt, bitte in der Akte unter Kosten nachbuchen (die Akte fragt vorher nach).\n" +
-        "  Offene Aufträge ganz ohne Datum, angelegt vor heute: 1",
+        "  Offene Aufträge ganz ohne Datum, angelegt vor heute: 1 (nur von Bedeutung, wenn sie direkt auf „Bezahlt“ gesetzt werden: dann gelten sie als alt)",
     );
     // Information, nicht im Plan-Code.
     await auftrag("Umzug Offen 2", vor5, done, [walt]);

@@ -20,7 +20,7 @@ import { teamLohnLesen, type TeamLohnZeile } from "./einsatz";
 import type { DbExecutor } from "./einsatz-personen";
 import { vorschussAnwenden, zuordnungenSperren } from "./auszahlung";
 import { resolveDealOperatingCompany } from "./financial";
-import { auftragsDatum, auftragsDatumSql } from "./auftrags-datum";
+import { auftragsDatum, auftragsDatumSql, lohnZeilenDatum } from "./auftrags-datum";
 import { featureStart, startPruefen } from "./geldorte";
 import { ladeDealKopf } from "./kalkulations-ansicht-db";
 
@@ -261,8 +261,8 @@ async function auftragKontext(ws: string, dealId: string, ids: string[]) {
   const [kopf, firmaId, termin, stempel] = await Promise.all([
     ladeDealKopf(ws, dealId),
     resolveDealOperatingCompany(ws, dealId),
-    // Datum der Lohn- und Spritgeldzeilen: Auftragsdatum der Lohnlogik (wie Kalender und Altauftrag).
-    auftragsDatum(ws, dealId).catch(() => null),
+    // Datum der Lohn- und Spritgeldzeilen: Termin oder Erledigt-Tag wie im Kalender, sonst der Buchungstag.
+    lohnZeilenDatum(ws, dealId).catch(() => null),
     stempelJePerson(ws, dealId, ids),
   ]);
   return {

@@ -223,4 +223,24 @@ describe.skipIf(!url)("Altauftrag nach Auftragsdatum, echter Stufenwechsel", { t
     // 70 Tage her, Stufe auch damals betreten: außerhalb des Fensters.
     expect(await lohn.ladePruefliste(ws, frueh.deal)).toEqual([]);
   });
+
+  it("ohne jedes Datum direkt auf Bezahlt, von Hand gebucht: Zeilen tragen den Buchungstag; alt/neu richtet sich weiter nach der Anlage", async () => {
+    // Angelegt 16.12. (nach dem Start), nie datiert, am 20.03.2027 direkt auf Bezahlt und dann gebucht.
+    const neu = await auftrag("Ohne Datum Bezahlt", { datum: null, angelegt: "2026-12-16T10:00:00Z" });
+    an("2027-03-20T09:00:00Z");
+    await stufe(neu.deal, bezahlt);
+    expect(await lohn.auftragsDatum(ws, neu.deal)).toBe("2026-12-16");
+    expect(await lohn.istAltauftrag(ws, neu.deal)).toBe(false);
+    expect((await lohn.lohnFuerAuftragBuchen(ws, neu.deal, "u1")).gebucht).toBe(2);
+    expect((await zeilenAm(neu.deal)).map((z) => [z.quelle, z.date])).toEqual([
+      ["lohn", "2027-03-20"],
+      ["spritgeld", "2027-03-20"],
+    ]);
+    // Angelegt vor dem Start: weiter ein Altauftrag (Anlage zählt für alt/neu), gebucht nur mit Bestätigung, Zeilen am Buchungstag.
+    const alt = await auftrag("Ohne Datum Alt Bezahlt", { datum: null, angelegt: "2026-11-01T10:00:00Z" });
+    await stufe(alt.deal, bezahlt);
+    expect(await lohn.istAltauftrag(ws, alt.deal)).toBe(true);
+    await lohn.lohnFuerAuftragBuchen(ws, alt.deal, "u1", { bestaetigt: true });
+    expect((await zeilenAm(alt.deal)).map((z) => z.date)).toEqual(["2027-03-20", "2027-03-20"]);
+  });
 });
