@@ -21,8 +21,16 @@ vi.mock("./nach-zahlung", () => ({ nachZahlung: async () => ({}) }));
 vi.mock("./rechnungen", () => ({ erinnerungenStoppen: async () => {} }));
 
 import { berlinDateString } from "@/lib/berlin-date";
-import { GeldortBuchungFehler } from "@/lib/geldorte";
-import { barErhalten, createExpense, createPayment, stornierePayment, updateExpense, updatePayment } from "./financial";
+import { GeldortBuchungFehler, bestandCents } from "@/lib/geldorte";
+import {
+  barErhalten,
+  createExpense,
+  createPayment,
+  stornierePayment,
+  updateExpense,
+  updatePayment,
+  zahlungKorrigieren,
+} from "./financial";
 import { ladeBewegungen, ladeGeldUebersicht } from "./geld-bewegungen";
 import { geldortAendern, geldortAnlegen } from "./geldorte";
 import { UmbuchungAbgelehnt, umbuchungBuchen, umbuchungStornieren } from "./umbuchung";
@@ -65,6 +73,25 @@ describe.skipIf(!url)("Umbuchungen und Bargeld auf Postgres", { timeout: 30_000 
   const umbuchungenZu = (paymentId: string) =>
     sql`select * from geld_umbuchungen where payment_id = ${paymentId} order by created_at, id`;
   const bestand = async (id: string) => (await ladeGeldUebersicht(ws)).orte.find((o) => o.id === id)?.bestandCents;
+  /** Bestand auch eines stillgelegten Geldorts (die Übersicht zeigt nur aktive). */
+  const bestandAuchInaktiv = async (id: string) => {
+    const [o] = await sql`select startbestand_cents, to_char(start_datum, 'YYYY-MM-DD') as start_datum from geldorte where id = ${id}`;
+    const ort = { id, startbestandCents: Number(o.startbestand_cents), startDatum: String(o.start_datum) };
+    return bestandCents(ort, await ladeBewegungen(ws, { geldortId: id }));
+  };
+  /** Eigene Person je Test, damit der Bestand ihres Geldorts nur diesen Test zeigt. */
+  const neuePerson = async (name: string) => {
+    const id = randomUUID();
+    await sql`insert into employees (id, workspace_id, name, hourly_rate) values (${id}, ${ws}, ${name}, '20.00')`;
+    return id;
+  };
+  const korrektur = (amountCent: number, paymentMethod: "cash" | "bank_transfer" = "cash") => ({
+    date: heute,
+    amountCent,
+    paymentMethod,
+    kaution: false,
+    grund: "Betrag falsch",
+  });
 
   beforeAll(async () => {
     sql = postgres(url!, { max: 2 });
@@ -249,5 +276,118 @@ describe.skipIf(!url)("Umbuchungen und Bargeld auf Postgres", { timeout: 30_000 
     expect(umgestellt).toMatchObject({ geldortId: bankC, payingOperatingCompanyId: firmaC });
     expect(await fehlerCode(updateExpense(gleich.id, ws, { bezahltVonEmployeeId: ali }))).toBe("PRIVAT_MIT_GELDORT");
     expect(await updateExpense(gleich.id, fremdWs, { geldortId: bankK })).toBeNull();
+  });
+
+  it("Storno einer abgegebenen Barzahlung storniert die Abgabe mit: Person 0, Kasse 0", async () => {
+    const bob = await neuePerson("Bob");
+    const vorherBar = await bestand(barK);
+    const p = await kassiert(dealK, "800.00", { employeeId: bob });
+    expect(await barErhalten(ws, dealK, [p.id], "u1")).toBe(1);
+    expect(await bestand(p.geldortId!)).toBe(0);
+    expect(await bestand(barK)).toBe(vorherBar! + 80000);
+
+    const s = await stornierePayment(ws, dealK, p.id, "Falsch erfasst", "u1");
+    expect(s.geldortId).toBe(p.geldortId);
+    expect(await bestand(p.geldortId!)).toBe(0);
+    expect(await bestand(barK)).toBe(vorherBar);
+    const u = await umbuchungenZu(p.id);
+    expect(u.map((x) => x.art).sort()).toEqual(["abgabe", "storno"]);
+    const abgabe = u.find((x) => x.art === "abgabe")!;
+    const gegen = u.find((x) => x.art === "storno")!;
+    expect(abgabe.storniert_von_id).toBe(gegen.id);
+    expect(gegen).toMatchObject({ von_geldort_id: barK, nach_geldort_id: p.geldortId, betrag_cents: 80000 });
+
+    // Ein zweites Storno scheitert wie bisher und bucht nichts.
+    expect(await fehlerCode(stornierePayment(ws, dealK, p.id, "Nochmal", "u1"))).toBe("SCHON_STORNIERT");
+    expect(await barErhalten(ws, dealK, [p.id], "u1")).toBe(0);
+    expect(await umbuchungenZu(p.id)).toHaveLength(2);
+    expect(await bestand(p.geldortId!)).toBe(0);
+    expect(await bestand(barK)).toBe(vorherBar);
+  });
+
+  it("Korrektur nach der Abgabe: Abgabe storniert, neue Zahlung liegt in der Kasse und gilt als erhalten", async () => {
+    const carl = await neuePerson("Carl");
+    const vorherBar = await bestand(barK);
+    const p = await kassiert(dealK, "800.00", { employeeId: carl });
+    await barErhalten(ws, dealK, [p.id], "u1");
+
+    const { storno, neu } = await zahlungKorrigieren(ws, dealK, p.id, korrektur(75000), "u2");
+    expect(storno.geldortId).toBe(p.geldortId);
+    expect(neu).toMatchObject({ geldortId: barK, quelle: "mitarbeiter", employeeId: carl, barErhaltenVon: "u1", amount: "750.00" });
+    expect(neu.barErhaltenAm).not.toBeNull();
+    expect(await bestand(p.geldortId!)).toBe(0);
+    expect(await bestand(barK)).toBe(vorherBar! + 75000);
+    expect((await umbuchungenZu(p.id)).find((x) => x.art === "abgabe")?.storniert_von_id).not.toBeNull();
+
+    // Die neue Zeile ist schon erhalten: keine zweite Abgabe.
+    expect(await barErhalten(ws, dealK, [neu.id], "u1")).toBe(0);
+    expect(await umbuchungenZu(neu.id)).toHaveLength(0);
+    expect(await bestand(barK)).toBe(vorherBar! + 75000);
+  });
+
+  it("Korrektur vor der Abgabe: neue Zahlung bleibt bei der Person, Bar erhalten gibt den neuen Betrag ab", async () => {
+    const dora = await neuePerson("Dora");
+    const vorherBar = await bestand(barK);
+    const p = await kassiert(dealK, "800.00", { employeeId: dora });
+    const { neu } = await zahlungKorrigieren(ws, dealK, p.id, korrektur(75000), "u2");
+    expect(neu).toMatchObject({ geldortId: p.geldortId, quelle: "mitarbeiter", employeeId: dora, barErhaltenAm: null });
+    expect(await bestand(p.geldortId!)).toBe(75000);
+
+    expect(await barErhalten(ws, dealK, [neu.id], "u1")).toBe(1);
+    expect(await bestand(p.geldortId!)).toBe(0);
+    expect(await bestand(barK)).toBe(vorherBar! + 75000);
+    expect(await umbuchungenZu(p.id)).toHaveLength(0);
+
+    // Zahlungsart wechselt weg von bar: kein Geldort, die Person steht danach auf 0.
+    const eva = await neuePerson("Eva");
+    const q = await kassiert(dealK, "100.00", { employeeId: eva });
+    const { neu: ueberwiesen } = await zahlungKorrigieren(ws, dealK, q.id, korrektur(10000, "bank_transfer"), "u2");
+    expect(ueberwiesen).toMatchObject({ geldortId: null, quelle: "hand" });
+    expect(await bestand(q.geldortId!)).toBe(0);
+  });
+
+  it("Geldort einer stornierten Zahlung oder ihrer Stornozeile lässt sich nicht ändern", async () => {
+    const finom = (await geldortAnlegen(ws, { firmaId: firmaK, art: "bank", name: "FINOM", startDatum: "2026-01-01" })).id;
+    const z = await createPayment(ws, dealK, { date: heute, amount: "500.00", paymentMethod: "bank_transfer", quelle: "hand", geldortId: finom });
+    const s = await stornierePayment(ws, dealK, z.id, "Doppelt", "u1");
+    expect(await bestand(finom)).toBe(0);
+
+    const fehler = await updatePayment(z.id, ws, { geldortId: bankK }, { dealRecordId: dealK }).catch((e: unknown) => e);
+    expect(fehler).toBeInstanceOf(GeldortBuchungFehler);
+    expect(fehler).toMatchObject({ code: "STORNIERT", status: 409, message: "Diese Zahlung ist storniert. Der Geldort lässt sich nicht mehr ändern." });
+    expect(await fehlerCode(updatePayment(s.id, ws, { geldortId: bankK }, { dealRecordId: dealK }))).toBe("STORNIERT");
+    expect(await fehlerCode(updatePayment(z.id, ws, { geldortId: null }, { dealRecordId: dealK }))).toBe("STORNIERT");
+    expect(await bestand(finom)).toBe(0);
+    const [zeile] = await sql`select geldort_id from payments where id = ${z.id}`;
+    expect(zeile.geldort_id).toBe(finom);
+  });
+
+  it("stillgelegter Geldort der Person: Zahlung wird trotzdem gebucht, Bar erhalten gibt ab", async () => {
+    const finn = await neuePerson("Finn");
+    const p1 = await kassiert(dealK, "60.00", { employeeId: finn });
+    await geldortAendern(ws, p1.geldortId!, { aktiv: false });
+    const p2 = await kassiert(dealK, "40.00", { employeeId: finn });
+    expect(p2.geldortId).toBe(p1.geldortId);
+    expect(await bestandAuchInaktiv(p1.geldortId!)).toBe(10000);
+
+    const vorherBar = await bestand(barK);
+    expect(await barErhalten(ws, dealK, [p1.id, p2.id], "u1")).toBe(2);
+    expect(await umbuchungenZu(p1.id)).toHaveLength(1);
+    expect(await umbuchungenZu(p2.id)).toHaveLength(1);
+    expect(await bestandAuchInaktiv(p1.geldortId!)).toBe(0);
+    expect(await bestand(barK)).toBe(vorherBar! + 10000);
+  });
+
+  it("Ausgabe: nur die zahlende Firma ändern wird gegen den gespeicherten Geldort geprüft", async () => {
+    const a = await createExpense(ws, dealK, { date: heute, amount: "5.00", geldortId: bankC });
+    expect(a.payingOperatingCompanyId).toBe(firmaC);
+    expect(await fehlerCode(updateExpense(a.id, ws, { payingOperatingCompanyId: firmaK }))).toBe("ZAHLENDE_FIRMA");
+    const [zeile] = await sql`select paying_operating_company_id from expenses where id = ${a.id}`;
+    expect(zeile.paying_operating_company_id).toBe(firmaC);
+    expect((await updateExpense(a.id, ws, { payingOperatingCompanyId: firmaC }))?.payingOperatingCompanyId).toBe(firmaC);
+    // Ohne Geldort bleibt die zahlende Firma frei.
+    const ohne = await createExpense(ws, dealK, { date: heute, amount: "5.00" });
+    expect((await updateExpense(ohne.id, ws, { payingOperatingCompanyId: firmaC }))?.payingOperatingCompanyId).toBe(firmaC);
+    expect(await updateExpense(ohne.id, fremdWs, { payingOperatingCompanyId: firmaC })).toBeNull();
   });
 });

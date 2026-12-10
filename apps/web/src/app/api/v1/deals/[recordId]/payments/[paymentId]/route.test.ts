@@ -122,4 +122,14 @@ describe("PUT payments: Geldort", () => {
     expect(r.status).toBe(409);
     expect((await r.json()).error.code).toBe("ABGEGEBEN");
   });
+
+  it("stornierte Zahlung: Geldort ändern 409 mit Text", async () => {
+    mocks.updatePayment.mockRejectedValueOnce(new GeldortBuchungFehler("STORNIERT"));
+    const r = await PUT(req("PUT", { geldortId: "g-2" }), params);
+    expect(r.status).toBe(409);
+    expect((await r.json()).error).toEqual({
+      code: "STORNIERT",
+      message: "Diese Zahlung ist storniert. Der Geldort lässt sich nicht mehr ändern.",
+    });
+  });
 });

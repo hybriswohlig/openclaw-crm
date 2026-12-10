@@ -59,6 +59,13 @@ describe("pruefeUmbuchung", () => {
     expect(pruefeUmbuchung({ ...gut, nachGeldortId: "altK" }, orte)).toBe("ORT_INAKTIV");
     expect(pruefeUmbuchung({ ...gut, vonGeldortId: "altK" }, orte)).toBe("ORT_INAKTIV");
   });
+  it("Bargeldabgabe darf von einem stillgelegten Ort kommen, das Ziel muss aktiv sein", () => {
+    const abgabe = { betragCents: 5000, vonGeldortId: "altK", nachGeldortId: "barK", art: "abgabe" as const };
+    expect(pruefeUmbuchung(abgabe, orte)).toBeNull();
+    expect(pruefeUmbuchung({ ...abgabe, vonGeldortId: "barK", nachGeldortId: "altK" }, orte)).toBe("ORT_INAKTIV");
+    expect(pruefeUmbuchung({ ...abgabe, art: "sonstiges" }, orte)).toBe("ORT_INAKTIV");
+    expect(pruefeUmbuchung({ ...abgabe, art: "einzahlung" }, orte)).toBe("ORT_INAKTIV");
+  });
   it("firmenausgleich nur zwischen verschiedenen Firmen und mit zwei Orten", () => {
     expect(pruefeUmbuchung({ ...gut, art: "firmenausgleich" }, orte)).toBe("AUSGLEICH_GLEICHE_FIRMA");
     expect(pruefeUmbuchung({ ...gut, art: "firmenausgleich", nachGeldortId: "bankC" }, orte)).toBeNull();

@@ -90,39 +90,48 @@ export async function umbuchungBuchen(
  * gleiche Datum sorgt dafür, dass sich beide Zeilen in jedem Zeitraum und in
  * jedem Bestand (Flüsse ab Startdatum) aufheben. Auch an stillgelegten
  * Geldorten erlaubt. Die Originalzeile wird gesperrt, ein zweites Storno
- * wirft `SCHON_STORNIERT`.
+ * wirft `SCHON_STORNIERT`. Mit `ex` läuft es in der Transaktion des Aufrufers
+ * (etwa beim Storno der Zahlung, zu der die Abgabe gehört).
  */
-export async function umbuchungStornieren(ws: string, id: string, userId: string | null): Promise<{ id: string }> {
-  return db.transaction(async (tx) => {
-    const [alt] = await tx
-      .select()
-      .from(geldUmbuchungen)
-      .where(and(eq(geldUmbuchungen.id, id), eq(geldUmbuchungen.workspaceId, ws)))
-      .for("update")
-      .limit(1);
-    if (!alt) throw new UmbuchungAbgelehnt("NICHT_GEFUNDEN");
-    if (alt.art === "storno") throw new UmbuchungAbgelehnt("IST_STORNO");
-    if (alt.storniertVonId) throw new UmbuchungAbgelehnt("SCHON_STORNIERT");
+export async function umbuchungStornieren(
+  ws: string,
+  id: string,
+  userId: string | null,
+  ex?: DbExecutor
+): Promise<{ id: string }> {
+  if (ex) return stornoZeile(ex, ws, id, userId);
+  return db.transaction((tx) => stornoZeile(tx, ws, id, userId));
+}
 
-    const notiz = alt.notiz?.trim();
-    const [neu] = await tx
-      .insert(geldUmbuchungen)
-      .values({
-        workspaceId: ws,
-        datum: alt.datum,
-        betragCents: alt.betragCents,
-        vonGeldortId: alt.nachGeldortId,
-        nachGeldortId: alt.vonGeldortId,
-        art: "storno",
-        notiz: notiz ? `${UMBUCHUNG_ART_TEXT[alt.art]}: ${notiz}` : UMBUCHUNG_ART_TEXT[alt.art],
-        paymentId: alt.paymentId,
-        createdBy: userId,
-      })
-      .returning({ id: geldUmbuchungen.id });
-    await tx
-      .update(geldUmbuchungen)
-      .set({ storniertVonId: neu.id })
-      .where(and(eq(geldUmbuchungen.id, alt.id), eq(geldUmbuchungen.workspaceId, ws)));
-    return { id: neu.id };
-  });
+async function stornoZeile(tx: DbExecutor, ws: string, id: string, userId: string | null): Promise<{ id: string }> {
+  const [alt] = await tx
+    .select()
+    .from(geldUmbuchungen)
+    .where(and(eq(geldUmbuchungen.id, id), eq(geldUmbuchungen.workspaceId, ws)))
+    .for("update")
+    .limit(1);
+  if (!alt) throw new UmbuchungAbgelehnt("NICHT_GEFUNDEN");
+  if (alt.art === "storno") throw new UmbuchungAbgelehnt("IST_STORNO");
+  if (alt.storniertVonId) throw new UmbuchungAbgelehnt("SCHON_STORNIERT");
+
+  const notiz = alt.notiz?.trim();
+  const [neu] = await tx
+    .insert(geldUmbuchungen)
+    .values({
+      workspaceId: ws,
+      datum: alt.datum,
+      betragCents: alt.betragCents,
+      vonGeldortId: alt.nachGeldortId,
+      nachGeldortId: alt.vonGeldortId,
+      art: "storno",
+      notiz: notiz ? `${UMBUCHUNG_ART_TEXT[alt.art]}: ${notiz}` : UMBUCHUNG_ART_TEXT[alt.art],
+      paymentId: alt.paymentId,
+      createdBy: userId,
+    })
+    .returning({ id: geldUmbuchungen.id });
+  await tx
+    .update(geldUmbuchungen)
+    .set({ storniertVonId: neu.id })
+    .where(and(eq(geldUmbuchungen.id, alt.id), eq(geldUmbuchungen.workspaceId, ws)));
+  return { id: neu.id };
 }

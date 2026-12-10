@@ -1,5 +1,6 @@
 import { NextRequest } from "next/server";
-import { getAuthContext, unauthorized, notFound, badRequest, success } from "@/lib/api-utils";
+import { getAuthContext, unauthorized, notFound, badRequest, forbidden, isReadOnlyApiKey, success } from "@/lib/api-utils";
+import { dealImWorkspace, dealNichtGefunden } from "@/lib/kalkulation-versionen-antwort";
 import { updateExpense, deleteExpense, type ExpenseCategory } from "@/services/financial";
 import { EXPENSE_CATEGORIES } from "@/lib/expense-categories";
 import { GELDORT_FELD_FEHLER, geldortFehlerAntwort, idFeld } from "@/lib/geldort-feld";
@@ -28,7 +29,9 @@ export async function PUT(
   const ctx = await getAuthContext(req);
   if (!ctx) return unauthorized(req);
 
-  const { expenseId } = await params;
+  if (isReadOnlyApiKey(ctx)) return forbidden("Nur-Lese-Schlüssel darf Ausgaben nicht ändern.");
+  const { recordId, expenseId } = await params;
+  if (!(await dealImWorkspace(ctx.workspaceId, recordId))) return dealNichtGefunden();
   const body = await req.json();
   const {
     date,
@@ -125,7 +128,9 @@ export async function DELETE(
   const ctx = await getAuthContext(req);
   if (!ctx) return unauthorized(req);
 
-  const { expenseId } = await params;
+  if (isReadOnlyApiKey(ctx)) return forbidden("Nur-Lese-Schlüssel darf Ausgaben nicht löschen.");
+  const { recordId, expenseId } = await params;
+  if (!(await dealImWorkspace(ctx.workspaceId, recordId))) return dealNichtGefunden();
   const row = await deleteExpense(expenseId, ctx.workspaceId);
   if (!row) return notFound("Expense not found");
   return success({ deleted: true });

@@ -24,7 +24,7 @@ import { berlinDateString, berlinYear } from "@/lib/berlin-date";
 import { GeldortBuchungFehler, zahlendeFirmaMitGeldort } from "@/lib/geldorte";
 import { euroZuCent } from "@/lib/kosten-aufteilen";
 import { geldortFuerBuchung, personGeldort } from "./geldorte";
-import { umbuchungBuchen } from "./umbuchung";
+import { umbuchungBuchen, umbuchungStornieren } from "./umbuchung";
 import { personalkostenFilter } from "./auftragskosten";
 import { aktualisiereWartet } from "./wartet";
 import {
@@ -533,8 +533,17 @@ export async function updatePayment(
     delete set.amount;
     delete set.taxTreatment;
 
-    // Geldort wechseln: neuer Ort muss gelten; ist das Bargeld schon abgegeben, erst die Abgabe stornieren.
+    // Geldort wechseln: nie an einer stornierten Zahlung oder ihrer Stornozeile (sonst
+    // heben sich Zahlung und Storno nicht mehr am selben Ort auf); neuer Ort muss gelten;
+    // ist das Bargeld schon abgegeben, erst die Abgabe stornieren.
     if (input.geldortId !== undefined && input.geldortId !== existing.geldortId) {
+      if (existing.quelle === "storno" || existing.stornoVonPaymentId) throw new GeldortBuchungFehler("STORNIERT");
+      const [gegen] = await tx
+        .select({ id: payments.id })
+        .from(payments)
+        .where(and(eq(payments.workspaceId, workspaceId), eq(payments.stornoVonPaymentId, id)))
+        .limit(1);
+      if (gegen) throw new GeldortBuchungFehler("STORNIERT");
       if (input.geldortId) await geldortFuerBuchung(workspaceId, input.geldortId, tx);
       if (await hatGeltendeUmbuchung(tx, workspaceId, id)) throw new GeldortBuchungFehler("ABGEGEBEN");
     }
@@ -633,7 +642,44 @@ function istStornoKonflikt(err: unknown): boolean {
   return (e?.code ?? e?.cause?.code) === "23505" && (e?.constraint_name ?? e?.cause?.constraint_name ?? "payments_storno_von_uniq") === "payments_storno_von_uniq";
 }
 
-/** Gegenbuchung in `tx` (Belegnummer, Quelle storno); wirft `GeldFehler`. */
+/**
+ * Geltende Umbuchungen einer Zahlung (die Bargeldabgabe) in `tx` stornieren,
+ * gesperrt, damit ein paralleles Storno der Abgabe nicht doppelt bucht.
+ * Liefert die stornierte Abgabe (Ziel = Barkasse) oder null.
+ */
+async function abgabeStornieren(
+  tx: DbExecutor,
+  ws: string,
+  paymentId: string,
+  userId: string
+): Promise<{ nachGeldortId: string | null } | null> {
+  const geltend = await tx
+    .select({ id: geldUmbuchungen.id, art: geldUmbuchungen.art, nachGeldortId: geldUmbuchungen.nachGeldortId })
+    .from(geldUmbuchungen)
+    .where(
+      and(
+        eq(geldUmbuchungen.workspaceId, ws),
+        eq(geldUmbuchungen.paymentId, paymentId),
+        ne(geldUmbuchungen.art, "storno"),
+        isNull(geldUmbuchungen.storniertVonId)
+      )
+    )
+    .orderBy(asc(geldUmbuchungen.createdAt), asc(geldUmbuchungen.id))
+    .for("update");
+  let abgabe: { nachGeldortId: string | null } | null = null;
+  for (const u of geltend) {
+    await umbuchungStornieren(ws, u.id, userId, tx);
+    if (u.art === "abgabe" && !abgabe) abgabe = { nachGeldortId: u.nachGeldortId };
+  }
+  return abgabe;
+}
+
+/**
+ * Gegenbuchung in `tx` (Belegnummer, Quelle storno); wirft `GeldFehler`. Ist
+ * das Bargeld der Zahlung schon abgegeben, wird die Abgabe in derselben
+ * Transaktion storniert (`abgabe` = die stornierte Abgabe, sonst null), damit
+ * Person und Kasse wieder bei 0 stehen.
+ */
 async function stornoInTx(
   tx: DbExecutor,
   ws: string,
@@ -642,7 +688,7 @@ async function stornoInTx(
   grund: string,
   userId: string,
   jetzt: Date
-): Promise<PaymentRow> {
+): Promise<{ storno: PaymentRow; abgabe: { nachGeldortId: string | null } | null }> {
   const [z] = await tx
     .select()
     .from(payments)
@@ -692,8 +738,9 @@ async function stornoInTx(
           kind: "income",
         })
       : null;
+  let row: PaymentRow;
   try {
-    const [row] = await tx
+    [row] = await tx
       .insert(payments)
       .values({
         workspaceId: ws,
@@ -713,11 +760,12 @@ async function stornoInTx(
         geldortId: z.geldortId,
       })
       .returning();
-    return row;
   } catch (err) {
     if (istStornoKonflikt(err)) throw new GeldFehler("SCHON_STORNIERT");
     throw err;
   }
+  const abgabe = await abgabeStornieren(tx, ws, paymentId, userId);
+  return { storno: row, abgabe };
 }
 
 async function nachZahlungsAenderung(ws: string, deal: string, userId: string | null): Promise<void> {
@@ -749,7 +797,7 @@ export async function stornierePayment(
   userId: string
 ): Promise<PaymentRow> {
   const jetzt = new Date();
-  const row = await db.transaction((tx) => stornoInTx(tx, ws, deal, paymentId, grund, userId, jetzt));
+  const { storno: row } = await db.transaction((tx) => stornoInTx(tx, ws, deal, paymentId, grund, userId, jetzt));
   await emitEvent({
     workspaceId: ws,
     recordId: deal,
@@ -773,8 +821,21 @@ export async function zahlungKorrigieren(
   if (!Number.isInteger(neu.amountCent) || neu.amountCent <= 0) throw new GeldFehler("BETRAG_FEHLT", "Betrag muss größer 0 sein.");
   const jetzt = new Date();
   const ergebnis = await db.transaction(async (tx) => {
-    const storno = await stornoInTx(tx, ws, deal, paymentId, neu.grund, userId, jetzt);
+    const { storno, abgabe } = await stornoInTx(tx, ws, deal, paymentId, neu.grund, userId, jetzt);
     const [alt] = await tx.select().from(payments).where(eq(payments.id, paymentId)).limit(1);
+    const gleicheArt = !!alt && alt.paymentMethod === neu.paymentMethod;
+    let altOrtArt: string | null = null;
+    if (alt?.geldortId) {
+      const [ort] = await tx
+        .select({ art: geldorte.art })
+        .from(geldorte)
+        .where(and(eq(geldorte.id, alt.geldortId), eq(geldorte.workspaceId, ws)))
+        .limit(1);
+      altOrtArt = ort?.art ?? null;
+    }
+    // Bar von einer Person kassiert und bleibt bar: Herkunft und Person bleiben,
+    // damit das Bargeld weiter zur Abgabe ansteht bzw. als erhalten gilt.
+    const vonPersonBar = gleicheArt && neu.paymentMethod === "cash" && altOrtArt === "person";
     const neueZeile = await createPayment(
       ws,
       deal,
@@ -786,18 +847,27 @@ export async function zahlungKorrigieren(
         notes: neu.notes ?? undefined,
         taxTreatment: neu.kaution ? "nicht_steuerbar" : "betriebseinnahme",
         operatingCompanyId: alt?.operatingCompanyId ?? null,
-        quelle: "hand",
+        quelle: vonPersonBar ? ((alt?.quelle ?? "hand") as ZahlungQuelle) : "hand",
+        ...(vonPersonBar && { employeeId: alt?.employeeId ?? null }),
         createdBy: userId,
         geldortId: null,
       },
       tx
     );
-    // Gleiche Zahlungsart: der korrigierte Betrag liegt am selben Geldort wie vorher
-    // (auch wenn der Ort inzwischen stillgelegt ist). Andere Art: Geldort unbekannt.
-    if (alt?.geldortId && alt.paymentMethod === neu.paymentMethod) {
+    // Geldort der neuen Zeile (direkt gesetzt, auch wenn der Ort inzwischen stillgelegt ist):
+    // - Abgabe gab es schon (jetzt storniert): das Geld liegt in der Kasse, die Zeile gilt als erhalten.
+    // - Gleiche Zahlungsart: der korrigierte Betrag liegt am selben Geldort wie vorher.
+    // - Andere Art: Geldort unbekannt.
+    let nachtrag: Partial<typeof payments.$inferInsert> | null = null;
+    if (gleicheArt && abgabe?.nachGeldortId) {
+      nachtrag = { geldortId: abgabe.nachGeldortId, barErhaltenAm: alt?.barErhaltenAm ?? null, barErhaltenVon: alt?.barErhaltenVon ?? null };
+    } else if (gleicheArt && alt?.geldortId) {
+      nachtrag = { geldortId: alt.geldortId };
+    }
+    if (nachtrag) {
       const [mitOrt] = await tx
         .update(payments)
-        .set({ geldortId: alt.geldortId })
+        .set(nachtrag)
         .where(and(eq(payments.id, neueZeile.id), eq(payments.workspaceId, ws)))
         .returning();
       return { storno, neu: mitOrt };
@@ -1076,89 +1146,110 @@ export async function updateExpense(
   workspaceId: string,
   input: UpdateExpenseInput
 ) {
-  const set: Partial<typeof expenses.$inferInsert> = {
-    ...input,
-    updatedAt: new Date(),
-  };
+  // Lesen, prüfen und schreiben in einer Transaktion (Zeile gesperrt).
+  return db.transaction(async (tx) => {
+    const set: Partial<typeof expenses.$inferInsert> = {
+      ...input,
+      updatedAt: new Date(),
+    };
 
-  // Geldort oder „privat ausgelegt“ geändert: beides zusammen geht nicht (Entwurf 3.2).
-  // Ein neuer Geldort wird geprüft und bestimmt die zahlende Firma, wie beim Anlegen.
-  // Ein unveränderter alter Ort wird nicht neu geprüft (darf inzwischen stillgelegt sein).
-  if (input.geldortId !== undefined || input.bezahltVonEmployeeId !== undefined) {
-    const [vorher] = await db
-      .select({
-        geldortId: expenses.geldortId,
-        bezahltVonEmployeeId: expenses.bezahltVonEmployeeId,
-        operatingCompanyId: expenses.operatingCompanyId,
-      })
-      .from(expenses)
-      .where(and(eq(expenses.id, id), eq(expenses.workspaceId, workspaceId)))
-      .limit(1);
-    if (!vorher) return null;
-    const geldortId = input.geldortId !== undefined ? input.geldortId : vorher.geldortId;
-    const privat = input.bezahltVonEmployeeId !== undefined ? input.bezahltVonEmployeeId : vorher.bezahltVonEmployeeId;
-    if (geldortId && privat) throw new GeldortBuchungFehler("PRIVAT_MIT_GELDORT");
-    if (input.geldortId && input.geldortId !== vorher.geldortId) {
-      const { zahlendeFirmaId } = await ausgabeGeldort(db, workspaceId, {
-        geldortId: input.geldortId,
-        bezahltVonEmployeeId: null,
-        firmaId: input.operatingCompanyId !== undefined ? input.operatingCompanyId : vorher.operatingCompanyId,
-        zahlendeFirmaId: input.payingOperatingCompanyId,
-      });
-      if (zahlendeFirmaId !== undefined) set.payingOperatingCompanyId = zahlendeFirmaId;
+    // Geldort, „privat ausgelegt“ oder zahlende Firma geändert: Geldort und privat
+    // zusammen geht nicht (Entwurf 3.2). Ein neuer Geldort wird geprüft und bestimmt
+    // die zahlende Firma, wie beim Anlegen. Ein unveränderter alter Ort wird nicht neu
+    // geprüft (darf inzwischen stillgelegt sein), die zahlende Firma muss aber zu ihm passen.
+    if (
+      input.geldortId !== undefined ||
+      input.bezahltVonEmployeeId !== undefined ||
+      input.payingOperatingCompanyId !== undefined
+    ) {
+      const [vorher] = await tx
+        .select({
+          geldortId: expenses.geldortId,
+          bezahltVonEmployeeId: expenses.bezahltVonEmployeeId,
+          operatingCompanyId: expenses.operatingCompanyId,
+        })
+        .from(expenses)
+        .where(and(eq(expenses.id, id), eq(expenses.workspaceId, workspaceId)))
+        .for("update")
+        .limit(1);
+      if (!vorher) return null;
+      const geldortId = input.geldortId !== undefined ? input.geldortId : vorher.geldortId;
+      const privat = input.bezahltVonEmployeeId !== undefined ? input.bezahltVonEmployeeId : vorher.bezahltVonEmployeeId;
+      if (geldortId && privat) throw new GeldortBuchungFehler("PRIVAT_MIT_GELDORT");
+      const firmaId = input.operatingCompanyId !== undefined ? input.operatingCompanyId : vorher.operatingCompanyId;
+      if (input.geldortId && input.geldortId !== vorher.geldortId) {
+        const { zahlendeFirmaId } = await ausgabeGeldort(tx, workspaceId, {
+          geldortId: input.geldortId,
+          bezahltVonEmployeeId: null,
+          firmaId,
+          zahlendeFirmaId: input.payingOperatingCompanyId,
+        });
+        if (zahlendeFirmaId !== undefined) set.payingOperatingCompanyId = zahlendeFirmaId;
+      } else if (geldortId && input.payingOperatingCompanyId !== undefined) {
+        const [ort] = await tx
+          .select({ firmaId: geldorte.operatingCompanyId })
+          .from(geldorte)
+          .where(and(eq(geldorte.id, geldortId), eq(geldorte.workspaceId, workspaceId)))
+          .limit(1);
+        if (ort) {
+          const r = zahlendeFirmaMitGeldort({ firmaId, zahlendeFirmaId: input.payingOperatingCompanyId, geldortFirmaId: ort.firmaId });
+          if (!r.ok) throw new GeldortBuchungFehler("ZAHLENDE_FIRMA");
+          set.payingOperatingCompanyId = r.zahlendeFirmaId;
+        }
+      }
     }
-  }
 
-  // Keep taxTreatment, the legacy flag and the percent field in sync.
-  let nextTreatment = input.taxTreatment;
-  if (nextTreatment === undefined && input.isTaxDeductible !== undefined) {
-    nextTreatment = input.isTaxDeductible ? "voll" : "nicht";
-    set.taxTreatment = nextTreatment;
-  }
-  if (nextTreatment !== undefined) {
-    set.isTaxDeductible = nextTreatment !== "nicht";
-    set.deductiblePercent =
-      nextTreatment === "teilweise"
-        ? input.deductiblePercent ?? DEFAULT_PARTIAL_PERCENT
-        : null;
-  }
-
-  // Transition into a numbered state: assign a Belegnummer once when the row
-  // has none yet. Numbers are never cleared or reused.
-  if (nextTreatment === "voll" || nextTreatment === "teilweise") {
-    const [existing] = await db
-      .select({
-        receiptNumber: expenses.receiptNumber,
-        operatingCompanyId: expenses.operatingCompanyId,
-        dealRecordId: expenses.dealRecordId,
-        date: expenses.date,
-      })
-      .from(expenses)
-      .where(and(eq(expenses.id, id), eq(expenses.workspaceId, workspaceId)))
-      .limit(1);
-    if (existing && existing.receiptNumber === null) {
-      const companyId =
-        input.operatingCompanyId ??
-        existing.operatingCompanyId ??
-        (existing.dealRecordId
-          ? await resolveDealOperatingCompany(workspaceId, existing.dealRecordId)
-          : null);
-      const receiptNumber = await assignReceiptNumber(db, {
-        workspaceId,
-        operatingCompanyId: companyId,
-        year: yearOfDate(input.date ?? existing.date),
-        kind: "expense",
-      });
-      if (receiptNumber) set.receiptNumber = receiptNumber;
+    // Keep taxTreatment, the legacy flag and the percent field in sync.
+    let nextTreatment = input.taxTreatment;
+    if (nextTreatment === undefined && input.isTaxDeductible !== undefined) {
+      nextTreatment = input.isTaxDeductible ? "voll" : "nicht";
+      set.taxTreatment = nextTreatment;
     }
-  }
+    if (nextTreatment !== undefined) {
+      set.isTaxDeductible = nextTreatment !== "nicht";
+      set.deductiblePercent =
+        nextTreatment === "teilweise"
+          ? input.deductiblePercent ?? DEFAULT_PARTIAL_PERCENT
+          : null;
+    }
 
-  const [row] = await db
-    .update(expenses)
-    .set(set)
-    .where(and(eq(expenses.id, id), eq(expenses.workspaceId, workspaceId)))
-    .returning();
-  return row ?? null;
+    // Transition into a numbered state: assign a Belegnummer once when the row
+    // has none yet. Numbers are never cleared or reused.
+    if (nextTreatment === "voll" || nextTreatment === "teilweise") {
+      const [existing] = await tx
+        .select({
+          receiptNumber: expenses.receiptNumber,
+          operatingCompanyId: expenses.operatingCompanyId,
+          dealRecordId: expenses.dealRecordId,
+          date: expenses.date,
+        })
+        .from(expenses)
+        .where(and(eq(expenses.id, id), eq(expenses.workspaceId, workspaceId)))
+        .limit(1);
+      if (existing && existing.receiptNumber === null) {
+        const companyId =
+          input.operatingCompanyId ??
+          existing.operatingCompanyId ??
+          (existing.dealRecordId
+            ? await resolveDealOperatingCompany(workspaceId, existing.dealRecordId)
+            : null);
+        const receiptNumber = await assignReceiptNumber(tx, {
+          workspaceId,
+          operatingCompanyId: companyId,
+          year: yearOfDate(input.date ?? existing.date),
+          kind: "expense",
+        });
+        if (receiptNumber) set.receiptNumber = receiptNumber;
+      }
+    }
+
+    const [row] = await tx
+      .update(expenses)
+      .set(set)
+      .where(and(eq(expenses.id, id), eq(expenses.workspaceId, workspaceId)))
+      .returning();
+    return row ?? null;
+  });
 }
 
 // ─── Receipt getters (list payloads no longer ship base64) ───────────────────

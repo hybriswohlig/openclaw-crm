@@ -121,7 +121,14 @@ export function pruefeUmbuchung(
     if (!ort) return "ORT_UNBEKANNT";
     beteiligt.push(ort);
   }
-  if (beteiligt.some((o) => !o.aktiv)) return "ORT_INAKTIV";
+  // Bargeldabgabe: der Ort der Person darf stillgelegt sein (Person ist weg,
+  // das kassierte Geld kommt trotzdem in die Kasse). Das Ziel muss aktiv sein.
+  const quelleDarfInaktiv = e.art === "abgabe";
+  for (const o of beteiligt) {
+    if (o.aktiv) continue;
+    if (quelleDarfInaktiv && o.id === e.vonGeldortId) continue;
+    return "ORT_INAKTIV";
+  }
   if (e.art === "firmenausgleich") {
     if (beteiligt.length < 2) return "ORT_FEHLT";
     if (beteiligt[0].firmaId === beteiligt[1].firmaId) return "AUSGLEICH_GLEICHE_FIRMA";
@@ -148,7 +155,7 @@ export function zahlendeFirmaMitGeldort(e: {
   return { ok: true, zahlendeFirmaId: e.geldortFirmaId !== e.firmaId ? e.geldortFirmaId : null };
 }
 
-export type GeldortBuchungCode = "UNBEKANNT" | "INAKTIV" | "ZAHLENDE_FIRMA" | "PRIVAT_MIT_GELDORT" | "ABGEGEBEN";
+export type GeldortBuchungCode = "UNBEKANNT" | "INAKTIV" | "ZAHLENDE_FIRMA" | "PRIVAT_MIT_GELDORT" | "ABGEGEBEN" | "STORNIERT";
 
 export const GELDORT_BUCHUNG_TEXT: Record<GeldortBuchungCode, string> = {
   UNBEKANNT: "Diesen Geldort gibt es nicht.",
@@ -156,9 +163,10 @@ export const GELDORT_BUCHUNG_TEXT: Record<GeldortBuchungCode, string> = {
   ZAHLENDE_FIRMA: "Die zahlende Firma passt nicht zum Geldort.",
   PRIVAT_MIT_GELDORT: "Privat ausgelegt hat keinen Geldort. Wähl eins von beiden.",
   ABGEGEBEN: "Das Bargeld dieser Zahlung ist schon abgegeben. Storniere zuerst die Abgabe.",
+  STORNIERT: "Diese Zahlung ist storniert. Der Geldort lässt sich nicht mehr ändern.",
 };
 
-/** Fehler beim Geldort einer Zahlung oder Ausgabe. `ABGEGEBEN` ist 409, der Rest 400. */
+/** Fehler beim Geldort einer Zahlung oder Ausgabe. `ABGEGEBEN` und `STORNIERT` sind 409, der Rest 400. */
 export class GeldortBuchungFehler extends Error {
   readonly code: GeldortBuchungCode;
   readonly status: 400 | 409;
@@ -166,6 +174,6 @@ export class GeldortBuchungFehler extends Error {
     super(GELDORT_BUCHUNG_TEXT[code]);
     this.name = "GeldortBuchungFehler";
     this.code = code;
-    this.status = code === "ABGEGEBEN" ? 409 : 400;
+    this.status = code === "ABGEGEBEN" || code === "STORNIERT" ? 409 : 400;
   }
 }

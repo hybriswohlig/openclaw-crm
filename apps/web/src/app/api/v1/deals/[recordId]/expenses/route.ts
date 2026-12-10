@@ -1,5 +1,6 @@
 import { NextRequest } from "next/server";
-import { getAuthContext, unauthorized, badRequest, success } from "@/lib/api-utils";
+import { getAuthContext, unauthorized, badRequest, forbidden, isReadOnlyApiKey, success } from "@/lib/api-utils";
+import { dealImWorkspace, dealNichtGefunden } from "@/lib/kalkulation-versionen-antwort";
 import {
   listExpenses,
   createExpense,
@@ -34,6 +35,7 @@ export async function GET(
   if (!ctx) return unauthorized(req);
 
   const { recordId } = await params;
+  if (!(await dealImWorkspace(ctx.workspaceId, recordId))) return dealNichtGefunden();
   const data = await listExpenses(recordId);
   return success(data);
 }
@@ -45,7 +47,9 @@ export async function POST(
   const ctx = await getAuthContext(req);
   if (!ctx) return unauthorized(req);
 
+  if (isReadOnlyApiKey(ctx)) return forbidden("Nur-Lese-Schlüssel darf keine Ausgabe erfassen.");
   const { recordId } = await params;
+  if (!(await dealImWorkspace(ctx.workspaceId, recordId))) return dealNichtGefunden();
   const body = await req.json();
   const {
     date,

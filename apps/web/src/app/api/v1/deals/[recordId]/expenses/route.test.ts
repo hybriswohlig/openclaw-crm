@@ -7,6 +7,13 @@ const mocks = vi.hoisted(() => ({
   createExpense: vi.fn(),
   resolveDealOperatingCompany: vi.fn(),
   mitarbeiterImWorkspace: vi.fn(),
+  dealImWorkspace: vi.fn(),
+  listExpenses: vi.fn(),
+}));
+
+vi.mock("@/lib/kalkulation-versionen-antwort", async (orig) => ({
+  ...(await orig<typeof import("@/lib/kalkulation-versionen-antwort")>()),
+  dealImWorkspace: mocks.dealImWorkspace,
 }));
 
 vi.mock("@/lib/api-utils", async (importOriginal) => {
@@ -14,13 +21,13 @@ vi.mock("@/lib/api-utils", async (importOriginal) => {
   return { ...actual, getAuthContext: mocks.getAuthContext };
 });
 vi.mock("@/services/financial", () => ({
-  listExpenses: vi.fn(),
+  listExpenses: mocks.listExpenses,
   createExpense: mocks.createExpense,
   resolveDealOperatingCompany: mocks.resolveDealOperatingCompany,
 }));
 vi.mock("@/services/einsatz-personen", () => ({ mitarbeiterImWorkspace: mocks.mitarbeiterImWorkspace }));
 
-import { POST } from "./route";
+import { GET, POST } from "./route";
 
 const post = (body: Record<string, unknown>) =>
   POST(
@@ -38,6 +45,32 @@ beforeEach(() => {
   mocks.resolveDealOperatingCompany.mockResolvedValue("oc-1");
   mocks.createExpense.mockResolvedValue({ id: "exp-1" });
   mocks.mitarbeiterImWorkspace.mockResolvedValue(true);
+  mocks.dealImWorkspace.mockResolvedValue(true);
+  mocks.listExpenses.mockResolvedValue([]);
+});
+
+describe("Ausgaben-Route: Schlüssel und Workspace", () => {
+  it("Nur-Lese-Schlüssel darf keine Ausgabe erfassen (403)", async () => {
+    mocks.getAuthContext.mockResolvedValueOnce({ userId: "usr-1", workspaceId: "ws-1", workspaceRole: "admin", permissions: {}, authMethod: "api_key", apiKeyAccess: "read" });
+    expect((await post({ date: "2026-12-10", amount: "20" })).status).toBe(403);
+    expect(mocks.createExpense).not.toHaveBeenCalled();
+  });
+
+  it("Deal aus fremdem Workspace: 404, nichts gebucht, nichts gelesen", async () => {
+    mocks.dealImWorkspace.mockResolvedValue(false);
+    expect((await post({ date: "2026-12-10", amount: "20" })).status).toBe(404);
+    expect(mocks.createExpense).not.toHaveBeenCalled();
+    expect(mocks.dealImWorkspace).toHaveBeenCalledWith("ws-1", "deal-1");
+    const liste = await GET(new NextRequest("https://crm.test/api/v1/deals/deal-1/expenses"), { params: Promise.resolve({ recordId: "deal-1" }) });
+    expect(liste.status).toBe(404);
+    expect(mocks.listExpenses).not.toHaveBeenCalled();
+  });
+
+  it("Nur-Lese-Schlüssel darf weiter lesen", async () => {
+    mocks.getAuthContext.mockResolvedValueOnce({ userId: "usr-1", workspaceId: "ws-1", workspaceRole: "admin", permissions: {}, authMethod: "api_key", apiKeyAccess: "read" });
+    const liste = await GET(new NextRequest("https://crm.test/api/v1/deals/deal-1/expenses"), { params: Promise.resolve({ recordId: "deal-1" }) });
+    expect(liste.status).toBe(200);
+  });
 });
 
 describe("POST /api/v1/deals/[recordId]/expenses: Geldort", () => {
