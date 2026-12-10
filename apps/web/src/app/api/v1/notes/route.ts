@@ -1,6 +1,6 @@
 import { NextRequest } from "next/server";
-import { getAuthContext, unauthorized, success, badRequest } from "@/lib/api-utils";
-import { listNotes, createNote, noteHerkunft } from "@/services/notes";
+import { getAuthContext, unauthorized, success, badRequest, notFound } from "@/lib/api-utils";
+import { listNotes, createNote, noteHerkunft, verifyRecordWorkspace } from "@/services/notes";
 
 /** GET /api/v1/notes — All notes in workspace */
 export async function GET(req: NextRequest) {
@@ -27,8 +27,12 @@ export async function POST(req: NextRequest) {
   const body = await req.json();
   const { recordId, title, content } = body;
 
-  if (!recordId) {
+  if (!recordId || typeof recordId !== "string") {
     return badRequest("recordId is required");
+  }
+  // Ohne diese Prüfung ließe sich eine Notiz an den Datensatz eines fremden Workspace hängen.
+  if (!(await verifyRecordWorkspace(recordId, ctx.workspaceId))) {
+    return notFound("Record not found");
   }
 
   const note = await createNote(

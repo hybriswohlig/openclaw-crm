@@ -31,6 +31,17 @@ export async function verifyNoteWorkspace(noteId: string, workspaceId: string): 
   return !!row;
 }
 
+/** Gehört der Datensatz zu diesem Workspace? Schützt das Anlegen einer Notiz an fremden Datensätzen. */
+export async function verifyRecordWorkspace(recordId: string, workspaceId: string): Promise<boolean> {
+  const [row] = await db
+    .select({ id: records.id })
+    .from(records)
+    .innerJoin(objects, eq(records.objectId, objects.id))
+    .where(and(eq(records.id, recordId), eq(objects.workspaceId, workspaceId)))
+    .limit(1);
+  return !!row;
+}
+
 // ─── Herkunft ────────────────────────────────────────────────────────
 
 /**
@@ -180,9 +191,13 @@ export async function updateNote(
   noteId: string,
   updates: { title?: string; content?: unknown }
 ) {
+  // Nur Titel und Inhalt: der Körper der Anfrage darf weder Datensatz noch Quelle oder Verfasser umschreiben.
+  const felder: { title?: string; content?: unknown } = {};
+  if (typeof updates.title === "string") felder.title = updates.title;
+  if (updates.content !== undefined) felder.content = updates.content;
   const [note] = await db
     .update(notes)
-    .set({ ...updates, updatedAt: new Date() })
+    .set({ ...felder, updatedAt: new Date() })
     .where(eq(notes.id, noteId))
     .returning();
   if (note) {
