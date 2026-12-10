@@ -228,6 +228,18 @@
   height: 6px;
 }
 
+[data-neu] .akte-gespraech-mail {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+[data-neu] .akte-gespraech-mail svg {
+  width: 12px;
+  height: 12px;
+  flex: none;
+}
+
 [data-neu] .akte-gespraech-haken[data-status="read"] {
   color: var(--blue-ink);
 }
