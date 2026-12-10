@@ -20,7 +20,8 @@ export type RueckfrageArt =
   | "googleLink"
   | "mietanteil"
   | "kalenderNeu"
-  | "kalenderEnde";
+  | "kalenderEnde"
+  | "geldortStilllegen";
 
 export const RUECKFRAGE: Record<RueckfrageArt, RueckfrageText> = {
   unterschrift: {
@@ -73,11 +74,16 @@ export const RUECKFRAGE: Record<RueckfrageArt, RueckfrageText> = {
     text: "Der Link hört sofort auf zu funktionieren. Kalender mit diesem Link zeigen keine Termine mehr.",
     knopf: "Abo beenden",
   },
+  geldortStilllegen: {
+    titel: "Geldort stilllegen?",
+    text: "Stillgelegte Geldorte bleiben in alten Buchungen sichtbar, lassen sich aber nicht mehr auswählen.",
+    knopf: "Stilllegen",
+  },
 };
 
 export const TEXT = {
   titel: "Einstellungen",
-  zweite: "Für dich, für die Firmen, Rechner und Zugänge",
+  zweite: "Für dich, für die Firmen, Geld, Rechner und Zugänge",
   zweiteMember: "Darstellung und Kalender-Abo",
   laden: "Einstellungen werden geladen",
   ladeFehler: "Einstellungen konnten nicht geladen werden.",
@@ -173,6 +179,35 @@ export const TEXT = {
   schluesselVerwalten: "Schlüssel verwalten",
   schluesselAbgelaufen: "abgelaufen",
   schluesselUngenutzt: "seit 30 Tagen ungenutzt",
+
+  abschnittGeld: "Geld",
+  geldSatz: "Wo das Geld jeder Firma liegt und wie viel Spritgeld es gibt.",
+  geldLaden: "Geldorte werden geladen",
+  geldLadeFehler: "Geldorte konnten nicht geladen werden.",
+  geldOrte: "Geldorte",
+  geldOrteLeer: "Noch keine Geldorte.",
+  geldKeineFirma: "Noch keine Firma angelegt.",
+  geldOrtNeu: "Geldort anlegen",
+  geldOrtAnlegen: "Anlegen",
+  geldOrtAngelegt: "Geldort angelegt.",
+  geldName: "Name",
+  geldArt: "Art",
+  geldLiegtBei: "Liegt bei",
+  geldLiegtBeiPlatzhalter: "zum Beispiel Büro oder Dario",
+  geldStart: "Startbestand in Euro",
+  geldStartDatum: "Startdatum",
+  geldStartHinweis: "Der Bestand zählt alle Bewegungen ab dem Startdatum.",
+  geldStartText: "Start {betrag} ab {datum}",
+  geldAendern: "Ändern",
+  geldAbbrechen: "Abbrechen",
+  geldStilllegen: "Stilllegen",
+  geldStillgelegt: "stillgelegt",
+  geldAktivieren: "Wieder aktivieren",
+  geldOrtStillgelegt: "Geldort stillgelegt.",
+  geldOrtAktiviert: "Geldort wieder aktiv.",
+  spritgeld: "Spritgeld",
+  spritgeldSatz: "Fester Betrag je Auftrag für jeden, der gefahren ist. 0 schaltet es aus.",
+  spritgeldFeld: "Spritgeld in Euro",
 
   alt: "Weitere Einstellungen in der alten Oberfläche",
 } as const;
