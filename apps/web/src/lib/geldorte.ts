@@ -62,6 +62,13 @@ export interface Bewegung {
   employeeName: string | null;
   beleg: string | null;
   sammelId: string | null;
+  /** Art der Umbuchung (nur bei `art` umbuchung, sonst null). */
+  umbuchungArt?: UmbuchungArt | null;
+  /**
+   * Schon zurückgebucht: Umbuchung oder Auszahlung mit Gegenzeile
+   * (`storniertVonId`), Zahlung mit Stornozeile.
+   */
+  storniert?: boolean;
 }
 
 /** Start plus Zugänge minus Abgänge, nur Flüsse ab dem Startdatum des Geldorts. */

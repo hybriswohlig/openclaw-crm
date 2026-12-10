@@ -7,6 +7,7 @@ import {
   type ExpenseCategory,
 } from "@/services/financial";
 import { EXPENSE_CATEGORIES } from "@/lib/expense-categories";
+import { GELDORT_FELD_FEHLER, geldortFehlerAntwort, idFeld } from "@/lib/geldort-feld";
 import { db } from "@/db";
 import { objects } from "@/db/schema/objects";
 import { records } from "@/db/schema/records";
@@ -195,6 +196,9 @@ export async function POST(req: NextRequest) {
       return badRequest("Beleg ist zu groß (max. 3 MB)");
     }
   }
+  // Geldort: fehlt → wie bisher, null/"" → keiner, sonst prüft der Dienst (Workspace, aktiv).
+  const geldort = idFeld(body.geldortId);
+  if (!geldort.ok) return badRequest(GELDORT_FELD_FEHLER);
   let methode: string | null | undefined = paymentMethod;
   if (paymentMethod !== undefined) {
     const art = zahlungsartAus(paymentMethod);
@@ -202,23 +206,31 @@ export async function POST(req: NextRequest) {
     methode = art;
   }
 
-  const row = await createCompanyBooking(ctx.workspaceId, {
-    type: type as BookingType,
-    operatingCompanyId,
-    date,
-    amount: String(amount),
-    dealRecordId: dealRecordId || null,
-    category: effectiveCategory,
-    description,
-    payer,
-    recipient,
-    paymentMethod: methode,
-    notes,
-    ...(resolvedTreatment !== undefined && { taxTreatment: resolvedTreatment }),
-    ...(resolvedPercent !== undefined && { deductiblePercent: resolvedPercent }),
-    receiptFile: receiptFile ?? null,
-    receiptName: receiptName ?? null,
-  });
+  let row;
+  try {
+    row = await createCompanyBooking(ctx.workspaceId, {
+      type: type as BookingType,
+      operatingCompanyId,
+      date,
+      amount: String(amount),
+      dealRecordId: dealRecordId || null,
+      category: effectiveCategory,
+      description,
+      payer,
+      recipient,
+      paymentMethod: methode,
+      notes,
+      ...(resolvedTreatment !== undefined && { taxTreatment: resolvedTreatment }),
+      ...(resolvedPercent !== undefined && { deductiblePercent: resolvedPercent }),
+      receiptFile: receiptFile ?? null,
+      receiptName: receiptName ?? null,
+      ...(geldort.wert !== undefined && { geldortId: geldort.wert }),
+    });
+  } catch (err) {
+    const antwort = geldortFehlerAntwort(err);
+    if (antwort) return antwort;
+    throw err;
+  }
   return success(row, 201);
 }
 

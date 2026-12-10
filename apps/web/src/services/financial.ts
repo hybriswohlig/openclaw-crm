@@ -1348,6 +1348,12 @@ export interface CompanyBookingInput {
   /** Accepted for API compatibility; not persisted (no column yet). */
   receiptName?: string | null;
   notes?: string | null;
+  /**
+   * Geldort (im Workspace, aktiv) wie bei Zahlung und Ausgabe am Auftrag.
+   * Ausgabe: weicht die Firma des Geldorts ab, wird sie die zahlende Firma
+   * (wie `createExpense`). Fehlt das Feld, bleibt alles wie bisher.
+   */
+  geldortId?: string | null;
 }
 
 export interface CompanyBookingPatch {
@@ -1367,6 +1373,8 @@ export interface CompanyBookingPatch {
   deductiblePercent?: number | null;
   receiptFile?: string | null;
   notes?: string | null;
+  /** Geldort oder null; siehe `CompanyBookingInput.geldortId`. Fehlt das Feld, bleibt er. */
+  geldortId?: string | null;
 }
 
 /**
@@ -1391,6 +1399,10 @@ export async function createCompanyBooking(
         ? "nicht_steuerbar"
         : "betriebseinnahme";
     return db.transaction(async (tx) => {
+      // Geldort prüfen (Workspace, aktiv), bevor eine Belegnummer vergeben wird.
+      const geldortId = input.geldortId
+        ? (await geldortFuerBuchung(workspaceId, input.geldortId, tx)).id
+        : null;
       const receiptNumber =
         taxTreatment === "betriebseinnahme"
           ? await assignReceiptNumber(tx, {
@@ -1413,6 +1425,7 @@ export async function createCompanyBooking(
           taxTreatment,
           receiptNumber,
           notes,
+          ...(geldortId && { geldortId }),
         })
         .returning();
       return row;
@@ -1435,6 +1448,15 @@ export async function createCompanyBooking(
       ? input.deductiblePercent ?? DEFAULT_PARTIAL_PERCENT
       : null;
   return db.transaction(async (tx) => {
+    // Geldort wie bei `createExpense`: prüfen und die zahlende Firma ableiten
+    // (Firmenbuchungen kennen kein „privat ausgelegt“ und keine eigene zahlende Firma).
+    const geldortId = input.geldortId || null;
+    const { zahlendeFirmaId } = await ausgabeGeldort(tx, workspaceId, {
+      geldortId,
+      bezahltVonEmployeeId: null,
+      firmaId: input.operatingCompanyId,
+      zahlendeFirmaId: undefined,
+    });
     const receiptNumber =
       taxTreatment !== "nicht"
         ? await assignReceiptNumber(tx, {
@@ -1449,6 +1471,8 @@ export async function createCompanyBooking(
       .values({
         workspaceId,
         dealRecordId: input.dealRecordId ?? null,
+        ...(geldortId && { geldortId }),
+        ...(zahlendeFirmaId !== undefined && { payingOperatingCompanyId: zahlendeFirmaId }),
         operatingCompanyId: input.operatingCompanyId,
         date: input.date,
         amount: input.amount,
@@ -1480,30 +1504,90 @@ export async function updateCompanyBooking(
   patch: CompanyBookingPatch
 ) {
   if (type === "income") {
-    const set: Partial<typeof payments.$inferInsert> = { updatedAt: new Date() };
-    if (patch.date !== undefined) set.date = patch.date;
-    if (patch.amount !== undefined) set.amount = patch.amount;
-    if (patch.operatingCompanyId !== undefined)
-      set.operatingCompanyId = patch.operatingCompanyId;
-    if (patch.payer !== undefined) set.payer = patch.payer;
-    if (patch.paymentMethod !== undefined) set.paymentMethod = patch.paymentMethod;
-    if (patch.notes !== undefined || patch.description !== undefined)
-      set.notes = patch.notes ?? patch.description ?? null;
-    if (
-      patch.taxTreatment === "betriebseinnahme" ||
-      patch.taxTreatment === "nicht_steuerbar"
-    )
-      set.taxTreatment = patch.taxTreatment;
+    return db.transaction(async (tx) => {
+      const set: Partial<typeof payments.$inferInsert> = { updatedAt: new Date() };
+      if (patch.date !== undefined) set.date = patch.date;
+      if (patch.amount !== undefined) set.amount = patch.amount;
+      if (patch.operatingCompanyId !== undefined)
+        set.operatingCompanyId = patch.operatingCompanyId;
+      if (patch.payer !== undefined) set.payer = patch.payer;
+      if (patch.paymentMethod !== undefined) set.paymentMethod = patch.paymentMethod;
+      if (patch.notes !== undefined || patch.description !== undefined)
+        set.notes = patch.notes ?? patch.description ?? null;
+      if (
+        patch.taxTreatment === "betriebseinnahme" ||
+        patch.taxTreatment === "nicht_steuerbar"
+      )
+        set.taxTreatment = patch.taxTreatment;
 
-    // Transition into the numbered state: assign once, never clear or reuse.
-    if (set.taxTreatment === "betriebseinnahme") {
-      const [existing] = await db
-        .select({
-          receiptNumber: payments.receiptNumber,
-          operatingCompanyId: payments.operatingCompanyId,
-          date: payments.date,
-        })
-        .from(payments)
+      // Geldort wechseln wie bei `updatePayment`: nie an einer stornierten Zahlung
+      // oder ihrer Stornozeile, neuer Ort muss gelten, nach einer Bargeldabgabe nicht.
+      if (patch.geldortId !== undefined) {
+        const [vorher] = await tx
+          .select({
+            geldortId: payments.geldortId,
+            quelle: payments.quelle,
+            stornoVonPaymentId: payments.stornoVonPaymentId,
+          })
+          .from(payments)
+          .where(
+            and(
+              eq(payments.id, id),
+              eq(payments.workspaceId, workspaceId),
+              isNull(payments.dealRecordId)
+            )
+          )
+          .for("update")
+          .limit(1);
+        if (!vorher) return null;
+        if (patch.geldortId !== vorher.geldortId) {
+          if (vorher.quelle === "storno" || vorher.stornoVonPaymentId)
+            throw new GeldortBuchungFehler("STORNIERT");
+          const [gegen] = await tx
+            .select({ id: payments.id })
+            .from(payments)
+            .where(and(eq(payments.workspaceId, workspaceId), eq(payments.stornoVonPaymentId, id)))
+            .limit(1);
+          if (gegen) throw new GeldortBuchungFehler("STORNIERT");
+          if (patch.geldortId) await geldortFuerBuchung(workspaceId, patch.geldortId, tx);
+          if (await hatGeltendeUmbuchung(tx, workspaceId, id))
+            throw new GeldortBuchungFehler("ABGEGEBEN");
+          set.geldortId = patch.geldortId;
+        }
+      }
+
+      // Transition into the numbered state: assign once, never clear or reuse.
+      if (set.taxTreatment === "betriebseinnahme") {
+        const [existing] = await tx
+          .select({
+            receiptNumber: payments.receiptNumber,
+            operatingCompanyId: payments.operatingCompanyId,
+            date: payments.date,
+          })
+          .from(payments)
+          .where(
+            and(
+              eq(payments.id, id),
+              eq(payments.workspaceId, workspaceId),
+              isNull(payments.dealRecordId)
+            )
+          )
+          .limit(1);
+        if (existing && existing.receiptNumber === null) {
+          const receiptNumber = await assignReceiptNumber(tx, {
+            workspaceId,
+            operatingCompanyId:
+              patch.operatingCompanyId ?? existing.operatingCompanyId,
+            year: yearOfDate(patch.date ?? existing.date),
+            kind: "income",
+          });
+          if (receiptNumber) set.receiptNumber = receiptNumber;
+        }
+      }
+
+      const [row] = await tx
+        .update(payments)
+        .set(set)
         .where(
           and(
             eq(payments.id, id),
@@ -1511,70 +1595,109 @@ export async function updateCompanyBooking(
             isNull(payments.dealRecordId)
           )
         )
+        .returning();
+      return row ?? null;
+    });
+  }
+
+  return db.transaction(async (tx) => {
+    const set: Partial<typeof expenses.$inferInsert> = { updatedAt: new Date() };
+    if (patch.date !== undefined) set.date = patch.date;
+    if (patch.amount !== undefined) set.amount = patch.amount;
+    if (patch.operatingCompanyId !== undefined)
+      set.operatingCompanyId = patch.operatingCompanyId;
+    if (patch.category !== undefined) set.category = patch.category;
+    if (patch.description !== undefined || patch.notes !== undefined)
+      set.description = patch.description ?? patch.notes ?? null;
+    if (patch.recipient !== undefined) set.recipient = patch.recipient;
+    if (patch.paymentMethod !== undefined) set.paymentMethod = patch.paymentMethod;
+    if (patch.receiptFile !== undefined) set.receiptFile = patch.receiptFile;
+
+    // Geldort wie bei `updateExpense`: privat ausgelegt und Geldort zusammen geht
+    // nicht; ein neuer Ort wird geprüft und bestimmt die zahlende Firma.
+    if (patch.geldortId !== undefined) {
+      const [vorher] = await tx
+        .select({
+          geldortId: expenses.geldortId,
+          bezahltVonEmployeeId: expenses.bezahltVonEmployeeId,
+          operatingCompanyId: expenses.operatingCompanyId,
+        })
+        .from(expenses)
+        .where(
+          and(
+            eq(expenses.id, id),
+            eq(expenses.workspaceId, workspaceId),
+            isNull(expenses.dealRecordId)
+          )
+        )
+        .for("update")
+        .limit(1);
+      if (!vorher) return null;
+      if (patch.geldortId && vorher.bezahltVonEmployeeId)
+        throw new GeldortBuchungFehler("PRIVAT_MIT_GELDORT");
+      if (patch.geldortId && patch.geldortId !== vorher.geldortId) {
+        const { zahlendeFirmaId } = await ausgabeGeldort(tx, workspaceId, {
+          geldortId: patch.geldortId,
+          bezahltVonEmployeeId: null,
+          firmaId:
+            patch.operatingCompanyId !== undefined
+              ? patch.operatingCompanyId
+              : vorher.operatingCompanyId,
+          zahlendeFirmaId: undefined,
+        });
+        if (zahlendeFirmaId !== undefined) set.payingOperatingCompanyId = zahlendeFirmaId;
+      }
+      set.geldortId = patch.geldortId;
+    }
+
+    // Keep taxTreatment, the legacy flag and the percent field in sync.
+    if (isExpenseTreatment(patch.taxTreatment)) {
+      set.taxTreatment = patch.taxTreatment;
+      set.isTaxDeductible = patch.taxTreatment !== "nicht";
+      set.deductiblePercent =
+        patch.taxTreatment === "teilweise"
+          ? patch.deductiblePercent ?? DEFAULT_PARTIAL_PERCENT
+          : null;
+    } else if (patch.isTaxDeductible !== undefined) {
+      set.isTaxDeductible = patch.isTaxDeductible;
+      set.taxTreatment = patch.isTaxDeductible ? "voll" : "nicht";
+      if (!patch.isTaxDeductible) set.deductiblePercent = null;
+    } else if (patch.deductiblePercent !== undefined) {
+      set.deductiblePercent = patch.deductiblePercent;
+    }
+
+    // Transition into a numbered state: assign once, never clear or reuse.
+    if (set.taxTreatment === "voll" || set.taxTreatment === "teilweise") {
+      const [existing] = await tx
+        .select({
+          receiptNumber: expenses.receiptNumber,
+          operatingCompanyId: expenses.operatingCompanyId,
+          date: expenses.date,
+        })
+        .from(expenses)
+        .where(
+          and(
+            eq(expenses.id, id),
+            eq(expenses.workspaceId, workspaceId),
+            isNull(expenses.dealRecordId)
+          )
+        )
         .limit(1);
       if (existing && existing.receiptNumber === null) {
-        const receiptNumber = await assignReceiptNumber(db, {
+        const receiptNumber = await assignReceiptNumber(tx, {
           workspaceId,
           operatingCompanyId:
             patch.operatingCompanyId ?? existing.operatingCompanyId,
           year: yearOfDate(patch.date ?? existing.date),
-          kind: "income",
+          kind: "expense",
         });
         if (receiptNumber) set.receiptNumber = receiptNumber;
       }
     }
 
-    const [row] = await db
-      .update(payments)
+    const [row] = await tx
+      .update(expenses)
       .set(set)
-      .where(
-        and(
-          eq(payments.id, id),
-          eq(payments.workspaceId, workspaceId),
-          isNull(payments.dealRecordId)
-        )
-      )
-      .returning();
-    return row ?? null;
-  }
-
-  const set: Partial<typeof expenses.$inferInsert> = { updatedAt: new Date() };
-  if (patch.date !== undefined) set.date = patch.date;
-  if (patch.amount !== undefined) set.amount = patch.amount;
-  if (patch.operatingCompanyId !== undefined)
-    set.operatingCompanyId = patch.operatingCompanyId;
-  if (patch.category !== undefined) set.category = patch.category;
-  if (patch.description !== undefined || patch.notes !== undefined)
-    set.description = patch.description ?? patch.notes ?? null;
-  if (patch.recipient !== undefined) set.recipient = patch.recipient;
-  if (patch.paymentMethod !== undefined) set.paymentMethod = patch.paymentMethod;
-  if (patch.receiptFile !== undefined) set.receiptFile = patch.receiptFile;
-
-  // Keep taxTreatment, the legacy flag and the percent field in sync.
-  if (isExpenseTreatment(patch.taxTreatment)) {
-    set.taxTreatment = patch.taxTreatment;
-    set.isTaxDeductible = patch.taxTreatment !== "nicht";
-    set.deductiblePercent =
-      patch.taxTreatment === "teilweise"
-        ? patch.deductiblePercent ?? DEFAULT_PARTIAL_PERCENT
-        : null;
-  } else if (patch.isTaxDeductible !== undefined) {
-    set.isTaxDeductible = patch.isTaxDeductible;
-    set.taxTreatment = patch.isTaxDeductible ? "voll" : "nicht";
-    if (!patch.isTaxDeductible) set.deductiblePercent = null;
-  } else if (patch.deductiblePercent !== undefined) {
-    set.deductiblePercent = patch.deductiblePercent;
-  }
-
-  // Transition into a numbered state: assign once, never clear or reuse.
-  if (set.taxTreatment === "voll" || set.taxTreatment === "teilweise") {
-    const [existing] = await db
-      .select({
-        receiptNumber: expenses.receiptNumber,
-        operatingCompanyId: expenses.operatingCompanyId,
-        date: expenses.date,
-      })
-      .from(expenses)
       .where(
         and(
           eq(expenses.id, id),
@@ -1582,31 +1705,9 @@ export async function updateCompanyBooking(
           isNull(expenses.dealRecordId)
         )
       )
-      .limit(1);
-    if (existing && existing.receiptNumber === null) {
-      const receiptNumber = await assignReceiptNumber(db, {
-        workspaceId,
-        operatingCompanyId:
-          patch.operatingCompanyId ?? existing.operatingCompanyId,
-        year: yearOfDate(patch.date ?? existing.date),
-        kind: "expense",
-      });
-      if (receiptNumber) set.receiptNumber = receiptNumber;
-    }
-  }
-
-  const [row] = await db
-    .update(expenses)
-    .set(set)
-    .where(
-      and(
-        eq(expenses.id, id),
-        eq(expenses.workspaceId, workspaceId),
-        isNull(expenses.dealRecordId)
-      )
-    )
-    .returning();
-  return row ?? null;
+      .returning();
+    return row ?? null;
+  });
 }
 
 /**
@@ -1662,6 +1763,8 @@ export interface CompanyBookingListRow {
   dealName: string | null;
   operatingCompanyId: string | null;
   operatingCompanyName: string;
+  /** Geldort der Zeile (Zahlung oder Ausgabe), sonst null. */
+  geldortId: string | null;
 }
 
 /**
@@ -1705,6 +1808,7 @@ export async function listCompanyBookings(
             notes: payments.notes,
             taxTreatment: payments.taxTreatment,
             receiptNumber: payments.receiptNumber,
+            geldortId: payments.geldortId,
             createdAt: payments.createdAt,
           })
           .from(payments)
@@ -1729,6 +1833,7 @@ export async function listCompanyBookings(
             deductiblePercent: expenses.deductiblePercent,
             receiptNumber: expenses.receiptNumber,
             hasReceipt: sql<boolean>`(${expenses.receiptFile} IS NOT NULL OR ${expenses.receiptJobMediaId} IS NOT NULL)`,
+            geldortId: expenses.geldortId,
             createdAt: expenses.createdAt,
           })
           .from(expenses)
@@ -1804,6 +1909,7 @@ export async function listCompanyBookings(
         summary: r.payer ?? r.notes ?? null,
         dealRecordId: r.dealRecordId,
         operatingCompanyId: resolveCompany(r),
+        geldortId: r.geldortId,
         createdAt: r.createdAt,
       })
     ),
@@ -1821,6 +1927,7 @@ export async function listCompanyBookings(
         summary: r.description ?? r.recipient ?? null,
         dealRecordId: r.dealRecordId,
         operatingCompanyId: resolveCompany(r),
+        geldortId: r.geldortId,
         createdAt: r.createdAt,
       })
     ),

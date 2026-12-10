@@ -29,6 +29,7 @@ import {
   betragText,
   gruppiereSammel,
   istAufklappbar,
+  istStornierbar,
   ortText,
   richtung,
   summen,
@@ -40,11 +41,6 @@ type Liste = { art: "laden" } | { art: "fehler"; meldung: string } | { art: "fer
 type Auf = { art: "laden" } | { art: "fehler"; meldung: string } | { art: "fertig"; gruppe: AuszahlungGruppe };
 
 const STANDARD_TAGE = 30;
-
-/** Umbuchungen lassen sich stornieren, Storno-Zeilen selbst nicht. */
-function istStornierbar(b: Bewegung): boolean {
-  return b.art === "umbuchung" && !/^Storno\b/.test(b.text);
-}
 
 /**
  * Reiter „Bewegungen“: Filterzeile (Geldort, Art, Zeitraum, Person; Firma aus
@@ -347,7 +343,9 @@ export function GeldBewegungen({
 }
 
 function UmbuchungDetails({ b, onStornieren }: { b: Bewegung; onStornieren: () => void }) {
-  if (!istStornierbar(b)) return <p>Diese Zeile ist ein Storno und lässt sich nicht stornieren.</p>;
+  if (!istStornierbar(b)) {
+    return <p>{b.storniert ? "Diese Umbuchung ist schon storniert." : "Diese Zeile ist ein Storno und lässt sich nicht stornieren."}</p>;
+  }
   return (
     <div className="gs-details-zeile">
       <span>Falsch gebucht? Ein Storno bucht den Betrag zurück.</span>

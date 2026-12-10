@@ -6,6 +6,7 @@ import {
   betragText,
   bewegungenSuche,
   gruppiereSammel,
+  istStornierbar,
   orteNachFirma,
   ortText,
   ortVorauswahl,
@@ -141,6 +142,31 @@ describe("gruppiereSammel", () => {
   it("lässt Zeilen ohne sammelId und einzelne Sammelzeilen unverändert", () => {
     const einzeln = b({ id: "a1", art: "auszahlung", sammelId: "s", text: "Auszahlung an Ali" });
     expect(gruppiereSammel([b(), einzeln])).toEqual([b(), einzeln]);
+  });
+});
+
+describe("istStornierbar", () => {
+  const umb = (x: Partial<Bewegung> = {}) =>
+    b({ art: "umbuchung", umbuchungArt: "einzahlung", storniert: false, vonGeldortId: "bar", nachGeldortId: "bank", text: "Einzahlung", ...x });
+
+  it("Umbuchung, weder Storno noch storniert: ja", () => {
+    expect(istStornierbar(umb())).toBe(true);
+  });
+  it("Notiz fängt mit Storno an: trotzdem stornierbar", () => {
+    expect(istStornierbar(umb({ umbuchungArt: "sonstiges", text: "Sonstiges: Storno vom Montag" }))).toBe(true);
+    expect(istStornierbar(umb({ text: "Storno" }))).toBe(true);
+  });
+  it("Storno-Zeile: nein", () => {
+    expect(istStornierbar(umb({ umbuchungArt: "storno", text: "Storno: Einzahlung" }))).toBe(false);
+  });
+  it("schon storniert: nein", () => {
+    expect(istStornierbar(umb({ storniert: true }))).toBe(false);
+  });
+  it("ohne Umbuchungsart oder keine Umbuchung: nein", () => {
+    expect(istStornierbar(umb({ umbuchungArt: null }))).toBe(false);
+    expect(istStornierbar(umb({ umbuchungArt: undefined }))).toBe(false);
+    expect(istStornierbar(b({ art: "auszahlung" }))).toBe(false);
+    expect(istStornierbar(b())).toBe(false);
   });
 });
 

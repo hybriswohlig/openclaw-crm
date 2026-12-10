@@ -37,6 +37,7 @@ vi.mock("@/db", () => ({
   db: { select: mocks.select },
 }));
 
+import { GeldortBuchungFehler } from "@/lib/geldorte";
 import { POST } from "./route";
 
 beforeEach(() => {
@@ -73,5 +74,52 @@ describe("POST /api/v1/financial/bookings", () => {
       "ws-1",
       expect.objectContaining({ paymentMethod: "bank_transfer" }),
     );
+  });
+
+  const post = (body: Record<string, unknown>) =>
+    POST(
+      new NextRequest("https://crm.test/api/v1/financial/bookings", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ operatingCompanyId: "oc-1", date: "2026-12-09", amount: "45.00", ...body }),
+      }),
+    );
+
+  it("reicht geldortId an Ausgabe und Einnahme durch", async () => {
+    expect((await post({ type: "expense", category: "other", geldortId: "ort-bar" })).status).toBe(201);
+    expect(mocks.createCompanyBooking).toHaveBeenLastCalledWith(
+      "ws-1",
+      expect.objectContaining({ type: "expense", amount: "45.00", geldortId: "ort-bar" }),
+    );
+    expect((await post({ type: "income", geldortId: "ort-bank" })).status).toBe(201);
+    expect(mocks.createCompanyBooking).toHaveBeenLastCalledWith(
+      "ws-1",
+      expect.objectContaining({ type: "income", geldortId: "ort-bank" }),
+    );
+  });
+
+  it("ohne geldortId bekommt der Dienst das Feld nicht, \"\" wird null", async () => {
+    await post({ type: "expense" });
+    expect(mocks.createCompanyBooking.mock.calls[0][1]).not.toHaveProperty("geldortId");
+    await post({ type: "expense", geldortId: "" });
+    expect(mocks.createCompanyBooking.mock.calls[1][1]).toMatchObject({ geldortId: null });
+  });
+
+  it("geldortId mit falschem Typ: 400", async () => {
+    const res = await post({ type: "expense", geldortId: 42 });
+    expect(res.status).toBe(400);
+    expect(mocks.createCompanyBooking).not.toHaveBeenCalled();
+  });
+
+  it("unbekannter oder stillgelegter Geldort: 400 mit deutschem Text", async () => {
+    mocks.createCompanyBooking.mockRejectedValueOnce(new GeldortBuchungFehler("UNBEKANNT"));
+    const res = await post({ type: "expense", geldortId: "weg" });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: { code: "UNBEKANNT", message: "Diesen Geldort gibt es nicht." } });
+
+    mocks.createCompanyBooking.mockRejectedValueOnce(new GeldortBuchungFehler("INAKTIV"));
+    const res2 = await post({ type: "income", geldortId: "alt" });
+    expect(res2.status).toBe(400);
+    expect((await res2.json()).error.code).toBe("INAKTIV");
   });
 });

@@ -7,7 +7,7 @@
  * `bewegungenAus` ist rein und getestet. Beträge kommen als numeric-Strings
  * (Euro) aus der Datenbank und werden hier in Cent umgerechnet.
  */
-import { and, eq, gte, inArray, isNotNull, lte, type SQL } from "drizzle-orm";
+import { and, eq, gte, inArray, isNotNull, lte, sql, type SQL } from "drizzle-orm";
 import { db } from "@/db";
 import {
   attributes,
@@ -50,6 +50,8 @@ export interface ZahlungRoh {
   employeeId: string | null;
   employeeName: string | null;
   beleg: string | null;
+  /** Zu dieser Zahlung gibt es eine Stornozeile. */
+  storniert?: boolean;
 }
 
 export interface AusgabeRoh {
@@ -81,6 +83,8 @@ export interface AuszahlungRoh {
   dealId: string | null;
   dealName: string | null;
   sammelId: string | null;
+  /** Gegenzeile, die diese Zeile storniert hat. */
+  storniertVonId?: string | null;
 }
 
 export interface UmbuchungRoh {
@@ -93,6 +97,8 @@ export interface UmbuchungRoh {
   notiz: string | null;
   /** Firma des Von-Geldorts, sonst des Nach-Geldorts. */
   firmaId: string | null;
+  /** Storno-Umbuchung, die diese Zeile storniert hat. */
+  storniertVonId?: string | null;
 }
 
 export const UMBUCHUNG_ART_TEXT: Record<UmbuchungArt, string> = {
@@ -160,6 +166,8 @@ export function bewegungenAus(e: {
       employeeName: z.employeeName,
       beleg: z.beleg,
       sammelId: null,
+      umbuchungArt: null,
+      storniert: !!z.storniert,
     });
   }
 
@@ -183,6 +191,8 @@ export function bewegungenAus(e: {
       employeeName: a.bezahltVonEmployeeId ? a.employeeName : null,
       beleg: a.beleg,
       sammelId: null,
+      umbuchungArt: null,
+      storniert: false,
     });
   }
 
@@ -200,6 +210,8 @@ export function bewegungenAus(e: {
       employeeName: l.employeeName,
       beleg: null,
       sammelId: l.sammelId,
+      umbuchungArt: null,
+      storniert: !!l.storniertVonId,
     });
   }
 
@@ -220,6 +232,8 @@ export function bewegungenAus(e: {
       employeeName: null,
       beleg: null,
       sammelId: null,
+      umbuchungArt: u.art,
+      storniert: !!u.storniertVonId,
     });
   }
 
@@ -327,6 +341,8 @@ async function ladeRoh(ws: string, f: RohFilter, orte: Map<string, OrtInfo>) {
             employeeId: payments.employeeId,
             employeeName: employees.name,
             beleg: payments.receiptNumber,
+            // Gibt es eine Stornozeile zu dieser Zahlung? (eindeutig je Original)
+            storniert: sql<boolean>`exists (select 1 from payments s where s.storno_von_payment_id = ${payments.id} and s.workspace_id = ${ws})`,
           })
           .from(payments)
           .leftJoin(employees, and(eq(employees.id, payments.employeeId), eq(employees.workspaceId, ws)))
@@ -375,6 +391,7 @@ async function ladeRoh(ws: string, f: RohFilter, orte: Map<string, OrtInfo>) {
             employeeName: employees.name,
             dealId: employeeLedger.dealRecordId,
             sammelId: employeeLedger.sammelId,
+            storniertVonId: employeeLedger.storniertVonId,
           })
           .from(employeeLedger)
           .leftJoin(employees, and(eq(employees.id, employeeLedger.employeeId), eq(employees.workspaceId, ws)))
@@ -397,6 +414,7 @@ async function ladeRoh(ws: string, f: RohFilter, orte: Map<string, OrtInfo>) {
             nachGeldortId: geldUmbuchungen.nachGeldortId,
             art: geldUmbuchungen.art,
             notiz: geldUmbuchungen.notiz,
+            storniertVonId: geldUmbuchungen.storniertVonId,
           })
           .from(geldUmbuchungen)
           .where(and(eq(geldUmbuchungen.workspaceId, ws), ...zeitraum(geldUmbuchungen.datum, f)))

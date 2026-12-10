@@ -132,6 +132,8 @@ describe("bewegungenAus", () => {
       employeeName: null,
       beleg: "K-E-2026-0001",
       sammelId: null,
+      umbuchungArt: null,
+      storniert: false,
     });
   });
 
@@ -215,6 +217,49 @@ describe("bewegungenAus", () => {
     });
     expect(u2.text).toBe("Bargeldabgabe");
     expect(u2.vonGeldortId).toBe("person-ali");
+  });
+
+  it("Umbuchungsart steht an jeder Umbuchung, sonst null", () => {
+    const liste = alle();
+    expect(liste.find((x) => x.id === "u1")?.umbuchungArt).toBe("einzahlung");
+    expect(liste.find((x) => x.id === "u2")?.umbuchungArt).toBe("abgabe");
+    for (const b of liste.filter((x) => x.art !== "umbuchung")) expect(b.umbuchungArt).toBeNull();
+  });
+
+  it("Storno-Umbuchung erkennt man an der Art, nicht am Text", () => {
+    const [stornoZeile, mitNotiz] = bewegungenAus({
+      zahlungen: [],
+      ausgaben: [],
+      auszahlungen: [],
+      umbuchungen: [
+        { ...umbuchung, id: "u3", art: "storno", notiz: "Einzahlung: Wochenkasse" },
+        // Notiz, die wie ein Storno aussieht, macht die Zeile nicht zum Storno.
+        { ...umbuchung, id: "u4", art: "sonstiges", notiz: "Storno vom Montag" },
+      ],
+    }).sort((a, b) => a.id.localeCompare(b.id));
+    expect(stornoZeile).toMatchObject({ umbuchungArt: "storno", storniert: false, text: "Storno: Einzahlung: Wochenkasse" });
+    expect(mitNotiz).toMatchObject({ umbuchungArt: "sonstiges", storniert: false, text: "Sonstiges: Storno vom Montag" });
+  });
+
+  it("storniert: Umbuchung und Auszahlung mit storniertVonId, Zahlung mit Stornozeile", () => {
+    const liste = bewegungenAus({
+      zahlungen: [{ ...zahlung, storniert: true }, storno],
+      ausgaben: [ausgabe],
+      auszahlungen: [{ ...auszahlung, storniertVonId: "l2" }, gegenzeile],
+      umbuchungen: [{ ...umbuchung, storniertVonId: "u9" }, ohneNotiz],
+    });
+    const st = (id: string) => liste.find((x) => x.id === id)?.storniert;
+    expect(st("p1")).toBe(true);
+    expect(st("p2")).toBe(false);
+    expect(st("e1")).toBe(false);
+    expect(st("l1")).toBe(true);
+    expect(st("l2")).toBe(false);
+    expect(st("u1")).toBe(true);
+    expect(st("u2")).toBe(false);
+  });
+
+  it("ohne Angaben ist nichts storniert", () => {
+    for (const b of alle()) expect(b.storniert).toBe(false);
   });
 
   it("sortiert nach Datum absteigend, dann id", () => {

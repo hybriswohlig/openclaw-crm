@@ -161,6 +161,15 @@ export function istAufklappbar(b: Bewegung): boolean {
   return b.art === "auszahlung" || !!b.sammelId;
 }
 
+/**
+ * „Stornieren“ gibt es nur für eine Umbuchung, die selbst kein Storno ist und
+ * noch nicht storniert wurde. Entschieden über die Art, nie über den Text
+ * (eine Notiz kann mit „Storno“ anfangen).
+ */
+export function istStornierbar(b: Bewegung): boolean {
+  return b.art === "umbuchung" && !!b.umbuchungArt && b.umbuchungArt !== "storno" && !b.storniert;
+}
+
 // ─── Geldort-Text ─────────────────────────────────────────────────────────────
 
 const ORT_UNBEKANNT = "Geldort unbekannt";

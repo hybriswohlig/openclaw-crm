@@ -21,6 +21,7 @@ vi.mock("@/db", () => ({
   db: { select: vi.fn() },
 }));
 
+import { GeldortBuchungFehler } from "@/lib/geldorte";
 import { PATCH } from "./route";
 
 const WORKSPACE_ID = "ws-1";
@@ -56,5 +57,44 @@ describe("PATCH /api/v1/financial/bookings/[id]", () => {
       WORKSPACE_ID,
       expect.objectContaining({ paymentMethod: "cash" }),
     );
+  });
+
+  const patch = (type: string, body: Record<string, unknown>) =>
+    PATCH(
+      new NextRequest(`https://crm.test/api/v1/financial/bookings/${BOOKING_ID}?type=${type}`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      }),
+      { params: Promise.resolve({ id: BOOKING_ID }) },
+    );
+
+  it("reicht geldortId durch, null heißt kein Geldort", async () => {
+    expect((await patch("expense", { geldortId: "ort-bar" })).status).toBe(200);
+    expect(mocks.updateCompanyBooking).toHaveBeenLastCalledWith(BOOKING_ID, "expense", WORKSPACE_ID, { geldortId: "ort-bar" });
+    expect((await patch("income", { geldortId: null })).status).toBe(200);
+    expect(mocks.updateCompanyBooking).toHaveBeenLastCalledWith(BOOKING_ID, "income", WORKSPACE_ID, { geldortId: null });
+  });
+
+  it("ohne geldortId bleibt der Geldort (Feld fehlt im Patch)", async () => {
+    await patch("expense", { description: "Miete" });
+    expect(mocks.updateCompanyBooking.mock.calls[0][3]).not.toHaveProperty("geldortId");
+  });
+
+  it("geldortId mit falschem Typ: 400", async () => {
+    expect((await patch("expense", { geldortId: ["x"] })).status).toBe(400);
+    expect(mocks.updateCompanyBooking).not.toHaveBeenCalled();
+  });
+
+  it("Fehler aus dem Dienst: 400 bzw. 409 mit deutschem Text", async () => {
+    mocks.updateCompanyBooking.mockRejectedValueOnce(new GeldortBuchungFehler("INAKTIV"));
+    const res = await patch("expense", { geldortId: "alt" });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: { code: "INAKTIV", message: "Dieser Geldort ist stillgelegt." } });
+
+    mocks.updateCompanyBooking.mockRejectedValueOnce(new GeldortBuchungFehler("ABGEGEBEN"));
+    const res2 = await patch("income", { geldortId: "ort-bank" });
+    expect(res2.status).toBe(409);
+    expect((await res2.json()).error.code).toBe("ABGEGEBEN");
   });
 });

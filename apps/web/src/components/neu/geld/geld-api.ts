@@ -101,10 +101,10 @@ export function umbuchungStornieren(id: string): Promise<ApiAntwort<{ id: string
 
 /**
  * Die Route für Firmenbuchungen (`POST /api/v1/financial/bookings`) nimmt
- * noch keinen Geldort an. Bis dahin geht der Geldort nur bei Ausgaben mit
- * Auftrag mit; ohne Auftrag steht die Ausgabe unter „Geldort unbekannt“.
+ * einen Geldort an (geprüft wie bei Ausgaben am Auftrag). Damit geht der
+ * Geldort auch bei Ausgaben ohne Auftrag mit.
  */
-export const FIRMENBUCHUNG_MIT_GELDORT = false;
+export const FIRMENBUCHUNG_MIT_GELDORT = true;
 
 export interface AusgabeEingabe {
   betragCents: number;
