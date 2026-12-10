@@ -9,7 +9,8 @@
  *   `{ aktion: "erneut", employeeId }` → `{ gebucht, grund? }` (nach Storno bewusst neu buchen)
  *   `{ aktion: "geprueft", ledgerId }` → `{ geprueft: true }` (Markierung „zu prüfen“ weg)
  *   `{ aktion: "team", employeeId, istGefahren?, lohnartOverride?, pauschaleOverrideCents? }` → Teamfelder
- * 404, wenn Auftrag, Zeile oder Person nicht zu diesem Auftrag gehören; 409, wenn schon storniert.
+ * 404, wenn Auftrag, Zeile oder Person nicht zu diesem Auftrag gehören; 409, wenn schon storniert
+ * oder die Zeile während der Korrektur geändert wurde.
  */
 import { NextRequest, NextResponse } from "next/server";
 import { badRequest, conflict, forbidden, getAuthContext, isReadOnlyApiKey, notFound, success, unauthorized } from "@/lib/api-utils";
@@ -41,6 +42,8 @@ function fehlerAntwort(err: unknown): NextResponse {
       return badRequest("Diese Zeile kannst du so nicht korrigieren. Spritgeld geht nur als Pauschale.");
     case "BETRAG_UNGUELTIG":
       return badRequest("Der neue Betrag muss über 0 liegen. Zum Streichen nimm Stornieren.");
+    case "GEAENDERT":
+      return conflict("Die Buchung wurde gerade geändert. Bitte noch einmal versuchen.");
   }
 }
 

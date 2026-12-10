@@ -109,6 +109,15 @@ describe("/api/v1/deals/[recordId]/lohn", () => {
     expect((await POST(req("POST", { aktion: "stornieren", ledgerId: "l1" }), params)).status).toBe(409);
   });
 
+  it("korrigieren oder stornieren, Zeile gerade geändert: 409 mit Hinweis", async () => {
+    m.korrigieren.mockRejectedValueOnce(new LohnFehler("GEAENDERT"));
+    const r = await POST(req("POST", { aktion: "korrigieren", ledgerId: "l1", basis: pauschale }), params);
+    expect(r.status).toBe(409);
+    expect((await r.json()).error.message).toBe("Die Buchung wurde gerade geändert. Bitte noch einmal versuchen.");
+    m.stornieren.mockRejectedValueOnce(new LohnFehler("GEAENDERT"));
+    expect((await POST(req("POST", { aktion: "stornieren", ledgerId: "l1" }), params)).status).toBe(409);
+  });
+
   it("team setzt Felder, Person fremd 404", async () => {
     const r = await POST(req("POST", { aktion: "team", employeeId: "e1", istGefahren: true }), params);
     expect(r.status).toBe(200);

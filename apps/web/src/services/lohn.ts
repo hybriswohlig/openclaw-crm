@@ -54,11 +54,14 @@ const GRUENDE: ReadonlySet<string> = new Set(["KEINE_ZEITEN", "KEIN_SATZ", "ABWE
 /** `pruefen`-Wert nach „Geprüft, passt“: nichts zu prüfen, und neue Zeiten markieren die Zeile nicht mehr. */
 export const PRUEFEN_OK = "OK";
 
-export type LohnFehlerCode = "NICHT_GEFUNDEN" | "SCHON_STORNIERT" | "NICHT_KORRIGIERBAR" | "BETRAG_UNGUELTIG";
+export type LohnFehlerCode = "NICHT_GEFUNDEN" | "SCHON_STORNIERT" | "NICHT_KORRIGIERBAR" | "BETRAG_UNGUELTIG" | "GEAENDERT";
+
+/** Text zu `GEAENDERT`: Person oder Firma der Zeile hat sich zwischen Lesen und Sperren geändert. */
+export const LOHN_GEAENDERT_TEXT = "Die Buchung wurde gerade geändert. Bitte noch einmal versuchen.";
 
 export class LohnFehler extends Error {
   constructor(readonly code: LohnFehlerCode) {
-    super(code);
+    super(code === "GEAENDERT" ? LOHN_GEAENDERT_TEXT : code);
   }
 }
 
@@ -281,13 +284,25 @@ export async function lohnFuerAuftragBuchen(
         // Korrigierte Zeilen (ersetzt_id) hat das Büro festgelegt; neue Zeiten ändern daran nichts.
         // „Geprüft“ (PRUEFEN_OK) bleibt geprüft, auch wenn die Zeiten weiter abweichen.
         if (r.ok && aktiv.ersetztId === null && aktiv.pruefen !== PRUEFEN_OK && zuCent(aktiv.amount) !== r.betragCents) {
-          if (aktiv.pruefen !== "NEUE_ZEITEN") {
-            await tx
+          let markiert = aktiv.pruefen === "NEUE_ZEITEN";
+          if (!markiert) {
+            // „Geprüft“ kann zwischen Lesen und Schreiben gesetzt worden sein (lohnGeprueft sperrt
+            // nicht); dann bleibt OK stehen und die Zeile wird nicht gemeldet.
+            const getroffen = await tx
               .update(employeeLedger)
               .set({ pruefen: "NEUE_ZEITEN", updatedAt: new Date() })
-              .where(and(eq(employeeLedger.id, aktiv.id), eq(employeeLedger.workspaceId, ws), isNull(employeeLedger.storniertVonId)));
+              .where(
+                and(
+                  eq(employeeLedger.id, aktiv.id),
+                  eq(employeeLedger.workspaceId, ws),
+                  isNull(employeeLedger.storniertVonId),
+                  sql`${employeeLedger.pruefen} IS DISTINCT FROM ${PRUEFEN_OK}`
+                )
+              )
+              .returning({ id: employeeLedger.id });
+            markiert = getroffen.length > 0;
           }
-          melden("NEUE_ZEITEN", aktiv.id);
+          if (markiert) melden("NEUE_ZEITEN", aktiv.id);
         }
       } else if (storniert) {
         melden("STORNIERT", storniert.id);
@@ -405,6 +420,9 @@ async function gegenbuchen(
     .limit(1)
     .for("update");
   if (!alt) throw new LohnFehler("NICHT_GEFUNDEN");
+  // Die Sperre gilt der Person und Firma von vorhin. Hat sich eins davon inzwischen geändert,
+  // abbrechen (die Transaktion rollt zurück), statt unter der falschen Sperre weiterzubuchen.
+  if (alt.employeeId !== kopf.employeeId || alt.operatingCompanyId !== kopf.firmaId) throw new LohnFehler("GEAENDERT");
   if (alt.quelle !== "lohn" && alt.quelle !== "spritgeld") throw new LohnFehler("NICHT_KORRIGIERBAR");
   if (alt.storniertVonId) throw new LohnFehler("SCHON_STORNIERT");
   if (neu && alt.quelle === "spritgeld" && neu.basis.art !== "pauschale") throw new LohnFehler("NICHT_KORRIGIERBAR");

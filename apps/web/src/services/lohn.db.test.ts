@@ -437,4 +437,77 @@ describe.skipIf(!url)("Lohn auf Postgres", { timeout: 20_000 }, () => {
       where z.workspace_id = ${ws} and l.employee_id in (${x}, ${y}) and l.storniert_von_id is not null`;
     expect(aufStorniert).toHaveLength(0);
   });
+
+  /** Wartet, bis eine andere Verbindung auf die Transaktion von `t` wartet (Zeilensperre). */
+  const wartenAufSperre = async (t: postgres.TransactionSql) => {
+    for (let i = 0; i < 250; i++) {
+      const [w] = await t.unsafe(`select count(*)::int as n from pg_locks
+        where not granted and locktype = 'transactionid' and transactionid::text = (txid_current() % 4294967296)::text`);
+      if (w.n > 0) return;
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    throw new Error("Niemand wartet auf die Sperre");
+  };
+
+  const auftragMitGuel = async () => {
+    const [guel, deal] = [randomUUID(), randomUUID()];
+    await sql`insert into employees (id, workspace_id, name, hourly_rate, rate_work_cents, rate_drive_cents, lohnart, pauschale_cents) values
+      (${guel}, ${ws}, 'Gül', '20.00', 2000, 1500, 'pauschale', 10000)`;
+    await sql`insert into records (id, object_id) values (${deal}, ${dealObj})`;
+    await sql`insert into record_values (id, record_id, attribute_id, text_value, referenced_record_id, date_value) values
+      (${randomUUID()}, ${deal}, ${aName}, 'Umzug Gül', null, null),
+      (${randomUUID()}, ${deal}, ${aFirma}, null, ${firmaK}, null),
+      (${randomUUID()}, ${deal}, ${aDatum}, null, null, '2026-12-08'),
+      (${randomUUID()}, ${deal}, ${aStufe}, ${stDone}, null, null)`;
+    await sql`insert into deal_employees (id, deal_record_id, employee_id, planned_drive_minutes, planned_work_minutes, confirmed_at, ist_gefahren) values
+      (gen_random_uuid()::text, ${deal}, ${guel}, null, null, now(), false)`;
+    expect((await svc.lohnFuerAuftragBuchen(ws, deal, null)).gebucht).toBe(1);
+    const [zeile] = await lohnZeilen(guel, deal);
+    return { guel, deal, zeile };
+  };
+
+  it("geprüft während eines Laufs: der Lauf überschreibt OK nicht mit NEUE_ZEITEN", async () => {
+    const { guel, deal, zeile } = await auftragMitGuel();
+    // Neuer Betrag weicht ab: der Lauf würde die Zeile markieren.
+    await sql`update deal_employees set pauschale_override_cents = 12000 where deal_record_id = ${deal}`;
+    let lauf!: Promise<Awaited<ReturnType<typeof svc.lohnFuerAuftragBuchen>>>;
+    // „Geprüft“ ist geschrieben, aber noch nicht bestätigt, wenn der Lauf die Zeile liest; sein
+    // UPDATE wartet auf die Sperre und sieht danach OK.
+    await sql.begin(async (t) => {
+      await t.unsafe("update employee_ledger set pruefen = 'OK' where id = $1", [zeile.id]);
+      lauf = svc.lohnFuerAuftragBuchen(ws, deal, null);
+      await wartenAufSperre(t);
+    });
+    const r = await lauf;
+    expect(r).toEqual({ gebucht: 0, uebersprungen: [] });
+    const [danach] = await lohnZeilen(guel, deal);
+    expect(danach).toMatchObject({ id: zeile.id, amount: "100.00", pruefen: "OK" });
+  });
+
+  it("Korrektur, während die Firma der Zeile wechselt: Abbruch mit GEAENDERT, nichts gebucht", async () => {
+    const { guel, deal, zeile } = await auftragMitGuel();
+    const firmaZ = randomUUID();
+    await sql`insert into records (id, object_id) values (${firmaZ}, ${ocObj})`;
+    let storno!: Promise<unknown>;
+    await sql.begin(async (t) => {
+      await t.unsafe("update employee_ledger set operating_company_id = $1 where id = $2", [firmaZ, zeile.id]);
+      storno = svc.lohnStornieren(ws, zeile.id, null).then(
+        () => null,
+        (e: unknown) => e
+      );
+      await wartenAufSperre(t);
+    });
+    const fehler = await storno;
+    expect(fehler).toBeInstanceOf(svc.LohnFehler);
+    expect(fehler).toMatchObject({ code: "GEAENDERT", message: "Die Buchung wurde gerade geändert. Bitte noch einmal versuchen." });
+    const zeilen = await lohnZeilen(guel, deal);
+    expect(zeilen.map((z) => [z.id, z.storniert_von_id])).toEqual([[zeile.id, null]]);
+
+    // Noch einmal versucht: jetzt mit der neuen Firma gesperrt und storniert.
+    await svc.lohnStornieren(ws, zeile.id, null);
+    expect((await lohnZeilen(guel, deal)).map((z) => [z.quelle, z.amount])).toEqual([
+      ["lohn", "100.00"],
+      ["korrektur", "-100.00"],
+    ]);
+  });
 });

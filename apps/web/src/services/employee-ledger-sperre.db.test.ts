@@ -1,0 +1,94 @@
+import { randomUUID } from "node:crypto";
+import postgres from "postgres";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+
+/**
+ * Freies Ändern und Löschen im Mitarbeiterkonto: Zeilen der Lohnabrechnung
+ * (`quelle` gesetzt oder mit Zuordnung) bleiben gesperrt, Altzeilen gehen wie
+ * bisher. Nur mit EINSATZ_TEST_DATABASE_URL (nie die Anwendungsdatenbank).
+ */
+const url = process.env.EINSATZ_TEST_DATABASE_URL;
+
+const h = vi.hoisted(() => ({ client: null as null | { end: (o?: { timeout?: number }) => Promise<void> } }));
+
+vi.mock("@/db", async () => {
+  const { drizzle } = await import("drizzle-orm/postgres-js");
+  const pg = (await import("postgres")).default;
+  const schema = await import("@/db/schema");
+  const client = pg(process.env.EINSATZ_TEST_DATABASE_URL ?? "postgres://ungenutzt@127.0.0.1:1/x", { max: 4, onnotice: () => {} });
+  h.client = client;
+  return { db: drizzle(client, { schema }) };
+});
+vi.mock("./wartet", () => ({ aktualisiereWartet: async () => {}, aktualisiereWartetNachBesuch: async () => {}, setzeStufeBetreten: async () => {} }));
+vi.mock("./activity-events", () => ({ emitEvent: async () => {} }));
+
+describe.skipIf(!url)("Mitarbeiterkonto frei ändern auf Postgres", { timeout: 20_000 }, () => {
+  let sql: postgres.Sql;
+  let fin: typeof import("./financial");
+  const ws = randomUUID();
+  const fremdWs = randomUUID();
+  const ali = randomUUID();
+  const [lohn, auszahlung, altZugeordnet, altFrei, altLoeschen] = [randomUUID(), randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+
+  const lesen = async (id: string) =>
+    (await sql`select amount::text as amount, kind, description from employee_ledger where id = ${id}`)[0] as
+      | { amount: string; kind: string; description: string | null }
+      | undefined;
+
+  beforeAll(async () => {
+    sql = postgres(url!, { max: 1, onnotice: () => {} });
+    await sql`insert into workspaces (id, name, slug) values (${ws}, 'Sperre-Test', ${`t-${ws}`}), (${fremdWs}, 'Fremd', ${`t-${fremdWs}`})`;
+    await sql`insert into employees (id, workspace_id, name, hourly_rate) values (${ali}, ${ws}, 'Ali', '20.00')`;
+    await sql`insert into employee_ledger (id, workspace_id, employee_id, date, kind, amount, quelle, description) values
+      (${lohn}, ${ws}, ${ali}, '2026-12-01', 'earning', '100.00', 'lohn', 'Lohn'),
+      (${auszahlung}, ${ws}, ${ali}, '2026-12-02', 'payment', '50.00', 'auszahlung', 'Auszahlung'),
+      (${altZugeordnet}, ${ws}, ${ali}, '2026-11-01', 'earning', '30.00', null, 'Alt mit Zuordnung'),
+      (${altFrei}, ${ws}, ${ali}, '2026-11-02', 'earning', '40.00', null, 'Alt'),
+      (${altLoeschen}, ${ws}, ${ali}, '2026-11-03', 'payment', '10.00', null, 'Alt weg')`;
+    // Altzeilen nehmen sonst nicht an der Zuordnung teil; hier künstlich, um die Regel zu prüfen.
+    await sql`insert into ledger_zuordnungen (id, workspace_id, auszahlung_id, forderung_id, betrag_cents) values
+      (${randomUUID()}, ${ws}, ${auszahlung}, ${altZugeordnet}, 3000)`;
+    fin = await import("./financial");
+  });
+
+  afterAll(async () => {
+    if (sql) {
+      await sql`delete from ledger_zuordnungen where workspace_id in (${ws}, ${fremdWs})`;
+      await sql`delete from employee_ledger where workspace_id in (${ws}, ${fremdWs})`;
+      await sql`delete from workspaces where id in (${ws}, ${fremdWs})`;
+      await sql.end({ timeout: 5 });
+    }
+    await h.client?.end({ timeout: 5 });
+  });
+
+  it("updateEmployeeLedgerEntry: Zeilen der Lohnabrechnung gesperrt, Altzeile wie bisher", async () => {
+    for (const id of [lohn, auszahlung, altZugeordnet]) {
+      const vorher = await lesen(id);
+      await expect(fin.updateEmployeeLedgerEntry(id, ws, { amount: "999.00", kind: "payment" })).rejects.toBeInstanceOf(fin.LedgerGesperrt);
+      await expect(fin.updateEmployeeLedgerEntry(id, ws, { notes: "nur Notiz" })).rejects.toThrow(fin.LEDGER_GESPERRT_TEXT);
+      expect(await lesen(id)).toEqual(vorher);
+    }
+
+    const row = await fin.updateEmployeeLedgerEntry(altFrei, ws, { amount: "45.00", description: "Alt geändert" });
+    expect(row).toMatchObject({ id: altFrei, amount: "45.00", description: "Alt geändert" });
+    expect(await lesen(altFrei)).toEqual({ amount: "45.00", kind: "earning", description: "Alt geändert" });
+
+    // Fremder Workspace oder unbekannte Zeile: nicht gefunden, nicht gesperrt.
+    expect(await fin.updateEmployeeLedgerEntry(lohn, fremdWs, { amount: "1.00" })).toBeNull();
+    expect(await fin.updateEmployeeLedgerEntry(randomUUID(), ws, { amount: "1.00" })).toBeNull();
+  });
+
+  it("deleteEmployeeLedgerEntry: Zeilen der Lohnabrechnung gesperrt, Altzeile wie bisher", async () => {
+    for (const id of [lohn, auszahlung, altZugeordnet]) {
+      await expect(fin.deleteEmployeeLedgerEntry(id, ws)).rejects.toBeInstanceOf(fin.LedgerGesperrt);
+      expect(await lesen(id)).toBeDefined();
+    }
+    const [zuo] = await sql`select count(*)::int as n from ledger_zuordnungen where workspace_id = ${ws}`;
+    expect(zuo.n).toBe(1);
+
+    expect(await fin.deleteEmployeeLedgerEntry(altLoeschen, fremdWs)).toBeNull();
+    expect(await fin.deleteEmployeeLedgerEntry(altLoeschen, ws)).toEqual({ id: altLoeschen });
+    expect(await lesen(altLoeschen)).toBeUndefined();
+    expect(await fin.deleteEmployeeLedgerEntry(altLoeschen, ws)).toBeNull();
+  });
+});
