@@ -41,6 +41,13 @@ describe("POST /api/v1/employees/[employeeId]/ledger", () => {
     expect((await r.json()).error.message).toBe("Lohn und Auszahlungen buchst du jetzt in der neuen Oberfläche (Auftrag › Kosten und Geld).");
   });
 
+  it("deutsche Texte bei falscher Eingabe", async () => {
+    expect((await (await POST(req({ kind: "earning" }), params())).json()).error.message).toBe("Datum und Betrag fehlen.");
+    expect((await (await POST(req({ ...zeile, kind: "geschenk" }), params())).json()).error.message).toBe("Diese Art gibt es nicht.");
+    expect((await (await POST(req({ ...zeile, paymentMethod: "scheck" }), params())).json()).error.message).toBe("Diese Zahlungsart gibt es nicht.");
+    expect((await (await POST(req(zeile), params("fremd"))).json()).error.message).toBe("Diese Person gibt es nicht.");
+  });
+
   it("fremde Person 404", async () => {
     expect((await POST(req(zeile), params("fremd"))).status).toBe(404);
     expect(m.anlegen).not.toHaveBeenCalled();

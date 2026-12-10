@@ -519,4 +519,23 @@ describe.skipIf(!url)("Umbuchungen und Bargeld auf Postgres", { timeout: 30_000 
     expect((await updateExpense(ohne.id, ws, { payingOperatingCompanyId: firmaC }))?.payingOperatingCompanyId).toBe(firmaC);
     expect(await updateExpense(ohne.id, fremdWs, { payingOperatingCompanyId: firmaC })).toBeNull();
   });
+
+  it("Storno der Abgabe und Bar erhalten gleichzeitig: gleiche Sperrreihenfolge, keine Verklemmung", { timeout: 60_000 }, async () => {
+    for (let i = 0; i < 8; i++) {
+      const fahrer = await neuePerson(`Storno Parallel ${i}`);
+      const p = await kassiert(dealK, "50.00", { employeeId: fahrer });
+      expect(await barErhalten(ws, dealK, [p.id], "u1")).toBe(1);
+      const [abgabe] = await umbuchungenZu(p.id);
+      const ergebnisse = await Promise.allSettled([
+        umbuchungStornieren(ws, abgabe.id, "u2"),
+        new Promise((r) => setTimeout(r, i % 3)).then(() => barErhalten(ws, dealK, [p.id], "u1")),
+      ]);
+      expect(ergebnisse.flatMap((r) => (r.status === "rejected" ? [String(r.reason)] : []))).toEqual([]);
+      // Storno zuerst: Bar erhalten gibt neu ab (0 bei der Person). Bar erhalten zuerst: übersprungen, danach Storno (50 bei der Person).
+      const b = await bestandAuchInaktiv(p.geldortId!);
+      expect([0, 5000]).toContain(b);
+      const geltend = (await umbuchungenZu(p.id)).filter((u) => u.art === "abgabe" && u.storniert_von_id === null);
+      expect(geltend).toHaveLength(b === 0 ? 1 : 0);
+    }
+  });
 });

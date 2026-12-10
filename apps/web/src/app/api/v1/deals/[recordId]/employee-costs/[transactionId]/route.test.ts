@@ -43,6 +43,17 @@ describe("/api/v1/deals/[recordId]/employee-costs/[transactionId]", () => {
     expect((await DELETE(req("DELETE"), params)).status).toBe(409);
   });
 
+  it("deutsche Texte für falsche Art, Zahlungsart und unbekannte Buchung", async () => {
+    expect((await (await PUT(req("PUT", { kind: "geschenk" }), params)).json()).error.message).toBe("Diese Art gibt es nicht.");
+    expect((await (await PUT(req("PUT", { paymentMethod: "scheck" }), params)).json()).error.message).toBe("Diese Zahlungsart gibt es nicht.");
+    m.aendern.mockResolvedValueOnce(null);
+    const r = await PUT(req("PUT", { notes: "x" }), params);
+    expect(r.status).toBe(404);
+    expect((await r.json()).error.message).toBe("Buchung nicht gefunden.");
+    m.loeschen.mockResolvedValueOnce(null);
+    expect((await (await DELETE(req("DELETE"), params)).json()).error.message).toBe("Buchung nicht gefunden.");
+  });
+
   it("Mensch ändert und löscht wie bisher", async () => {
     expect((await PUT(req("PUT", { notes: "x" }), params)).status).toBe(200);
     expect((await DELETE(req("DELETE"), params)).status).toBe(200);

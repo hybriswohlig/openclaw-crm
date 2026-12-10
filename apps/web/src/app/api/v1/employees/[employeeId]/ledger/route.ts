@@ -26,7 +26,7 @@ export async function POST(
 
   const { employeeId } = await params;
   const emp = await getEmployee(ctx.workspaceId, employeeId);
-  if (!emp) return notFound("Employee not found");
+  if (!emp) return notFound("Diese Person gibt es nicht.");
 
   const body = await req.json();
   const {
@@ -44,14 +44,14 @@ export async function POST(
     receiptFile,
   } = body;
 
-  if (!date || !amount) return badRequest("date and amount are required");
+  if (!date || !amount) return badRequest("Datum und Betrag fehlen.");
   if (!isValidDate(date)) return badRequest("Ungültiges Datum (JJJJ-MM-TT erwartet)");
   if (!isValidAmount(amount)) return badRequest("Betrag muss größer 0 sein");
   if (!kind || !VALID_KINDS.includes(kind)) {
-    return badRequest(`kind must be one of: ${VALID_KINDS.join(", ")}`);
+    return badRequest("Diese Art gibt es nicht.");
   }
   if (paymentMethod && !VALID_METHODS.includes(paymentMethod)) {
-    return badRequest(`paymentMethod must be one of: ${VALID_METHODS.join(", ")}`);
+    return badRequest("Diese Zahlungsart gibt es nicht.");
   }
 
   let row;

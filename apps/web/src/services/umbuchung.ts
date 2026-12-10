@@ -104,6 +104,22 @@ export async function umbuchungStornieren(
 }
 
 async function stornoZeile(tx: DbExecutor, ws: string, id: string, userId: string | null): Promise<{ id: string }> {
+  // Sperrreihenfolge wie „Bar erhalten“ (bargeldAbgeben): erst die Zahlungszeile, dann die
+  // Umbuchung, danach (beim Einfügen) die Geldorte. Ohne die Zahlungssperre vorab hielte das
+  // Storno die Umbuchung und den Personen-Geldort, während „Bar erhalten“ die Zahlung hält
+  // und auf den Geldort wartet: beide warteten im Kreis (Verklemmung, 500).
+  const [kopf] = await tx
+    .select({ paymentId: geldUmbuchungen.paymentId })
+    .from(geldUmbuchungen)
+    .where(and(eq(geldUmbuchungen.id, id), eq(geldUmbuchungen.workspaceId, ws)))
+    .limit(1);
+  if (kopf?.paymentId) {
+    await tx
+      .select({ id: payments.id })
+      .from(payments)
+      .where(and(eq(payments.id, kopf.paymentId), eq(payments.workspaceId, ws)))
+      .for("update");
+  }
   const [alt] = await tx
     .select()
     .from(geldUmbuchungen)

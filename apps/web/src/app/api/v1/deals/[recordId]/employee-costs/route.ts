@@ -50,15 +50,15 @@ export async function POST(
     receiptFile,
   } = body;
 
-  if (!employeeId) return badRequest("employeeId is required");
-  if (!date || !amount) return badRequest("date and amount are required");
+  if (!employeeId) return badRequest("Bitte wähle eine Person.");
+  if (!date || !amount) return badRequest("Datum und Betrag fehlen.");
   if (!isValidDate(date)) return badRequest("Ungültiges Datum (JJJJ-MM-TT erwartet)");
   if (!isValidAmount(amount)) return badRequest("Betrag muss größer 0 sein");
   if (!kind || !VALID_KINDS.includes(kind)) {
-    return badRequest(`kind must be one of: ${VALID_KINDS.join(", ")}`);
+    return badRequest("Diese Art gibt es nicht.");
   }
   if (paymentMethod && !VALID_METHODS.includes(paymentMethod)) {
-    return badRequest(`paymentMethod must be one of: ${VALID_METHODS.join(", ")}`);
+    return badRequest("Diese Zahlungsart gibt es nicht.");
   }
 
   let row;

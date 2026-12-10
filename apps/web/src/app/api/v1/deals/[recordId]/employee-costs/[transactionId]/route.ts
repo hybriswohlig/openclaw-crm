@@ -48,10 +48,10 @@ export async function PUT(
     return badRequest("Betrag muss größer 0 sein");
   }
   if (kind && !VALID_KINDS.includes(kind)) {
-    return badRequest(`kind must be one of: ${VALID_KINDS.join(", ")}`);
+    return badRequest("Diese Art gibt es nicht.");
   }
   if (paymentMethod && paymentMethod !== null && !VALID_METHODS.includes(paymentMethod)) {
-    return badRequest(`paymentMethod must be one of: ${VALID_METHODS.join(", ")}`);
+    return badRequest("Diese Zahlungsart gibt es nicht.");
   }
 
   let row;
@@ -72,7 +72,7 @@ export async function PUT(
   } catch (err) {
     return gesperrt(err);
   }
-  if (!row) return notFound("Ledger entry not found");
+  if (!row) return notFound("Buchung nicht gefunden.");
   return success(row);
 }
 
@@ -91,6 +91,6 @@ export async function DELETE(
   } catch (err) {
     return gesperrt(err);
   }
-  if (!row) return notFound("Ledger entry not found");
+  if (!row) return notFound("Buchung nicht gefunden.");
   return success({ deleted: true });
 }

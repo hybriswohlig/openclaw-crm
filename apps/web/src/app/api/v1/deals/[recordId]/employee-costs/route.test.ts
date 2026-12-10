@@ -46,6 +46,14 @@ describe("/api/v1/deals/[recordId]/employee-costs", () => {
     expect(m.liste).toHaveBeenCalledTimes(1);
   });
 
+  it("POST: deutsche Texte bei falscher Eingabe", async () => {
+    const text = async (b: unknown) => (await (await POST(req("POST", b), params)).json()).error.message;
+    expect(await text({ date: "2026-12-10", kind: "earning", amount: 5 })).toBe("Bitte wähle eine Person.");
+    expect(await text({ employeeId: "e1", kind: "earning" })).toBe("Datum und Betrag fehlen.");
+    expect(await text({ employeeId: "e1", date: "2026-12-10", kind: "geschenk", amount: 5 })).toBe("Diese Art gibt es nicht.");
+    expect(await text({ employeeId: "e1", date: "2026-12-10", kind: "earning", amount: 5, paymentMethod: "scheck" })).toBe("Diese Zahlungsart gibt es nicht.");
+  });
+
   it("POST nach dem Start: Lohn 409, Sachbezug geht", async () => {
     m.anlegen.mockRejectedValueOnce(new AlteLohnerfassungGesperrt());
     const r = await POST(req("POST", { employeeId: "e1", date: "2026-12-10", kind: "earning", amount: 80 }), params);
