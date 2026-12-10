@@ -1,11 +1,13 @@
 import { randomUUID } from "node:crypto";
+import path from "node:path";
 import postgres from "postgres";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 /**
  * Startskript `scripts/geld-start.ts` (Task 14) gegen eine Wegwerf-Datenbank
- * mit Migration 0073: Lesephase, Schreibphase, zweiter Lauf ohne Änderung,
- * Salden unverändert, Altsaldo als offene Forderung und Vorschuss.
+ * mit Migration 0073: Lesephase, Plan-Code, Schreibphase, zweiter Lauf ohne
+ * Änderung, Salden unverändert, Altsaldo als offene Forderung und Vorschuss,
+ * Abweichung nach dem Übertrag (Fall B), zwei Schreibläufe gleichzeitig.
  * Nur mit EINSATZ_TEST_DATABASE_URL (nie die Anwendungsdatenbank).
  */
 const url = process.env.EINSATZ_TEST_DATABASE_URL;
@@ -38,6 +40,45 @@ describe.skipIf(!url)("Geld-Start auf Postgres", { timeout: 60_000 }, () => {
   const env = { WORKSPACE: ws, FIRMA_KOTTKE: K, FIRMA_CEYLAN: C, STICHTAG };
   const logs: string[] = [];
   const log = (z: string) => logs.push(z);
+  const extraWs: string[] = [];
+
+  /** Lesephase über main: Text und Plan-Code aus der Zeile „Zum Schreiben“. */
+  const lesePlan = async (e: Record<string, string>) => {
+    const l: string[] = [];
+    await skript.main(e, (z) => l.push(z));
+    const text = l.join("\n");
+    const m = /Zum Schreiben: SCHREIBEN=j PLAN=([0-9a-f]{10}) /.exec(text);
+    if (!m) throw new Error(`Kein Plan-Code in:\n${text}`);
+    return { plan: m[1], text };
+  };
+  const anzahl = async (q: Promise<{ n: number }[]>) => (await q)[0].n;
+
+  /** Eigener Workspace mit Kottke, Ceylan, Aufträgen und Personen (für Fall B und den Parallel-Test). */
+  const aufbau = async (titel: string) => {
+    const w = randomUUID();
+    extraWs.push(w);
+    const [oc, dl, na, fa, k, c] = Array.from({ length: 6 }, () => randomUUID());
+    await sql`insert into workspaces (id, name, slug) values (${w}, ${titel}, ${`t-${w}`})`;
+    await sql`insert into objects (id, workspace_id, slug, singular_name, plural_name) values
+      (${oc}, ${w}, 'operating_companies', 'Firma', 'Firmen'), (${dl}, ${w}, 'deals', 'Deal', 'Deals')`;
+    await sql`insert into attributes (id, object_id, slug, title, type) values
+      (${na}, ${oc}, 'name', 'Name', 'text'), (${fa}, ${dl}, 'operating_company', 'Firma', 'record_reference')`;
+    await sql`insert into records (id, object_id) values (${k}, ${oc}), (${c}, ${oc})`;
+    await sql`insert into record_values (id, record_id, attribute_id, text_value) values
+      (${randomUUID()}, ${k}, ${na}, 'Kottke-Umzüge'), (${randomUUID()}, ${c}, ${na}, 'Ceylan Operations')`;
+    const deal = async (firma: string) => {
+      const id = randomUUID();
+      await sql`insert into records (id, object_id) values (${id}, ${dl})`;
+      await sql`insert into record_values (id, record_id, attribute_id, referenced_record_id) values (${randomUUID()}, ${id}, ${fa}, ${firma})`;
+      return id;
+    };
+    const person = async (name: string) => {
+      const id = randomUUID();
+      await sql`insert into employees (id, workspace_id, name, hourly_rate) values (${id}, ${w}, ${name}, '20.00')`;
+      return id;
+    };
+    return { w, k, c, deal, person, env: { WORKSPACE: w, FIRMA_KOTTKE: k, FIRMA_CEYLAN: c, STICHTAG } };
+  };
 
   const zeile = async (
     employee: string,
@@ -123,8 +164,8 @@ describe.skipIf(!url)("Geld-Start auf Postgres", { timeout: 60_000 }, () => {
     await zeile(gabi, "earning", "80.00", K);
     await zeile(gabi, "earning", "-80.00", K, { quelle: "korrektur", datum: "2026-11-30" });
     await zeile(gabi, "earning", "80.00", K, { quelle: "uebertrag", datum: "2026-11-30" });
-    // Hans: gespeichert Kottke, Auftrag d3 gehört heute Ceylan; nach Dezember datiert.
-    await zeile(hans, "earning", "25.00", K, { deal: d3, datum: "2026-12-08" });
+    // Hans: gespeichert Kottke, Auftrag d3 gehört heute Ceylan; jüngste Altbuchung.
+    await zeile(hans, "earning", "25.00", K, { deal: d3, datum: "2026-11-28" });
 
     // Workspace 2: Zuordnung größer als die Forderung.
     const f2 = await zeile(zoe, "earning", "5.00", K2, { quelle: "lohn", w: ws2, deal: null });
@@ -139,7 +180,7 @@ describe.skipIf(!url)("Geld-Start auf Postgres", { timeout: 60_000 }, () => {
 
   afterAll(async () => {
     if (sql) {
-      for (const w of [ws, ws2]) {
+      for (const w of [ws, ws2, ...extraWs]) {
         await sql`delete from ledger_zuordnungen where workspace_id = ${w}`;
         await sql`delete from employee_ledger where workspace_id = ${w}`;
         await sql`delete from geldorte where workspace_id = ${w}`;
@@ -177,10 +218,21 @@ describe.skipIf(!url)("Geld-Start auf Postgres", { timeout: 60_000 }, () => {
     expect(text).toContain("Dana: Saldo 50,00 € aus 2 Buchungen");
     expect(text).toContain("Diese Buchungen haben keine Firma. Bitte zuerst zuordnen, sonst bleiben sie außerhalb der neuen Abrechnung.");
     expect(text).toContain("Hinweis: 1 Altbuchungen haben eine gespeicherte Firma, die nicht mehr die Firma ihres Auftrags ist.");
-    expect(text).toContain("Hinweis: 1 Altbuchungen liegen nach dem Stichtag 01.12.2026");
+    // Gabis Übertrag steht im Fixture vor Hans' Altzeile: die zählt als seitdem neu angelegt.
+    expect(text).toContain("Seit dem Übertrag neu angelegte Altbuchungen: 1\n    Hans · 28.11.2026 · Verdienst (earning) · 25,00 €");
     expect(text).toContain("✓ Keine Widersprüche.");
-    expect(text).toContain(`Nichts geschrieben. Zum Schreiben: SCHREIBEN=j STICHTAG=2026-12-01 WORKSPACE=${ws} FIRMA_KOTTKE=${K} FIRMA_CEYLAN=${C} bash geld-start.sh`);
+    const wrapper = path.resolve(process.cwd(), "scripts/geld-start.sh");
+    const m = /Plan-Code: ([0-9a-f]{10})/.exec(text);
+    expect(m).not.toBeNull();
+    expect(logs.at(-1)).toBe(
+      `\nNichts geschrieben. Zum Schreiben: SCHREIBEN=j PLAN=${m![1]} STICHTAG=2026-12-01 WORKSPACE=${ws} FIRMA_KOTTKE=${K} FIRMA_CEYLAN=${C} bash ${wrapper}`,
+    );
     expect(text).not.toMatch(/—/);
+
+    // Ohne STICHTAG steht der Tag trotzdem ausdrücklich im Befehl; den Wrapper-Pfad gibt der Wrapper mit.
+    const heute = (await import("@/lib/berlin-date")).berlinDateString();
+    const ohne = await lesePlan({ WORKSPACE: ws, FIRMA_KOTTKE: K, FIRMA_CEYLAN: C, GELD_START_SKRIPT: "/x/y/geld-start.sh" });
+    expect(ohne.text).toMatch(new RegExp(`Zum Schreiben: SCHREIBEN=j PLAN=[0-9a-f]{10} STICHTAG=${heute} WORKSPACE=${ws} FIRMA_KOTTKE=${K} FIRMA_CEYLAN=${C} bash /x/y/geld-start\\.sh$`));
 
     expect(await salden(ws)).toEqual(vorher);
     expect((await sql`select count(*)::int as n from geldorte where workspace_id = ${ws}`)[0].n).toBe(0);
@@ -192,22 +244,36 @@ describe.skipIf(!url)("Geld-Start auf Postgres", { timeout: 60_000 }, () => {
     for (const d of [d1, d2, d3]) expect(b.dealFirma.get(d) ?? null).toBe(await financial.resolveDealOperatingCompany(ws, d));
   });
 
-  it("Daten geändert nach der Lesephase: nichts geschrieben", async () => {
-    const { db } = await import("@/db");
-    const o = skript.optionenAusUmgebung(env);
-    const vorab = await skript.lesen(db, o);
+  it("Stichtag vor der jüngsten Altbuchung: Lesephase bricht ab", async () => {
+    await expect(skript.main({ ...env, STICHTAG: "2026-11-27" }, () => {})).rejects.toThrow(
+      "Der Stichtag liegt vor der jüngsten Altbuchung (28.11.2026). Bitte ohne STICHTAG starten oder ein späteres Datum wählen.",
+    );
+  });
+
+  it("Schreiben ohne PLAN oder mit veraltetem PLAN: Abbruch, nichts geschrieben", async () => {
+    const { plan } = await lesePlan(env);
+    const lesenBefehl = `STICHTAG=2026-12-01 WORKSPACE=${ws} FIRMA_KOTTKE=${K} FIRMA_CEYLAN=${C} bash ${path.resolve(process.cwd(), "scripts/geld-start.sh")}`;
+    await expect(skript.main({ ...env, SCHREIBEN: "j" }, () => {})).rejects.toThrow(
+      `Der Plan hat sich seit der Lesephase geändert (oder PLAN fehlt). Nichts geschrieben. Bitte zuerst noch einmal lesen: ${lesenBefehl}`,
+    );
+    // Nach der Lesephase kommt eine Altbuchung dazu: der gelesene Plan ist veraltet.
     await zeile(ida, "earning", "5.00", K);
-    await expect(skript.schreiben(o, vorab, () => {})).rejects.toThrow("Die Daten haben sich seit der Lesephase geändert");
+    await expect(skript.main({ ...env, SCHREIBEN: "j", PLAN: plan }, () => {})).rejects.toThrow("Der Plan hat sich seit der Lesephase geändert");
+    await expect(skript.schreiben(skript.optionenAusUmgebung({ ...env, PLAN: plan }), () => {})).rejects.toThrow("Der Plan hat sich seit der Lesephase geändert");
+    // Anderer Stichtag ergibt einen anderen Plan.
+    const neu = await lesePlan(env);
+    expect(neu.plan).not.toBe(plan);
+    await expect(skript.main({ ...env, STICHTAG: "2026-11-30", SCHREIBEN: "j", PLAN: neu.plan }, () => {})).rejects.toThrow("Der Plan hat sich seit der Lesephase geändert");
     expect(await neue()).toEqual([]);
-    expect((await sql`select count(*)::int as n from geldorte where workspace_id = ${ws}`)[0].n).toBe(0);
+    expect(await anzahl(sql`select count(*)::int as n from geldorte where workspace_id = ${ws}`)).toBe(0);
+    expect(await anzahl(sql`select count(*)::int as n from lohn_einstellungen where workspace_id = ${ws}`)).toBe(0);
   });
 
   it("Gegenprobe schlägt fehl: alles zurückgerollt", async () => {
-    const { db } = await import("@/db");
-    const o = skript.optionenAusUmgebung(env);
-    const vorab = await skript.lesen(db, o);
+    const { plan } = await lesePlan(env);
+    const o = skript.optionenAusUmgebung({ ...env, PLAN: plan });
     await expect(
-      skript.schreiben(o, vorab, () => {}, {
+      skript.schreiben(o, () => {}, {
         nachDemSchreiben: async (tx) => {
           const { employeeLedger } = await import("@/db/schema");
           await tx.insert(employeeLedger).values({ workspaceId: ws, employeeId: ali, date: STICHTAG, kind: "earning", amount: "0.01", operatingCompanyId: K, quelle: "lohn" });
@@ -222,9 +288,11 @@ describe.skipIf(!url)("Geld-Start auf Postgres", { timeout: 60_000 }, () => {
   it("Schreibphase: Geldorte, Spritgeld, Paare; Salden gleich; zweiter Lauf ändert nichts", async () => {
     const vorher = await salden(ws);
     const altVorher = await altZeilen();
+    const { plan } = await lesePlan(env);
     logs.length = 0;
-    await skript.main({ ...env, SCHREIBEN: "j" }, log);
+    await skript.main({ ...env, SCHREIBEN: "j", PLAN: plan }, log);
     const text = logs.join("\n");
+    expect(text).toContain(`Plan-Code: ${plan}`);
     expect(text).toContain("✓ Saldo je Person und Firma unverändert (gespeicherte Firma (offene Löhne)");
     expect(text).toContain("✓ Saldo je Person und Firma unverändert (Firma wie im Mitarbeiterkonto");
     expect(text).toContain("✓ 7 Paare geschrieben, 7 geplant");
@@ -271,8 +339,10 @@ describe.skipIf(!url)("Geld-Start auf Postgres", { timeout: 60_000 }, () => {
 
     // Zweiter Lauf: nichts mehr.
     const zeilenVorher = (await sql`select count(*)::int as n from employee_ledger where workspace_id = ${ws}`)[0].n;
+    const zweiterPlan = (await lesePlan(env)).plan;
+    expect(zweiterPlan).not.toBe(plan);
     logs.length = 0;
-    await skript.main({ ...env, SCHREIBEN: "j" }, log);
+    await skript.main({ ...env, SCHREIBEN: "j", PLAN: zweiterPlan }, log);
     const zweiter = logs.join("\n");
     expect(zweiter).toContain("Nichts zu übertragen.");
     expect(zweiter).toContain("Ali · Kottke-Umzüge: schon übertragen (Altsaldo 50,30 €), übersprungen");
@@ -285,7 +355,7 @@ describe.skipIf(!url)("Geld-Start auf Postgres", { timeout: 60_000 }, () => {
 
   it("Altsaldo ist eine offene Forderung; der Übertrag zu viel gezahlt wird mit neuem Lohn verrechnet", async () => {
     const offenAli = await auszahlung.offeneForderungen(ws, ali, K);
-    expect(offenAli.map((f) => [f.offenCents, f.quelle, f.text, f.datum])).toEqual([[5030, "uebertrag", "Altsaldo: Altsaldo bis 01.12.2026", STICHTAG]]);
+    expect(offenAli.map((f) => [f.offenCents, f.quelle, f.text, f.datum])).toEqual([[5030, "uebertrag", "Altsaldo bis 01.12.2026", STICHTAG]]);
     // Gegenbuchung und Altzeilen sind keine Forderung.
     expect(await auszahlung.offeneForderungen(ws, dana, K)).toEqual([]);
     expect((await auszahlung.offeneForderungen(ws, cem, C)).map((f) => f.offenCents)).toEqual([7000]);
@@ -301,6 +371,7 @@ describe.skipIf(!url)("Geld-Start auf Postgres", { timeout: 60_000 }, () => {
     const b = await skript.lesen((await import("@/db")).db, skript.optionenAusUmgebung(env));
     expect(b.hindernisse).toEqual([]);
     expect(b.plan.zuSchreiben).toEqual([]);
+    expect(b.plan.abweichungen).toEqual([]);
   });
 
   it("Widerspruch in den neuen Daten: Lesephase zeigt ihn, Schreibphase bricht ab und schreibt nichts", async () => {
@@ -310,10 +381,106 @@ describe.skipIf(!url)("Geld-Start auf Postgres", { timeout: 60_000 }, () => {
     const text = logs.join("\n");
     expect(text).toMatch(/✗ Forderung .* \(Zoe\): zugeordnet 10,00 €, Betrag nur 5,00 €\./);
     expect(text).toContain("Mit diesen Punkten schreibt das Skript nichts.");
-    await expect(skript.main({ ...env2, SCHREIBEN: "j" }, () => {})).rejects.toThrow("Nichts geschrieben. Erst diese Punkte klären");
+    const plan2 = /PLAN=([0-9a-f]{10})/.exec(text)![1];
+    await expect(skript.main({ ...env2, SCHREIBEN: "j", PLAN: plan2 }, () => {})).rejects.toThrow("Nichts geschrieben. Erst diese Punkte klären");
     expect((await sql`select count(*)::int as n from geldorte where workspace_id = ${ws2}`)[0].n).toBe(0);
     expect((await sql`select count(*)::int as n from lohn_einstellungen where workspace_id = ${ws2}`)[0].n).toBe(0);
     expect(await neue(ws2)).toEqual([]);
+  });
+
+  it("Fall B: Auftrag wechselt nach dem Übertrag die Firma; zweiter Lauf schreibt für die Person nichts", async () => {
+    const X = await aufbau("Fall B");
+    const jan = await X.person("Jan");
+    const dealJan = await X.deal(X.c);
+    // Altzeile ohne gespeicherte Firma am Auftrag, der heute Ceylan gehört.
+    await zeile(jan, "earning", "70.00", null, { deal: dealJan, w: X.w });
+    const erst = await lesePlan(X.env);
+    await skript.main({ ...X.env, SCHREIBEN: "j", PLAN: erst.plan }, () => {});
+    const uebertraegeJan = () =>
+      sql`select operating_company_id as firma, kind::text, amount::text from employee_ledger
+        where workspace_id = ${X.w} and employee_id = ${jan} and quelle = 'uebertrag' order by created_at`;
+    expect((await uebertraegeJan()).map((r) => [r.firma, r.amount])).toEqual([[X.c, "70.00"]]);
+
+    // Das Büro stellt den Auftrag auf Kottke um.
+    await sql`update record_values set referenced_record_id = ${X.k} where record_id = ${dealJan}`;
+    const danach = await lesePlan(X.env);
+    expect(danach.text).toContain("Abweichung seit dem Übertrag (wird NICHT geschrieben):");
+    expect(danach.text).toContain("Jan · Ceylan Operations: übertragen 70,00 €, Altsaldo heute 0,00 €, Differenz -70,00 €");
+    expect(danach.text).toContain("Jan · Kottke-Umzüge: übertragen 0,00 €, Altsaldo heute 70,00 €, Differenz 70,00 €");
+    expect(danach.text).toContain("Jan · zusammen: übertragen 70,00 €, Altsaldo heute 70,00 €, Differenz 0,00 €");
+    expect(danach.text).toContain("Für diese Person wird nichts geschrieben. Bitte melden, das muss von Hand geklärt werden.");
+    expect(danach.text).toContain("Zu schreiben: 0 Paare (0 Zeilen)");
+    expect(danach.text).toMatch(/Nur wenn die anderen Personen trotzdem jetzt geschrieben werden sollen: SCHREIBEN=j PLAN=[0-9a-f]{10} STICHTAG=2026-12-01 ABWEICHUNG_OK=j /);
+
+    // Ohne ABWEICHUNG_OK: Abbruch, nichts geschrieben.
+    const zeilenVorher = await anzahl(sql`select count(*)::int as n from employee_ledger where workspace_id = ${X.w}`);
+    await expect(skript.main({ ...X.env, SCHREIBEN: "j", PLAN: danach.plan }, () => {})).rejects.toThrow("Abweichung seit dem Übertrag bei 1 Person(en)");
+    expect(await anzahl(sql`select count(*)::int as n from employee_ledger where workspace_id = ${X.w}`)).toBe(zeilenVorher);
+
+    // Eine neue Person kommt dazu; mit ABWEICHUNG_OK=j wird nur sie geschrieben, die Liste kommt am Ende noch einmal.
+    const kai = await X.person("Kai");
+    await zeile(kai, "earning", "15.00", X.k, { w: X.w });
+    const mitKai = await lesePlan(X.env);
+    const l: string[] = [];
+    await skript.main({ ...X.env, SCHREIBEN: "j", PLAN: mitKai.plan, ABWEICHUNG_OK: "j" }, (z) => l.push(z));
+    const t = l.join("\n");
+    expect(t).toContain("✓ 1 Paare geschrieben, 1 geplant");
+    expect(t).toContain("Weiterhin offen (ABWEICHUNG_OK=j), für diese Personen wurde nichts geschrieben:");
+    expect(t.lastIndexOf("Jan · Kottke-Umzüge: übertragen 0,00 €")).toBeGreaterThan(t.indexOf("Weiterhin offen"));
+    expect(t).toContain("Fertig.");
+    expect((await uebertraegeJan()).map((r) => [r.firma, r.amount])).toEqual([[X.c, "70.00"]]);
+    expect(
+      (await sql`select amount::text from employee_ledger where workspace_id = ${X.w} and employee_id = ${kai} and quelle = 'uebertrag'`).map((r) => r.amount),
+    ).toEqual(["15.00"]);
+  });
+
+  it("zwei Schreibläufe gleichzeitig: genau einer schreibt, der andere bricht sofort ab", async () => {
+    const Y = await aufbau("Parallel");
+    const [p1, p2] = [await Y.person("Pia"), await Y.person("Per")];
+    await zeile(p1, "earning", "11.00", Y.k, { w: Y.w });
+    await zeile(p2, "payment", "22.00", Y.c, { w: Y.w });
+    const { plan } = await lesePlan(Y.env);
+    const o = skript.optionenAusUmgebung({ ...Y.env, PLAN: plan });
+
+    let gesperrt!: () => void;
+    const sperreDa = new Promise<void>((r) => (gesperrt = r));
+    let zweiterFertig!: () => void;
+    const fertig2 = new Promise<void>((r) => (zweiterFertig = r));
+    const lauf1 = skript.schreiben(o, () => {}, {
+      nachDerSperre: async () => {
+        gesperrt();
+        await fertig2;
+      },
+    });
+    await sperreDa;
+    // Zweiter Lauf über main (eigene Lesephase, eigene Verbindung), während der erste die Sperre hält.
+    const lauf2 = skript.main({ ...Y.env, SCHREIBEN: "j", PLAN: plan }, () => {}).finally(() => zweiterFertig());
+    const [r1, r2] = await Promise.allSettled([lauf1, lauf2]);
+    expect(r1.status).toBe("fulfilled");
+    expect(r2.status).toBe("rejected");
+    expect((r2 as PromiseRejectedResult).reason.message).toBe(skript.LAEUFT_SCHON);
+    expect((r1 as PromiseFulfilledResult<{ ergebnis: { paare: unknown[] } }>).value.ergebnis.paare).toHaveLength(2);
+
+    const paare = await sql`select employee_id, operating_company_id as firma, quelle, count(*)::int as n from employee_ledger
+      where workspace_id = ${Y.w} and quelle in ('uebertrag', 'korrektur') group by 1, 2, 3 order by 1, 2, 3`;
+    expect(paare.map((r) => [r.employee_id, r.firma, r.quelle, r.n]).sort()).toEqual(
+      [
+        [p1, Y.k, "korrektur", 1],
+        [p1, Y.k, "uebertrag", 1],
+        [p2, Y.c, "korrektur", 1],
+        [p2, Y.c, "uebertrag", 1],
+      ].sort(),
+    );
+    const orte = await sql`select operating_company_id as firma, lower(trim(name)) as name, count(*)::int as n from geldorte where workspace_id = ${Y.w} group by 1, 2`;
+    expect(orte).toHaveLength(5);
+    expect(orte.every((r) => r.n === 1)).toBe(true);
+    expect(await anzahl(sql`select count(*)::int as n from lohn_einstellungen where workspace_id = ${Y.w}`)).toBe(2);
+
+    // Die Sperre ist wieder frei: ein weiterer Lauf mit frischem Plan schreibt nichts mehr.
+    const frisch = await lesePlan(Y.env);
+    const l: string[] = [];
+    await skript.main({ ...Y.env, SCHREIBEN: "j", PLAN: frisch.plan }, (z) => l.push(z));
+    expect(l.join("\n")).toContain("Nichts, alles war schon da.");
   });
 
   it("OHNE_UEBERTRAG und STICHTAG in der Zukunft", async () => {

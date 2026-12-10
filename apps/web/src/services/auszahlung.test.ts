@@ -15,7 +15,7 @@ vi.mock("@/db", () => ({
 }));
 vi.mock("./geldorte", () => ({ geldortImWorkspace: m.ort }));
 
-const { AuszahlungFehler, auszahlungBuchen, sammelAuszahlungBuchen } = await import("./auszahlung");
+const { AuszahlungFehler, auszahlungBuchen, forderungText, sammelAuszahlungBuchen } = await import("./auszahlung");
 
 const e = { employeeId: "e1", firmaId: "f1", betragCents: 100, datum: "2026-12-05", geldortId: "g1" };
 const s = { empfaengerEmployeeId: "e1", firmaId: "f1", datum: "2026-12-05", geldortId: "g1" };
@@ -47,5 +47,25 @@ describe("auszahlung: Prüfung vor der Buchung", () => {
     await expect(sammelAuszahlungBuchen("w1", { ...s, teile: [{ employeeId: "e2", betragCents: 1 }] }, null)).rejects.toMatchObject({ code: "GELDORT_INAKTIV" });
     expect(m.ort).toHaveBeenCalledWith("w1", "g1");
     expect(m.dbBenutzt).not.toHaveBeenCalled();
+  });
+});
+
+describe("forderungText", () => {
+  const u = (description: string | null) => forderungText({ kind: "earning", quelle: "uebertrag", description });
+  it("Übertrag: Beschreibung mit „Altsaldo“ am Anfang bleibt, wie sie ist", () => {
+    expect(u("Altsaldo bis 01.12.2026")).toBe("Altsaldo bis 01.12.2026");
+    expect(u("  altsaldo bis 01.12.2026 (zu viel gezahlt) ")).toBe("altsaldo bis 01.12.2026 (zu viel gezahlt)");
+    expect(u("ALTSALDO")).toBe("ALTSALDO");
+  });
+  it("Übertrag: andere Beschreibung bekommt „Altsaldo: “, leere wird „Altsaldo“", () => {
+    expect(u("Lohn 2026-11-30")).toBe("Altsaldo: Lohn 2026-11-30");
+    expect(u("")).toBe("Altsaldo");
+    expect(u("   ")).toBe("Altsaldo");
+    expect(u(null)).toBe("Altsaldo");
+  });
+  it("sonst Beschreibung, ohne Beschreibung Lohn bzw. Auslage", () => {
+    expect(forderungText({ kind: "earning", quelle: "lohn", description: "Altsaldo-Lohn" })).toBe("Altsaldo-Lohn");
+    expect(forderungText({ kind: "earning", quelle: "lohn", description: null })).toBe("Lohn");
+    expect(forderungText({ kind: "reimbursement", quelle: "auslage", description: " " })).toBe("Auslage");
   });
 });

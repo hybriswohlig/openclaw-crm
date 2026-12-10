@@ -81,10 +81,16 @@ export async function zuordnungenSperren(tx: DbExecutor, ws: string, employeeIds
   for (const id of [...new Set(employeeIds)].sort()) await zuordnungSperren(tx, ws, id, firmaId);
 }
 
-/** Anzeigetext einer Forderung: Beschreibung, sonst Lohn/Auslage; Übertrag als „Altsaldo“. */
-function forderungText(r: { kind: string; quelle: string | null; description: string | null }): string {
+/**
+ * Anzeigetext einer Forderung: Beschreibung, sonst Lohn/Auslage; Übertrag als
+ * „Altsaldo“ (beginnt die Beschreibung schon mit „Altsaldo“, bleibt sie, wie sie ist).
+ */
+export function forderungText(r: { kind: string; quelle: string | null; description: string | null }): string {
   const beschreibung = r.description?.trim();
-  if (r.quelle === "uebertrag") return beschreibung ? `Altsaldo: ${beschreibung}` : "Altsaldo";
+  if (r.quelle === "uebertrag") {
+    if (!beschreibung) return "Altsaldo";
+    return beschreibung.toLocaleLowerCase("de").startsWith("altsaldo") ? beschreibung : `Altsaldo: ${beschreibung}`;
+  }
   return beschreibung || (r.kind === "reimbursement" ? "Auslage" : "Lohn");
 }
 

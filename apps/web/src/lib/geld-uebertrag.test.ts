@@ -8,11 +8,17 @@ import {
   saldenJe,
   saldenVergleichen,
   schluessel,
+  planCode,
+  planKanonisch,
+  stichtagGegenAltbuchungen,
   stichtagPruefen,
   uebertragPlanen,
   uebertragsZeilen,
   type AltZeile,
+  type PlanInhalt,
+  type UebertragVorhanden,
 } from "./geld-uebertrag";
+import { fehlerText, GeldStartFehler } from "../../scripts/geld-start";
 
 const K = "firma-k";
 const C = "firma-c";
@@ -23,6 +29,13 @@ const z = (employeeId: string, firmaId: string | null, kind: AltZeile["kind"], b
   kind,
   betrag,
   quelle,
+});
+
+const u = (employeeId: string, firmaId: string, kind: UebertragVorhanden["kind"], betrag: string): UebertragVorhanden => ({
+  employeeId,
+  firmaId,
+  kind,
+  betrag,
 });
 
 describe("betragCents / deltaCents", () => {
@@ -99,11 +112,72 @@ describe("uebertragPlanen", () => {
     expect(p.zuSchreiben).toEqual([{ employeeId: "f", firmaId: K, saldoCents: 1000 }]);
   });
 
-  it("schon übertragen wird übersprungen, auch mit Saldo ≠ 0", () => {
-    const p = uebertragPlanen([z("h", K, "earning", "80.00"), z("h", C, "earning", "5.00")], [{ employeeId: "h", firmaId: K }]);
+  it("schon übertragen, Altsaldo unverändert: still übersprungen, auch mit Saldo ≠ 0", () => {
+    const p = uebertragPlanen(
+      [z("h", K, "earning", "80.00"), z("h", C, "earning", "20.00"), z("h", C, "earning", "-20.00"), z("n", K, "earning", "5.00")],
+      [u("h", K, "earning", "80.00")],
+    );
     expect(p.schonUebertragen).toEqual([{ employeeId: "h", firmaId: K, saldoCents: 8000 }]);
-    expect(p.zuSchreiben).toEqual([{ employeeId: "h", firmaId: C, saldoCents: 500 }]);
-    expect(p.summenJeFirma).toEqual([{ firmaId: C, schuldCents: 500, vorschussCents: 0 }]);
+    expect(p.abweichungen).toEqual([]);
+    expect(p.zuSchreiben).toEqual([{ employeeId: "n", firmaId: K, saldoCents: 500 }]);
+    expect(p.ausgeglichen).toEqual([]);
+  });
+
+  it("schon übertragen als Vorschuss (payment): zählt mit Minus, gleich dem Altsaldo", () => {
+    const p = uebertragPlanen([z("v", K, "earning", "100.00"), z("v", K, "payment", "150.00")], [u("v", K, "payment", "50.00")]);
+    expect(p.schonUebertragen).toEqual([{ employeeId: "v", firmaId: K, saldoCents: -5000 }]);
+    expect(p.abweichungen).toEqual([]);
+    expect(p.zuSchreiben).toEqual([]);
+  });
+
+  it("Fall A: Altzeile nach dem Übertrag von 100 auf 120 € geändert: Abweichung 20 €, nichts geschrieben", () => {
+    const p = uebertragPlanen([z("a", K, "earning", "120.00")], [u("a", K, "earning", "100.00")]);
+    expect(p.zuSchreiben).toEqual([]);
+    expect(p.schonUebertragen).toEqual([]);
+    expect(p.abweichungen).toEqual([
+      {
+        employeeId: "a",
+        firmen: [{ firmaId: K, uebertragenCents: 10000, altCents: 12000, differenzCents: 2000 }],
+        gesamtUebertragenCents: 10000,
+        gesamtAltCents: 12000,
+      },
+    ]);
+  });
+
+  it("Fall B: Auftrag nach dem Übertrag zu einer anderen Firma: Abweichung bei beiden Firmen, kein zweiter Übertrag", () => {
+    // Übertrag 70 € bei C; die Altzeile ohne gespeicherte Firma hängt heute über den Auftrag an K.
+    const p = uebertragPlanen([z("b", K, "earning", "70.00")], [u("b", C, "earning", "70.00")]);
+    expect(p.zuSchreiben).toEqual([]);
+    expect(p.summenJeFirma).toEqual([]);
+    expect(p.abweichungen).toEqual([
+      {
+        employeeId: "b",
+        firmen: [
+          { firmaId: C, uebertragenCents: 7000, altCents: 0, differenzCents: -7000 },
+          { firmaId: K, uebertragenCents: 0, altCents: 7000, differenzCents: 7000 },
+        ].sort((x, y) => x.firmaId.localeCompare(y.firmaId)),
+        gesamtUebertragenCents: 7000,
+        gesamtAltCents: 7000,
+      },
+    ]);
+  });
+
+  it("Übertrag bei einer Firma, neuer nie übertragener Altsaldo bei einer anderen: blockiert, nichts geschrieben", () => {
+    const p = uebertragPlanen([z("c", K, "earning", "80.00"), z("c", C, "earning", "5.00")], [u("c", K, "earning", "80.00")]);
+    expect(p.zuSchreiben).toEqual([]);
+    expect(p.schonUebertragen).toEqual([]);
+    expect(p.abweichungen).toHaveLength(1);
+    expect(p.abweichungen[0].firmen).toEqual(
+      [
+        { firmaId: K, uebertragenCents: 8000, altCents: 8000, differenzCents: 0 },
+        { firmaId: C, uebertragenCents: 0, altCents: 500, differenzCents: 500 },
+      ].sort((x, y) => x.firmaId.localeCompare(y.firmaId)),
+    );
+  });
+
+  it("stornierter Übertrag zählt nicht (der Aufrufer gibt nur aktive Zeilen): Person wird neu geplant", () => {
+    const p = uebertragPlanen([z("s", K, "earning", "30.00")], []);
+    expect(p.zuSchreiben).toEqual([{ employeeId: "s", firmaId: K, saldoCents: 3000 }]);
   });
 
   it("Cent exakt: 0,10 + 0,20 = 0,30, keine Gleitkomma-Reste", () => {
@@ -217,5 +291,85 @@ describe("fehlendeGeldorte", () => {
     ]);
     expect(r.da.map((s) => `${s.firmaId}:${s.name}`)).toEqual([`${K}:Bankkonto FINOM`, `${K}:PayPal`]);
     expect(r.fehlt.map((s) => `${s.firmaId}:${s.name}`)).toEqual([`${C}:Barkasse Ceylan`, `${C}:PayPal`]);
+  });
+});
+
+describe("stichtagGegenAltbuchungen", () => {
+  it("Stichtag am oder nach der jüngsten Altbuchung: in Ordnung", () => {
+    expect(stichtagGegenAltbuchungen("2026-12-01", ["2026-10-15", "2026-12-01", "2026-11-30"])).toBeNull();
+    expect(stichtagGegenAltbuchungen("2026-12-10", ["2026-10-15"])).toBeNull();
+    expect(stichtagGegenAltbuchungen("2026-12-10", [])).toBeNull();
+  });
+  it("Stichtag vor der jüngsten Altbuchung: Abbruch mit Datum", () => {
+    expect(stichtagGegenAltbuchungen("2026-12-01", ["2026-10-15", "2026-12-08", "2026-11-30"])).toBe(
+      "Der Stichtag liegt vor der jüngsten Altbuchung (08.12.2026). Bitte ohne STICHTAG starten oder ein späteres Datum wählen.",
+    );
+  });
+  it("ohne STICHTAG (heute) und Altbuchung in der Zukunft: eigener Text", () => {
+    expect(stichtagGegenAltbuchungen("2026-12-10", ["2026-12-24"], false)).toContain("Der Stichtag (heute) liegt vor der jüngsten Altbuchung (24.12.2026).");
+  });
+});
+
+describe("planCode", () => {
+  const basis: PlanInhalt = {
+    ws: "ws-1",
+    stichtag: "2026-12-01",
+    ohneUebertrag: false,
+    geldorte: [
+      { firmaId: K, name: "PayPal", art: "paypal", liegtBeiText: null, startDatum: "2026-12-10" },
+      { firmaId: C, name: "Barkasse Ceylan", art: "bar", liegtBeiText: null, startDatum: "2026-12-10" },
+    ],
+    einstellungen: [{ firmaId: K, cents: 1500 }],
+    paare: [
+      { employeeId: "a", firmaId: K, saldoCents: 5030 },
+      { employeeId: "b", firmaId: K, saldoCents: -5000 },
+    ],
+  };
+  const code = planCode(basis);
+
+  it("10 Hex-Zeichen, gleiche Daten gleicher Code, Reihenfolge egal", () => {
+    expect(code).toMatch(/^[0-9a-f]{10}$/);
+    expect(planCode(structuredClone(basis))).toBe(code);
+    expect(planCode({ ...basis, geldorte: [...basis.geldorte].reverse(), paare: [...basis.paare].reverse() })).toBe(code);
+  });
+
+  it("jede Änderung ergibt einen anderen Code", () => {
+    const andere = [
+      { ...basis, paare: [{ ...basis.paare[0], saldoCents: 5031 }, basis.paare[1]] },
+      { ...basis, stichtag: "2026-12-02" },
+      { ...basis, geldorte: [...basis.geldorte, { firmaId: K, name: "Dario privat", art: "inhaber", liegtBeiText: null, startDatum: "2026-12-10" }] },
+      { ...basis, geldorte: basis.geldorte.map((g) => ({ ...g, startDatum: "2026-12-11" })) },
+      { ...basis, einstellungen: [] },
+      { ...basis, ohneUebertrag: true },
+      { ...basis, ws: "ws-2" },
+      { ...basis, paare: [basis.paare[0], { ...basis.paare[1], firmaId: C }] },
+      { ...basis, paare: [basis.paare[0]] },
+    ];
+    for (const a of andere) expect(planCode(a)).not.toBe(code);
+  });
+
+  it("OHNE_UEBERTRAG: Paare zählen nicht, Art und Beschreibung der Zeilen sind drin", () => {
+    expect(planCode({ ...basis, ohneUebertrag: true })).toBe(planCode({ ...basis, ohneUebertrag: true, paare: [] }));
+    expect(planKanonisch(basis)).toContain('"payment",-5000,"korrektur"');
+    expect(planKanonisch(basis)).toContain("Altsaldo bis 01.12.2026");
+  });
+});
+
+describe("fehlerText", () => {
+  it("unerwarteter Fehler: nur Text und Code, keine Verbindungsdaten", () => {
+    const err = Object.assign(new Error("relation \"geldorte\" does not exist"), {
+      code: "42P01",
+      connection: { host: "geheim.example", password: "pw-geheim", url: "postgres://u:pw-geheim@geheim.example/db" },
+      query: "select 1",
+    });
+    const t = fehlerText(err);
+    expect(t).toBe('ABBRUCH: unerwarteter Fehler, nichts weiter geschrieben. relation "geldorte" does not exist (Code 42P01)');
+    expect(t).not.toContain("geheim");
+  });
+  it("bekannter Fehler, Objekt ohne Text, kein Objekt", () => {
+    expect(fehlerText(new GeldStartFehler("Nichts geschrieben."))).toBe("ABBRUCH: Nichts geschrieben.");
+    expect(fehlerText({ connection: { password: "pw-geheim" } })).toBe("ABBRUCH: unerwarteter Fehler, nichts weiter geschrieben. ohne Fehlertext");
+    expect(fehlerText("postgres://u:pw-geheim@h/db")).not.toContain("geheim");
+    expect(fehlerText({ message: "x", code: { password: "pw" } })).toBe("ABBRUCH: unerwarteter Fehler, nichts weiter geschrieben. x");
   });
 });

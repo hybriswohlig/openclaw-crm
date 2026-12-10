@@ -16,7 +16,12 @@
  *
  * Das Paar ändert keinen Saldo, in keinem Zeitraum und bei keiner Firma.
  * Gerechnet wird in ganzen Cent.
+ *
+ * Wer schon einen aktiven Übertrag hat (bei irgendeiner Firma), bekommt nie
+ * einen zweiten. Stimmt sein heutiger Altsaldo nicht mehr mit dem Übertrag
+ * überein, ist das eine Abweichung, die von Hand geklärt werden muss.
  */
+import { createHash } from "node:crypto";
 import { ledgerDelta, type EmployeeLedgerKind } from "./employee-ledger";
 import { euroZuCent } from "./kosten-aufteilen";
 
@@ -54,11 +59,32 @@ export interface FirmenSumme {
   vorschussCents: number;
 }
 
+/** Eine Firma einer Person mit Abweichung seit dem Übertrag. */
+export interface AbweichungFirma {
+  firmaId: string;
+  /** Übertragen (aktive `uebertrag`-Zeilen, earning plus, payment minus). */
+  uebertragenCents: number;
+  /** Altsaldo heute (Zeilen ohne `quelle`, Firma wie im Plan). */
+  altCents: number;
+  /** altCents − uebertragenCents. */
+  differenzCents: number;
+}
+
+export interface Abweichung {
+  employeeId: string;
+  /** Alle Firmen der Person mit Übertrag oder Altsaldo, nach firmaId. */
+  firmen: AbweichungFirma[];
+  gesamtUebertragenCents: number;
+  gesamtAltCents: number;
+}
+
 export interface UebertragPlan {
-  /** Saldo ≠ 0 und noch nicht übertragen: wird geschrieben. */
+  /** Saldo ≠ 0, Person ohne jeden aktiven Übertrag: wird geschrieben. */
   zuSchreiben: UebertragPosten[];
-  /** Schon übertragen (aktive `uebertrag`-Zeile vorhanden): wird übersprungen. */
+  /** Schon übertragen, Altsaldo gleich dem Übertrag: wird still übersprungen. */
   schonUebertragen: UebertragPosten[];
+  /** Person mit Übertrag, deren Altsaldo heute davon abweicht: nichts schreiben, von Hand klären. */
+  abweichungen: Abweichung[];
   /** Saldo genau 0: nichts zu tun. */
   ausgeglichen: UebertragPosten[];
   /** Altzeilen ohne Firma je Person: werden nicht geschrieben. */
@@ -123,15 +149,46 @@ export function stichtagPruefen(roh: string | undefined | null, heute: string): 
 }
 
 /**
- * Plan aus allen Zeilen des Workspace. Nur Zeilen ohne `quelle` zählen zum
- * Altsaldo. `schon`: Person und Firma mit aktiver `uebertrag`-Zeile.
+ * Prüft den Stichtag gegen die jüngste Altbuchung: liegt er davor, stimmt der
+ * Text „Altsaldo bis …“ nicht. Gibt die Fehlermeldung zurück, sonst null.
+ * `gesetzt`: STICHTAG kam aus der Umgebung (sonst ist er heute).
  */
-export function uebertragPlanen(
-  zeilen: readonly AltZeile[],
-  schon: Iterable<{ employeeId: string; firmaId: string }>,
-): UebertragPlan {
-  const erledigt = new Set<string>();
-  for (const s of schon) erledigt.add(schluessel(s.employeeId, s.firmaId));
+export function stichtagGegenAltbuchungen(stichtag: string, altDaten: Iterable<string>, gesetzt = true): string | null {
+  let juengste: string | null = null;
+  for (const d of altDaten) if (juengste === null || d > juengste) juengste = d;
+  if (juengste === null || stichtag >= juengste) return null;
+  return gesetzt
+    ? `Der Stichtag liegt vor der jüngsten Altbuchung (${deDatum(juengste)}). Bitte ohne STICHTAG starten oder ein späteres Datum wählen.`
+    : `Der Stichtag (heute) liegt vor der jüngsten Altbuchung (${deDatum(juengste)}). Diese Altbuchung mit Datum in der Zukunft bitte zuerst prüfen.`;
+}
+
+/** Aktive `uebertrag`-Zeile (nicht storniert), Firma wie gespeichert. */
+export interface UebertragVorhanden {
+  employeeId: string;
+  firmaId: string | null;
+  kind: EmployeeLedgerKind;
+  betrag: string;
+}
+
+/**
+ * Plan aus allen Zeilen des Workspace. Nur Zeilen ohne `quelle` zählen zum
+ * Altsaldo. `schon`: aktive `uebertrag`-Zeilen.
+ *
+ * Person ohne Übertrag: je Firma ein Paar (Saldo ≠ 0). Person mit Übertrag
+ * (bei irgendeiner Firma): nie ein zweites Paar. Je Firma der Person (aus
+ * Altsaldo und Übertrag) muss der heutige Altsaldo gleich dem übertragenen
+ * Betrag sein; eine Firma mit Altsaldo ≠ 0 ohne Übertrag zählt als 0
+ * übertragen. Weicht eine Firma ab, steht die Person unter `abweichungen`,
+ * sonst still unter `schonUebertragen`.
+ */
+export function uebertragPlanen(zeilen: readonly AltZeile[], schon: Iterable<UebertragVorhanden>): UebertragPlan {
+  const uebertragen = new Map<string, number>();
+  const mitUebertrag = new Set<string>();
+  for (const s of schon) {
+    const k = schluessel(s.employeeId, s.firmaId);
+    uebertragen.set(k, (uebertragen.get(k) ?? 0) + deltaCents(s.kind, s.betrag));
+    mitUebertrag.add(s.employeeId);
+  }
 
   const mitFirma = new Map<string, UebertragPosten>();
   const ohne = new Map<string, OhneFirmaPosten>();
@@ -158,10 +215,39 @@ export function uebertragPlanen(
   const schonUebertragen: UebertragPosten[] = [];
   const ausgeglichen: UebertragPosten[] = [];
   for (const p of alle) {
-    if (erledigt.has(schluessel(p.employeeId, p.firmaId))) schonUebertragen.push(p);
-    else if (p.saldoCents === 0) ausgeglichen.push(p);
+    if (mitUebertrag.has(p.employeeId)) continue;
+    if (p.saldoCents === 0) ausgeglichen.push(p);
     else zuSchreiben.push(p);
   }
+
+  // Personen mit Übertrag: je Firma vergleichen.
+  const abweichungen: Abweichung[] = [];
+  for (const emp of [...mitUebertrag].sort()) {
+    const firmen = new Set<string>();
+    for (const k of [...mitFirma.keys(), ...uebertragen.keys()]) {
+      const [e, f] = [k.slice(0, k.indexOf("|")), k.slice(k.indexOf("|") + 1)];
+      if (e === emp) firmen.add(f);
+    }
+    const liste: AbweichungFirma[] = [...firmen].sort().map((f) => {
+      const k = schluessel(emp, f === "" ? null : f);
+      const altCents = mitFirma.get(k)?.saldoCents ?? 0;
+      const uebertragenCents = uebertragen.get(k) ?? 0;
+      return { firmaId: f, uebertragenCents, altCents, differenzCents: altCents - uebertragenCents };
+    });
+    if (liste.some((f) => f.differenzCents !== 0)) {
+      abweichungen.push({
+        employeeId: emp,
+        firmen: liste,
+        gesamtUebertragenCents: liste.reduce((s, f) => s + f.uebertragenCents, 0),
+        gesamtAltCents: liste.reduce((s, f) => s + f.altCents, 0),
+      });
+    } else {
+      for (const f of liste) {
+        if (f.uebertragenCents !== 0) schonUebertragen.push({ employeeId: emp, firmaId: f.firmaId, saldoCents: f.altCents });
+      }
+    }
+  }
+  schonUebertragen.sort(ordnung);
 
   const summen = new Map<string, FirmenSumme>();
   for (const p of zuSchreiben) {
@@ -174,6 +260,7 @@ export function uebertragPlanen(
   return {
     zuSchreiben,
     schonUebertragen,
+    abweichungen,
     ausgeglichen,
     ohneFirma: [...ohne.values()].sort((a, b) => a.employeeId.localeCompare(b.employeeId)),
     summenJeFirma: [...summen.values()].sort((a, b) => a.firmaId.localeCompare(b.firmaId)),
@@ -240,4 +327,32 @@ export function fehlendeGeldorte<T extends { firmaId: string; name: string }>(
   const out = { fehlt: [] as T[], da: [] as T[] };
   for (const s of soll) (da.has(`${s.firmaId}|${geldortNameKey(s.name)}`) ? out.da : out.fehlt).push(s);
   return out;
+}
+
+/** Alles, was ein Schreiblauf schreiben würde; daraus wird der Plan-Code. */
+export interface PlanInhalt {
+  ws: string;
+  stichtag: string;
+  ohneUebertrag: boolean;
+  geldorte: { firmaId: string; name: string; art: string; liegtBeiText: string | null; startDatum: string }[];
+  einstellungen: { firmaId: string; cents: number }[];
+  /** Geplante Paare (bei OHNE_UEBERTRAG werden sie nicht geschrieben und zählen nicht). */
+  paare: UebertragPosten[];
+}
+
+/** Kanonische Form (sortiert, feste Reihenfolge der Felder), ohne Zufall. */
+export function planKanonisch(p: PlanInhalt): string {
+  const geldorte = p.geldorte
+    .map((g) => [g.firmaId, g.name, g.art, g.liegtBeiText, g.startDatum] as const)
+    .sort((a, b) => `${a[0]}|${a[1]}`.localeCompare(`${b[0]}|${b[1]}`));
+  const einstellungen = p.einstellungen.map((e) => [e.firmaId, e.cents] as const).sort((a, b) => a[0].localeCompare(b[0]));
+  const paare = (p.ohneUebertrag ? [] : p.paare)
+    .map((x) => [x.employeeId, x.firmaId, x.saldoCents, uebertragsZeilen(x, p.stichtag).map((z) => [z.kind, z.betragCents, z.quelle, z.beschreibung])] as const)
+    .sort((a, b) => `${a[0]}|${a[1]}`.localeCompare(`${b[0]}|${b[1]}`));
+  return JSON.stringify({ v: 1, ws: p.ws, stichtag: p.stichtag, ohneUebertrag: p.ohneUebertrag, geldorte, einstellungen, paare });
+}
+
+/** Plan-Code: die ersten 10 Hex-Zeichen von SHA-256 über die kanonische Form. */
+export function planCode(p: PlanInhalt): string {
+  return createHash("sha256").update(planKanonisch(p), "utf8").digest("hex").slice(0, 10);
 }
