@@ -27,8 +27,9 @@ describe.skipIf(!url)("Auszahlung auf Postgres", { timeout: 20_000 }, () => {
   const ocObj = randomUUID();
   const [firmaK, firmaC] = [randomUUID(), randomUUID()];
   const [bar, bankC, still, fremdOrt] = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
-  // a: 400 €, b: 600 €, v: reiner Vorschuss, c1..c3: Sammel, d: Fehler, o: Altzeilen, p: parallel.
-  const [a, b, v, c1, c2, c3, d, o, p] = Array.from({ length: 9 }, () => randomUUID());
+  // a: 400 €, b: 600 €, v: reiner Vorschuss, c1..c3: Sammel, d: Fehler, o: Altzeilen, p: parallel,
+  // q: Altzeile plus neuer Lohn, u: Übertrag-Forderung, w: Übertrag-Zahlung.
+  const [a, b, v, c1, c2, c3, d, o, p, q, u, w] = Array.from({ length: 12 }, () => randomUUID());
 
   const forderung = async (
     employee: string,
@@ -57,7 +58,7 @@ describe.skipIf(!url)("Auszahlung auf Postgres", { timeout: 20_000 }, () => {
     await sql`insert into workspaces (id, name, slug) values (${ws}, 'Auszahlung-Test', ${`t-${ws}`}), (${fremdWs}, 'Fremd', ${`t-${fremdWs}`})`;
     await sql`insert into objects (id, workspace_id, slug, singular_name, plural_name) values (${ocObj}, ${ws}, 'operating_companies', 'Firma', 'Firmen')`;
     await sql`insert into records (id, object_id) values (${firmaK}, ${ocObj}), (${firmaC}, ${ocObj})`;
-    const namen: [string, string][] = [[a, "Ali"], [b, "Bea"], [v, "Vera"], [c1, "Cem"], [c2, "Can"], [c3, "Cara"], [d, "Dana"], [o, "Olaf"], [p, "Paul"]];
+    const namen: [string, string][] = [[a, "Ali"], [b, "Bea"], [v, "Vera"], [c1, "Cem"], [c2, "Can"], [c3, "Cara"], [d, "Dana"], [o, "Olaf"], [p, "Paul"], [q, "Quirin"], [u, "Uwe"], [w, "Wanda"]];
     for (const [id, name] of namen) await sql`insert into employees (id, workspace_id, name, hourly_rate) values (${id}, ${ws}, ${name}, '20.00')`;
     await sql`insert into geldorte (id, workspace_id, operating_company_id, art, name, aktiv) values
       (${bar}, ${ws}, ${firmaK}, 'bar', 'Barkasse', true),
@@ -229,9 +230,9 @@ describe.skipIf(!url)("Auszahlung auf Postgres", { timeout: 20_000 }, () => {
     expect(await zuordnungen(r.ledgerId)).toEqual([[f, 4000]]);
   });
 
-  it("Altzeilen: alte Forderung zählt, alte Zahlung wird nie automatisch zugeordnet; Korrektur und Storno zählen nicht", async () => {
-    const alt = await forderung(o, "2025-03-01", "100.00", { quelle: null });
-    const auslage = await forderung(o, "2025-03-02", "20.00", { quelle: null, kind: "reimbursement" });
+  it("Altzeilen (quelle NULL) nehmen nicht teil: weder Forderung noch Zahlung; Korrektur und Storno zählen nicht", async () => {
+    await forderung(o, "2025-03-01", "100.00", { quelle: null });
+    await forderung(o, "2025-03-02", "20.00", { quelle: null, kind: "reimbursement" });
     const gegen = await forderung(o, "2026-12-02", "-70.00", { quelle: "korrektur" });
     await forderung(o, "2026-12-01", "70.00", { storniertVonId: gegen });
     await forderung(o, "2026-12-01", "40.00", { firma: firmaC });
@@ -240,18 +241,61 @@ describe.skipIf(!url)("Auszahlung auf Postgres", { timeout: 20_000 }, () => {
     await sql`insert into employee_ledger (id, workspace_id, employee_id, date, kind, amount, operating_company_id)
       values (${altZahlung}, ${ws}, ${o}, '2025-03-05', 'payment', '500.00', ${firmaK})`;
 
-    const offen = await svc.offeneForderungen(ws, o, firmaK);
-    expect(offen.map((f) => [f.id, f.offenCents, f.quelle])).toEqual([
-      [alt, 10000, null],
-      [auslage, 2000, null],
-    ]);
+    expect(await svc.offeneForderungen(ws, o, firmaK)).toEqual([]);
     expect(await svc.vorschussAnwenden(ws, o, firmaK)).toBe(0);
     expect(await sql`select id from ledger_zuordnungen where auszahlung_id = ${altZahlung}`).toHaveLength(0);
 
     // Neue Forderung nach dem Start: die alte Zahlung frisst sie nicht.
-    await forderung(o, "2026-12-03", "90.00");
+    const neu = await forderung(o, "2026-12-03", "90.00");
+    expect((await svc.offeneForderungen(ws, o, firmaK)).map((f) => [f.id, f.offenCents])).toEqual([[neu, 9000]]);
     expect(await svc.vorschussAnwenden(ws, o, firmaK)).toBe(0);
     expect(await sql`select id from ledger_zuordnungen where auszahlung_id = ${altZahlung}`).toHaveLength(0);
+  });
+
+  it("alter Lohn (100 €) und neuer Lohn (80 €): nur die 80 € sind offen, eine 80-€-Auszahlung wird ihr ganz zugeordnet", async () => {
+    await forderung(q, "2025-03-01", "100.00", { quelle: null });
+    const neu = await forderung(q, "2026-12-01", "80.00");
+    expect((await svc.offeneForderungen(ws, q, firmaK)).map((f) => [f.id, f.offenCents, f.quelle])).toEqual([[neu, 8000, "lohn"]]);
+    const r = await svc.auszahlungBuchen(ws, { employeeId: q, firmaId: firmaK, betragCents: 8000, datum: "2026-12-05", geldortId: bar }, null);
+    expect(r.vorschussCents).toBe(0);
+    expect(await zuordnungen(r.ledgerId)).toEqual([[neu, 8000]]);
+    expect(await svc.offeneForderungen(ws, q, firmaK)).toEqual([]);
+  });
+
+  it("Übertrag-Forderung (50 €) ist ein Altsaldo und wird als ältere Forderung zuerst zugeordnet", async () => {
+    const alt = await forderung(u, "2026-11-30", "50.00", { quelle: "uebertrag" });
+    // Gegenzeile des Übertrags (quelle korrektur) wird ignoriert.
+    await forderung(u, "2026-11-30", "-50.00", { quelle: "korrektur" });
+    const neu = await forderung(u, "2026-12-01", "80.00");
+    const offen = await svc.offeneForderungen(ws, u, firmaK);
+    expect(offen.map((f) => [f.id, f.offenCents, f.quelle])).toEqual([
+      [alt, 5000, "uebertrag"],
+      [neu, 8000, "lohn"],
+    ]);
+    expect(offen[0].text.startsWith("Altsaldo")).toBe(true);
+    expect(offen[0].text).toBe("Altsaldo: Lohn 2026-11-30");
+    const r = await svc.auszahlungBuchen(ws, { employeeId: u, firmaId: firmaK, betragCents: 6000, datum: "2026-12-05", geldortId: bar }, null);
+    expect(r.vorschussCents).toBe(0);
+    expect(await zuordnungen(r.ledgerId)).toEqual([
+      [alt, 5000],
+      [neu, 1000],
+    ]);
+    const liste = await svc.zuordnungenDerAuszahlung(ws, r.ledgerId);
+    expect(liste[0].text.startsWith("Altsaldo")).toBe(true);
+  });
+
+  it("Übertrag-Zahlung (30 €) ist ein Vorschuss-Rest: vorschussAnwenden ordnet 30 € einer neuen 80-€-Forderung zu", async () => {
+    const uz = randomUUID();
+    await sql`insert into employee_ledger (id, workspace_id, employee_id, date, kind, amount, operating_company_id, quelle)
+      values (${uz}, ${ws}, ${w}, '2026-11-30', 'payment', '30.00', ${firmaK}, 'uebertrag')`;
+    // Gegenzeile des Übertrags (quelle korrektur) bleibt außen vor.
+    await forderung(w, "2026-11-30", "-30.00", { quelle: "korrektur", kind: "payment" });
+    expect(await svc.vorschussAnwenden(ws, w, firmaK)).toBe(0);
+    const neu = await forderung(w, "2026-12-01", "80.00");
+    expect(await svc.vorschussAnwenden(ws, w, firmaK)).toBe(1);
+    expect(await zuordnungen(uz)).toEqual([[neu, 3000]]);
+    expect((await svc.offeneForderungen(ws, w, firmaK)).map((f) => [f.id, f.offenCents])).toEqual([[neu, 5000]]);
+    expect(await svc.vorschussAnwenden(ws, w, firmaK)).toBe(0);
   });
 
   it("zwei Auszahlungen gleichzeitig ordnen denselben offenen Betrag nur einmal zu", async () => {

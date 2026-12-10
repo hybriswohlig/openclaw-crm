@@ -90,7 +90,7 @@ export const employeeLedger = pgTable(
     /** Beleg / Rechnung als base64 data URL (z.B. Sprit-Quittung). */
     receiptFile: text("receipt_file"),
     /** Herkunft (Migration 0073); der Code prüft die Werte, Altzeilen bleiben null. */
-    quelle: text("quelle").$type<"lohn" | "spritgeld" | "auslage" | "auszahlung" | "vorschuss" | "korrektur">(),
+    quelle: text("quelle").$type<"lohn" | "spritgeld" | "auslage" | "auszahlung" | "vorschuss" | "korrektur" | "uebertrag">(),
     /** Rechenbasis der Zeile (z.B. Minuten und Sätze bei Lohn). */
     basis: jsonb("basis"),
     /** Gegenbuchung: diese Zeile wurde durch die genannte Zeile storniert. */

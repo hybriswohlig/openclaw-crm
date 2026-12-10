@@ -5,16 +5,19 @@
  * Forderungen verrechnet wird.
  *
  * Forderung: aktive `earning`/`reimbursement`-Zeile (nicht storniert, keine
- * Gegenzeile). Altzeilen ohne `quelle` zählen mit. Auszahlung: `payment`.
- * Automatisch verrechnet werden nur Auszahlungen aus diesem Ablauf
- * (`quelle` auszahlung/vorschuss); alte Zahlungen ohne `quelle` nie, sonst
- * würden Jahre alter Zahlungen den ersten neuen Lohn beliebig schlucken.
+ * Gegenzeile) mit `quelle` lohn/spritgeld/auslage oder `uebertrag` (Altsaldo).
+ * Auszahlung: `payment`. Altzeilen ohne `quelle` nehmen an der Zuordnung gar
+ * nicht teil, weder als Forderung noch als Zahlung: die Vorgeschichte kommt
+ * beim Livegang einmal als Übertragszeile je Person und Firma (`quelle`
+ * `uebertrag`) ins System. Automatisch verrechnet werden Auszahlungen aus
+ * diesem Ablauf (`quelle` auszahlung/vorschuss) und `uebertrag`-Zahlungen
+ * (Rest = Vorschuss). Gegenzeilen des Übertrags (`korrektur`) zählen nie.
  *
  * Alles, was offene Beträge liest und Zuordnungen schreibt, hält vorher eine
  * Transaktionssperre je Workspace, Person und Firma (`zuordnungSperren`).
  * Jede Abfrage ist auf den Workspace beschränkt.
  */
-import { and, asc, eq, inArray, isNull, ne, or, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { employeeLedger, ledgerZuordnungen } from "@/db/schema";
 import { centZuDezimal, euroZuCent } from "@/lib/kosten-aufteilen";
@@ -66,6 +69,13 @@ export async function zuordnungSperren(tx: DbExecutor, ws: string, employeeId: s
   await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`zuordnung:${ws}:${employeeId}:${firmaId}`}, 0))`);
 }
 
+/** Anzeigetext einer Forderung: Beschreibung, sonst Lohn/Auslage; Übertrag als „Altsaldo“. */
+function forderungText(r: { kind: string; quelle: string | null; description: string | null }): string {
+  const beschreibung = r.description?.trim();
+  if (r.quelle === "uebertrag") return beschreibung ? `Altsaldo: ${beschreibung}` : "Altsaldo";
+  return beschreibung || (r.kind === "reimbursement" ? "Auslage" : "Lohn");
+}
+
 /** Summe der Zuordnungen je Forderung bzw. je Auszahlung. */
 async function zugeordnetJe(ex: DbExecutor, ws: string, seite: "forderung" | "auszahlung", ids: string[]): Promise<Map<string, number>> {
   const out = new Map<string, number>();
@@ -82,8 +92,8 @@ async function zugeordnetJe(ex: DbExecutor, ws: string, seite: "forderung" | "au
 
 /**
  * Offene Forderungen einer Person bei einer Firma, älteste zuerst: aktive
- * Lohn-, Spritgeld- und Auslagezeilen (auch Altzeilen ohne `quelle`) mit
- * Betrag minus Zuordnungen > 0.
+ * Zeilen mit `quelle` lohn, spritgeld, auslage oder uebertrag (Altsaldo) mit
+ * Betrag minus Zuordnungen > 0. Altzeilen ohne `quelle` zählen nicht.
  */
 export async function offeneForderungen(ws: string, employeeId: string, firmaId: string, ex: DbExecutor = db): Promise<OffeneForderungZeile[]> {
   const rows = await ex
@@ -104,7 +114,7 @@ export async function offeneForderungen(ws: string, employeeId: string, firmaId:
         eq(employeeLedger.operatingCompanyId, firmaId),
         inArray(employeeLedger.kind, ["earning", "reimbursement"]),
         isNull(employeeLedger.storniertVonId),
-        or(isNull(employeeLedger.quelle), ne(employeeLedger.quelle, "korrektur"))
+        inArray(employeeLedger.quelle, ["lohn", "spritgeld", "auslage", "uebertrag"])
       )
     )
     .orderBy(asc(employeeLedger.date), asc(employeeLedger.createdAt), asc(employeeLedger.id));
@@ -126,7 +136,7 @@ export async function offeneForderungen(ws: string, employeeId: string, firmaId:
       id: r.id,
       datum: r.datum,
       offenCents,
-      text: r.description?.trim() || (r.kind === "reimbursement" ? "Auslage" : "Lohn"),
+      text: forderungText(r),
       dealId: r.dealId,
       quelle: r.quelle,
     });
@@ -244,7 +254,8 @@ export async function sammelAuszahlungBuchen(ws: string, e: SammelEingabe, _user
 /**
  * Unzugeordnete Reste der Auszahlungen dieser Person und Firma (älteste
  * zuerst) auf offene Forderungen (älteste zuerst) verteilen. Nur Auszahlungen
- * aus diesem Ablauf (`quelle` auszahlung/vorschuss); `quelle` bleibt dabei,
+ * aus diesem Ablauf (`quelle` auszahlung/vorschuss) und `uebertrag`-Zahlungen
+ * der Altdaten-Übernahme; Altzahlungen ohne `quelle` nie. `quelle` bleibt dabei,
  * wie sie ist. Gibt die Anzahl neuer Zuordnungen zurück. Mit `ex` läuft es in
  * der Transaktion des Aufrufers, sonst in einer eigenen.
  */
@@ -261,7 +272,7 @@ export async function vorschussAnwenden(ws: string, employeeId: string, firmaId:
           eq(employeeLedger.operatingCompanyId, firmaId),
           eq(employeeLedger.kind, "payment"),
           isNull(employeeLedger.storniertVonId),
-          inArray(employeeLedger.quelle, ["auszahlung", "vorschuss"])
+          inArray(employeeLedger.quelle, ["auszahlung", "vorschuss", "uebertrag"])
         )
       )
       .orderBy(asc(employeeLedger.date), asc(employeeLedger.createdAt), asc(employeeLedger.id));
@@ -303,6 +314,7 @@ export async function zuordnungenDerAuszahlung(
       forderungId: ledgerZuordnungen.forderungId,
       betragCents: ledgerZuordnungen.betragCents,
       kind: employeeLedger.kind,
+      quelle: employeeLedger.quelle,
       description: employeeLedger.description,
       dealId: employeeLedger.dealRecordId,
     })
@@ -313,7 +325,7 @@ export async function zuordnungenDerAuszahlung(
   return rows.map((r) => ({
     forderungId: r.forderungId,
     betragCents: r.betragCents,
-    text: r.description?.trim() || (r.kind === "reimbursement" ? "Auslage" : "Lohn"),
+    text: forderungText(r),
     dealId: r.dealId,
   }));
 }
