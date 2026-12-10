@@ -3,6 +3,7 @@ import { bestandCents } from "@/lib/geldorte";
 import {
   betragCentAus,
   bewegungenAus,
+  offeneLoehneAus,
   type AusgabeRoh,
   type AuszahlungRoh,
   type UmbuchungRoh,
@@ -227,5 +228,45 @@ describe("bewegungenAus", () => {
     expect(bestandCents({ id: "bar", ...start }, b)).toBe(-5000 - 8990 - 20000 + 20000 - 30000 + 1000);
     // Bank: +450 Zahlung, +300 Einzahlung
     expect(bestandCents({ id: "bank", ...start }, b)).toBe(45000 + 30000);
+  });
+});
+
+describe("offeneLoehneAus", () => {
+  const z = (employeeId: string, firmaId: string | null, deltaCents: number) => ({
+    employeeId,
+    firmaId,
+    deltaCents,
+  });
+
+  it("saldiert Buchung ohne Firma gegen Verdienst bei einer Firma", () => {
+    expect(offeneLoehneAus([z("ali", "K", 100000), z("ali", null, -100000)])).toBe(0);
+  });
+
+  it("ohne Null-Firma zaehlen nur positive Salden je Firma", () => {
+    expect(offeneLoehneAus([z("ali", "K", 7000), z("ali", "C", -5000)])).toBe(7000);
+  });
+
+  it("mit Null-Firma zaehlt der Gesamtsaldo der Person", () => {
+    expect(
+      offeneLoehneAus([z("ali", "K", 7000), z("ali", "C", -5000), z("ali", null, 1000)]),
+    ).toBe(3000);
+  });
+
+  it("negativer Gesamtsaldo wird auf 0 begrenzt", () => {
+    expect(offeneLoehneAus([z("ali", "K", -2000), z("ali", null, 500)])).toBe(0);
+  });
+
+  it("summiert ueber mehrere Personen", () => {
+    expect(
+      offeneLoehneAus([
+        z("ali", "K", 7000),
+        z("ali", "C", -5000),
+        z("mehmet", "K", 3000),
+      ]),
+    ).toBe(10000);
+  });
+
+  it("leere Liste ergibt 0", () => {
+    expect(offeneLoehneAus([])).toBe(0);
   });
 });

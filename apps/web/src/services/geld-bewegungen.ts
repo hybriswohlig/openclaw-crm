@@ -470,11 +470,40 @@ export async function ladeBewegungen(
 }
 
 /**
- * Offene Löhne: Saldo (Verdienst und Auslagen minus Auszahlungen und
- * Sachbezug, wie `listEmployeeSaldos`) je Person und Firma der Zeile; nur
- * positive Salden zählen, damit ein Vorschuss bei einer Firma keine Schuld
- * bei der anderen aufhebt.
+ * Offene Löhne aus Ledger-Zeilen (Delta mit Vorzeichen wie `ledgerDelta`).
+ * Je Person: Hat sie keine Zeile ohne Firma, zählen nur die positiven Salden
+ * je Firma (ein Vorschuss bei einer Firma hebt keine Schuld bei der anderen
+ * auf). Hat sie eine Zeile ohne Firma (ältere freie Buchung), lässt sich
+ * diese keiner Firma zuordnen; dann zählt der Gesamtsaldo der Person, nicht
+ * unter 0.
  */
+export function offeneLoehneAus(
+  zeilen: { employeeId: string; firmaId: string | null; deltaCents: number }[],
+): number {
+  const personen = new Map<string, { firmen: Map<string, number>; ohneFirma: boolean }>();
+  for (const z of zeilen) {
+    let p = personen.get(z.employeeId);
+    if (!p) {
+      p = { firmen: new Map(), ohneFirma: false };
+      personen.set(z.employeeId, p);
+    }
+    if (z.firmaId === null) p.ohneFirma = true;
+    const key = z.firmaId ?? "";
+    p.firmen.set(key, (p.firmen.get(key) ?? 0) + z.deltaCents);
+  }
+  let summe = 0;
+  for (const p of personen.values()) {
+    const salden = [...p.firmen.values()];
+    if (p.ohneFirma) {
+      summe += Math.max(0, salden.reduce((a, b) => a + b, 0));
+    } else {
+      for (const s of salden) if (s > 0) summe += s;
+    }
+  }
+  return summe;
+}
+
+/** Offene Löhne des Workspace aus `employee_ledger` (siehe `offeneLoehneAus`). */
 async function offeneLoehneCents(ws: string): Promise<number> {
   const rows = await db
     .select({
@@ -485,14 +514,13 @@ async function offeneLoehneCents(ws: string): Promise<number> {
     })
     .from(employeeLedger)
     .where(eq(employeeLedger.workspaceId, ws));
-  const salden = new Map<string, number>();
-  for (const r of rows) {
-    const key = `${r.employeeId}|${r.firmaId ?? ""}`;
-    salden.set(key, (salden.get(key) ?? 0) + ledgerDelta(r.kind, betragCentAus(r.amount)));
-  }
-  let summe = 0;
-  for (const s of salden.values()) if (s > 0) summe += s;
-  return summe;
+  return offeneLoehneAus(
+    rows.map((r) => ({
+      employeeId: r.employeeId,
+      firmaId: r.firmaId,
+      deltaCents: ledgerDelta(r.kind, betragCentAus(r.amount)),
+    })),
+  );
 }
 
 /** `GET /api/v1/geld/uebersicht`. */
