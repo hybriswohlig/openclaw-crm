@@ -220,7 +220,7 @@ function GeldortZeile({
                 aria-busy={s.laeuft || undefined}
                 onClick={() => aktivSetzen(true)}
               >
-                {s.laeuft ? "Speichert …" : TEXT.geldAktivieren}
+                {s.laeuft ? "Wird gespeichert …" : TEXT.geldAktivieren}
               </GlassButton>
             )}
           </div>
@@ -462,7 +462,7 @@ function GeldortFormular({
           {TEXT.geldAbbrechen}
         </GlassButton>
         <GlassButton type="submit" size="sm" disabled={laeuft || knopfAus} aria-busy={laeuft || undefined}>
-          {laeuft ? "Speichert …" : knopf}
+          {laeuft ? "Wird gespeichert …" : knopf}
         </GlassButton>
       </div>
     </form>

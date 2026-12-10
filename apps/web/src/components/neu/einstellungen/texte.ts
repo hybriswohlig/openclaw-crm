@@ -76,7 +76,7 @@ export const RUECKFRAGE: Record<RueckfrageArt, RueckfrageText> = {
   },
   geldortStilllegen: {
     titel: "Geldort stilllegen?",
-    text: "Stillgelegte Geldorte bleiben in alten Buchungen sichtbar, lassen sich aber nicht mehr auswählen.",
+    text: "Stillgelegte Geldorte bleiben in alten Buchungen und im Filter sichtbar, lassen sich aber für neue Buchungen nicht mehr auswählen.",
     knopf: "Stilllegen",
   },
 };

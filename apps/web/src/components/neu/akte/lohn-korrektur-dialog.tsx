@@ -145,7 +145,7 @@ export function LohnKorrekturDialog({
                 disabled={laeuft}
                 onClick={() => void senden({ aktion: "stornieren", ledgerId: z.id }, `${was} storniert.`)}
               >
-                {laeuft ? "Läuft" : "Ja, stornieren"}
+                {laeuft ? "Wird storniert …" : "Ja, stornieren"}
               </GlassButton>
             </div>
           </div>
@@ -220,7 +220,7 @@ export function LohnKorrekturDialog({
                 Abbrechen
               </GlassButton>
               <GlassButton type="submit" disabled={laeuft}>
-                {laeuft ? "Speichert" : "Speichern"}
+                {laeuft ? "Wird gespeichert …" : "Speichern"}
               </GlassButton>
             </div>
           </form>

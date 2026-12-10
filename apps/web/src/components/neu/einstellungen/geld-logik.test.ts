@@ -163,7 +163,7 @@ describe("Spritgeld", () => {
 describe("Texte", () => {
   it("Rückfrage Stilllegen mit dem festen Satz, ohne Gedankenstrich", () => {
     expect(RUECKFRAGE.geldortStilllegen.text).toBe(
-      "Stillgelegte Geldorte bleiben in alten Buchungen sichtbar, lassen sich aber nicht mehr auswählen.",
+      "Stillgelegte Geldorte bleiben in alten Buchungen und im Filter sichtbar, lassen sich aber für neue Buchungen nicht mehr auswählen.",
     );
     expect(TEXT.geldStartHinweis).toBe("Der Bestand zählt alle Bewegungen ab dem Startdatum.");
     const alle = Object.entries(TEXT)

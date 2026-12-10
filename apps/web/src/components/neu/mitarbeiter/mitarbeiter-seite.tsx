@@ -124,8 +124,8 @@ export function MitarbeiterSeite({ transporter }: { transporter?: React.ReactNod
             </span>
           ) : null}
           {saldo !== 0 ? (
-            <span className="ma-saldo" data-vorzeichen={Math.sign(saldo)}>
-              <span className="sr-only">Saldo </span>
+            <span className="ma-saldo" data-vorzeichen={Math.sign(saldo)} title="Saldo über beide Firmen">
+              <span className="sr-only">Saldo über beide Firmen </span>
               {euroText(saldo)}
             </span>
           ) : null}

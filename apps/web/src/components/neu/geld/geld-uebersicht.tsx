@@ -8,10 +8,11 @@ import { bestandAnzeige, orteNachFirma } from "./geld-logik";
 
 /**
  * Reiter „Übersicht“: je Firma ein Panel mit einer Karte je Geldort (Name,
- * Art, „liegt bei …“, Bestand groß; Inhaber im Minus als „Firma schuldet dir
- * X“). Klick auf eine Karte zeigt die Bewegungen dieses Orts. Darunter die
- * Kennzahlen „Offene Löhne“ und „Schuld an Inhaber“ (immer über alle Firmen,
- * so liefert sie die Route). `daten` null: Ladebild.
+ * Art, „liegt bei …“, Bestand groß; Inhaber im Minus als „Firma schuldet
+ * <Geldort> X“). Klick auf eine Karte zeigt die Bewegungen dieses Orts.
+ * Darunter die Kennzahlen „Offen an Mitarbeiter“ und „Schuld an Inhaber“
+ * (immer über alle Firmen, so liefert sie die Route). Texte neutral, das Büro
+ * liest mit. `daten` null: Ladebild.
  */
 export function GeldUebersichtAnsicht({
   daten,
@@ -54,7 +55,7 @@ export function GeldUebersichtAnsicht({
             {firma
               ? "Für diese Firma gibt es noch keinen Geldort. "
               : "Noch keine Geldorte angelegt. "}
-            Leg Bankkonto, Barkasse und Co. unter <Link href="/app/einstellungen">Einstellungen</Link> an, dann siehst du hier, wo euer Geld liegt.
+            Geldorte legt ein Admin unter <Link href="/app/einstellungen#geld">Einstellungen › Geld</Link> an.
           </p>
         </GlassPanel>
       ) : (
@@ -91,27 +92,25 @@ export function GeldUebersichtAnsicht({
 
       <ul className="gs-kennzahlen" aria-label="Kennzahlen">
         <li className="gs-kennzahl">
-          <span className="gs-kennzahl-titel">Offene Löhne</span>
+          <span className="gs-kennzahl-titel">Offen an Mitarbeiter</span>
           <b className="gs-kennzahl-wert">{euroText(daten.offeneLoehneCents)}</b>
           <span className="gs-kennzahl-hinweis">
+            Lohn, Spritgeld, Auslagen und Altsaldo, je Person und Firma.
+            {firma ? " Über alle Firmen." : null}{" "}
             {daten.offeneLoehneCents > 0 ? (
-              <>
-                Noch an Mitarbeiter zu zahlen.{" "}
-                <button type="button" className="gs-link-knopf" onClick={onBezahlen}>
-                  Jetzt bezahlen
-                </button>
-              </>
+              <button type="button" className="gs-link-knopf" onClick={onBezahlen}>
+                Jetzt bezahlen
+              </button>
             ) : (
-              "Alle Löhne sind bezahlt."
+              "Alles bezahlt."
             )}
-            {firma ? " Über alle Firmen." : null}
           </span>
         </li>
         <li className="gs-kennzahl" data-ton={schuld > 0 ? "gold" : undefined}>
           <span className="gs-kennzahl-titel">Schuld an Inhaber</span>
           <b className="gs-kennzahl-wert">{euroText(schuld)}</b>
           <span className="gs-kennzahl-hinweis">
-            {schuld > 0 ? "Das hast du privat ausgelegt. Zurück geht es per Umbuchung." : "Die Firma schuldet dir nichts."}
+            {schuld > 0 ? "Privat ausgelegt. Zurück geht es per Umbuchung „Rückzahlung an Inhaber“." : "Nichts privat ausgelegt."}
             {firma ? " Über alle Firmen." : null}
           </span>
         </li>

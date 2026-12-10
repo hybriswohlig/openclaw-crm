@@ -2,7 +2,7 @@
 
 import "@/styles/neu-akte-dock.css";
 
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { toast } from "sonner";
 import { GlassButton } from "@/components/glassyui/glass-button";
 import {
@@ -81,6 +81,8 @@ export function ZahlungDialog({
   const [geldortId, setGeldortId] = useState("");
   const [ortBearbeitet, setOrtBearbeitet] = useState(false);
   const beschaeftigt = speichert || meldungLaeuft !== null;
+  // Gegen Doppelklick: der Zustand kommt erst mit dem nächsten Rendern an (sonst zwei Zahlungen).
+  const sperre = useRef(false);
 
   // Geldorte einmal laden; ein Fehler blendet das Feld nur aus.
   useEffect(() => {
@@ -106,17 +108,25 @@ export function ZahlungDialog({
   }, [restCent, betragBearbeitet]);
 
   async function meldung(eventId: string, aktion: "bestaetigen" | "verwerfen") {
+    if (sperre.current) return;
+    sperre.current = true;
     setMeldungLaeuft(eventId);
-    const { neuLaden } = await meldungBearbeiten(dealId, eventId, aktion);
-    if (neuLaden) await onNeuLaden();
-    setMeldungLaeuft(null);
+    try {
+      const { neuLaden } = await meldungBearbeiten(dealId, eventId, aktion);
+      if (neuLaden) await onNeuLaden();
+    } finally {
+      sperre.current = false;
+      setMeldungLaeuft(null);
+    }
   }
 
   async function speichern(e: React.FormEvent) {
     e.preventDefault();
+    if (sperre.current) return;
     const cent = eurosToCents(betrag);
     if (!/^\d{4}-\d{2}-\d{2}$/.test(datum)) return setFehler("Bitte ein Datum wählen.");
     if (cent === null || cent <= 0) return setFehler("Bitte einen Betrag größer 0 eingeben, etwa 1.980,00.");
+    sperre.current = true;
     setFehler(null);
     setSpeichert(true);
     const r = await apiAufruf<{ id: string }>(
@@ -132,9 +142,13 @@ export function ZahlungDialog({
         ...(orte.length > 0 && geldortId ? { geldortId } : {}),
       })
     );
-    setSpeichert(false);
-    if (!r.ok) return setFehler(r.message);
+    if (!r.ok) {
+      sperre.current = false;
+      setSpeichert(false);
+      return setFehler(r.message);
+    }
     toast.success(kaution ? "Kaution gespeichert." : "Zahlung gespeichert.");
+    // Bis der Dialog zu ist gesperrt lassen: ein Klick während des Neuladens buchte sonst ein zweites Mal.
     await onNeuLaden();
     onSchliessen();
   }
@@ -222,6 +236,7 @@ export function ZahlungDialog({
               <select
                 className="lg-input"
                 value={geldortId}
+                disabled={speichert}
                 onChange={(e) => {
                   setOrtBearbeitet(true);
                   setGeldortId(e.target.value);
@@ -249,8 +264,8 @@ export function ZahlungDialog({
             <GlassButton type="button" variant="ghost" onClick={onSchliessen} disabled={beschaeftigt}>
               Abbrechen
             </GlassButton>
-            <GlassButton type="submit" disabled={beschaeftigt}>
-              {speichert ? "Speichert" : "Speichern"}
+            <GlassButton type="submit" disabled={beschaeftigt} aria-busy={speichert || undefined}>
+              {speichert ? "Wird gespeichert …" : "Speichern"}
             </GlassButton>
           </div>
         </form>

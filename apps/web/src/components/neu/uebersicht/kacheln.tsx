@@ -3,6 +3,9 @@ import type { UebersichtAntwort } from "@/lib/einstellungen-uebersicht";
 import { LAGEKARTE_LINK } from "@/components/neu/heute/heute-logik";
 import { euro, monatLang, vergleichText } from "./uebersicht-logik";
 
+/** Offener Rest und „ohne Rechnung“ stehen im Reiter „Kundengeld“ der Seite Geld. */
+const KUNDENGELD_LINK = "/app/kasse?reiter=kundengeld";
+
 function Kachel({ titel, wert, zeilen, href }: { titel: string; wert: string; zeilen: (string | null)[]; href?: string }) {
   const inhalt = (
     <>
@@ -44,13 +47,13 @@ export function Kacheln({ a }: { a: UebersichtAntwort }) {
         titel="Offener Rest"
         wert={euro(a.offen.rest.cent)}
         zeilen={[`${a.offen.rest.anzahl} ${a.offen.rest.anzahl === 1 ? "Auftrag" : "Aufträge"}`, a.offen.rest.unbekannt > 0 ? `${a.offen.rest.unbekannt} Betrag offen` : null]}
-        href="/app/kasse"
+        href={KUNDENGELD_LINK}
       />
       <Kachel
         titel="Durchgeführt ohne Rechnung"
         wert={String(a.offen.ohneRechnung.anzahl)}
         zeilen={[a.offen.ohneRechnung.cent > 0 ? `${euro(a.offen.ohneRechnung.cent)} Auftragswert` : null]}
-        href="/app/kasse"
+        href={KUNDENGELD_LINK}
       />
       <Kachel
         titel="Abschlussquote 12 Monate"

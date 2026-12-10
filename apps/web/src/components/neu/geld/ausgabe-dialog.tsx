@@ -309,7 +309,7 @@ function Formular({
           Abbrechen
         </GlassButton>
         <GlassButton type="submit" disabled={beschaeftigt || belegLaeuft} aria-busy={beschaeftigt || undefined}>
-          {beschaeftigt ? "Speichert …" : "Speichern"}
+          {beschaeftigt ? "Wird gespeichert …" : "Speichern"}
         </GlassButton>
       </div>
     </form>

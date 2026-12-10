@@ -17,7 +17,7 @@ import { berlinDateString } from "@/lib/berlin-date";
 import { eurosToCents } from "@/lib/work-ui";
 import { alleOrteLaden, umbuchungBuchen, useGeldStamm, type GeldStamm } from "./geld-api";
 import { OrtAuswahl, StammHinweis } from "./geld-felder";
-import { UMBUCHUNG_HILFE, UMBUCHUNG_WAHL, umbuchungVorbelegung, type UmbuchungWahl } from "./geld-logik";
+import { umbuchungHilfe, UMBUCHUNG_WAHL, umbuchungVorbelegung, type UmbuchungWahl } from "./geld-logik";
 
 const AUSSEN = "außerhalb (Einlage oder Entnahme)";
 
@@ -170,7 +170,7 @@ function Formular({
             </option>
           ))}
         </select>
-        <span className="akte-dialog-hilfe">{UMBUCHUNG_HILFE[art]}</span>
+        <span className="akte-dialog-hilfe">{umbuchungHilfe(art, nach)}</span>
       </label>
       <div className="akte-dialog-zeile">
         <label className="akte-dialog-feld">
@@ -214,6 +214,7 @@ function Formular({
         <textarea
           className="lg-input lg-textarea"
           rows={2}
+          maxLength={500}
           value={notiz}
           onChange={(e) => setNotiz(e.target.value)}
           placeholder={art === "sonstiges" ? "Worum geht es?" : "Optional"}
@@ -231,7 +232,7 @@ function Formular({
           Abbrechen
         </GlassButton>
         <GlassButton type="submit" disabled={beschaeftigt} aria-busy={beschaeftigt || undefined}>
-          {beschaeftigt ? "Bucht …" : "Buchen"}
+          {beschaeftigt ? "Wird gebucht …" : "Buchen"}
         </GlassButton>
       </div>
     </form>

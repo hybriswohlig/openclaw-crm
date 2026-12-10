@@ -10,6 +10,7 @@ import { GlassButton } from "@/components/glassyui/glass-button";
 import { GlassSegmentedControl, GlassSegmentedControlItem } from "@/components/glassyui/glass-segmented-control";
 import { seitentitel } from "@/components/neu/nav-config";
 import { usePortalZiel } from "@/components/neu/portal-ziel";
+import { useNavZaehler } from "@/hooks/use-nav-zaehler";
 import type { GeldUebersicht } from "@/lib/geldorte";
 import { AusgabeDialog } from "./ausgabe-dialog";
 import { BezahlenDialog } from "./bezahlen-dialog";
@@ -43,7 +44,8 @@ function seitenUrl(reiter: GeldReiter, geldort: string | null): string {
  * /app/kasse, Titel „Geld“ (P1a, Task 10): Kopf mit Firmenfilter, drei Reiter
  * „Übersicht“ (Geldorte je Firma mit Bestand, offene Löhne, Schuld an den
  * Inhaber), „Bewegungen“ (gefilterte Liste, Auszahlungen aufklappbar) und
- * „Kundengeld“ (die übergebene Kasse, Firma aus diesem Kopf). Reiter und
+ * „Kundengeld“ (die übergebene Kasse, Firma aus diesem Kopf; am Reiter die
+ * Zahl der wartenden Einträge wie in der Leiste). Reiter und
  * Geldortfilter stehen in der Adresse (`?reiter=`, `?geldort=`). Ausgabe,
  * Mitarbeiter bezahlen und Umbuchung öffnen ihre Dialoge; danach laden
  * Bestände und Bewegungen neu.
@@ -62,6 +64,8 @@ export function GeldSeite({ kundengeld }: { kundengeld: React.ReactNode }) {
   const [stand, setStand] = useState(0);
   const lauf = useRef(0);
   const reiterKnoepfe = useRef<(HTMLButtonElement | null)[]>([]);
+  // Derselbe Zähler wie „Geld“ in der Leiste (Kundengeld, das auf euch wartet): steht am Reiter, damit man die Einträge findet.
+  const kundengeldZahl = useNavZaehler()?.kasse ?? 0;
 
   const laden = useCallback(async (still = false) => {
     const dieser = ++lauf.current;
@@ -177,6 +181,12 @@ export function GeldSeite({ kundengeld }: { kundengeld: React.ReactNode }) {
               onKeyDown={(e) => reiterTaste(e, i)}
             >
               {REITER_TITEL[r]}
+              {r === "kundengeld" && kundengeldZahl > 0 ? (
+                <span className="gs-reiter-zahl">
+                  <span className="sr-only">, wartet: </span>
+                  {kundengeldZahl}
+                </span>
+              ) : null}
             </button>
           ))}
         </div>
