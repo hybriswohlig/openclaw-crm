@@ -1,10 +1,11 @@
 /**
  * GET  /api/v1/geld/orte → alle Geldorte des Workspace (auch inaktive).
  * POST /api/v1/geld/orte → neuen Geldort anlegen (nie Art `person`, die entsteht
- * bei Bedarf). Nur-Lese-Schlüssel: 403.
+ * bei Bedarf). Nur-Lese-Schlüssel: 403. Anlegen nur mit Admin-Rolle (wie die
+ * Einstellungen); lesen dürfen alle, die Bezahl- und Zahlungsdialoge brauchen die Liste.
  */
 import { NextRequest } from "next/server";
-import { badRequest, forbidden, getAuthContext, isReadOnlyApiKey, success, unauthorized } from "@/lib/api-utils";
+import { badRequest, forbidden, getAuthContext, isReadOnlyApiKey, requireAdmin, success, unauthorized } from "@/lib/api-utils";
 import { mitarbeiterImWorkspace } from "@/services/einsatz-personen";
 import { geldortAnlegen, listeGeldorte } from "@/services/geldorte";
 import { betriebsfirmaImWorkspace } from "@/services/kasse";
@@ -22,6 +23,8 @@ export async function POST(req: NextRequest) {
   const ctx = await getAuthContext(req);
   if (!ctx) return unauthorized(req);
   if (isReadOnlyApiKey(ctx)) return forbidden("Nur-Lese-Schlüssel darf keine Geldorte anlegen.");
+  const denied = requireAdmin(ctx);
+  if (denied) return denied;
 
   let body: unknown;
   try {
