@@ -299,9 +299,15 @@ describe.skipIf(!url)("Lohn auf Postgres", { timeout: 20_000 }, () => {
 
     expect(await svc.lohnErneutBuchen(ws, dealBezahlt, cem, "u1")).toEqual({ gebucht: true });
     const neu = await svc.ladeLohnZeilen(ws, dealBezahlt);
+    // Die Reste der Auszahlungen aus dem Korrektur-Test (150 € und 50 €, nach den Stornos frei)
+    // verrechnet die neue Lohnzeile sofort als Vorschuss; fürs Spritgeld bleibt nichts.
     expect(neu.map((z) => [z.quelle, z.betragCents, z.offenCents])).toEqual([
-      ["lohn", 20000, 20000],
+      ["lohn", 20000, 0],
       ["spritgeld", 2000, 2000],
+    ]);
+    expect(neu[0].bezahlt.map((b) => [b.datum, b.betragCents])).toEqual([
+      ["2026-12-03", 15000],
+      ["2026-12-04", 5000],
     ]);
     const alle = await lohnZeilen(cem, dealBezahlt);
     const aktiveLohn = alle.filter((z) => z.quelle === "lohn" && z.storniert_von_id === null);
@@ -325,7 +331,8 @@ describe.skipIf(!url)("Lohn auf Postgres", { timeout: 20_000 }, () => {
     expect(await svc.lohnGeprueft(ws, aliZeile.id)).toBe(true);
 
     const [danach] = await lohnZeilen(ali, deal1);
-    expect(danach).toMatchObject({ id: aliZeile.id, amount: "108.33", pruefen: null, storniert_von_id: null });
+    expect(danach).toMatchObject({ id: aliZeile.id, amount: "108.33", pruefen: "OK", storniert_von_id: null });
+    expect((await svc.ladeLohnZeilen(ws, deal1)).find((z) => z.id === aliZeile.id)?.pruefen).toBeNull();
     expect(await anzahl()).toBe(vorher);
     expect((await svc.ladePruefliste(ws)).some((p) => p.ledgerId === aliZeile.id)).toBe(false);
 
@@ -335,5 +342,20 @@ describe.skipIf(!url)("Lohn auf Postgres", { timeout: 20_000 }, () => {
     expect(await svc.lohnGeprueft(ws, storniert.id)).toBe(false);
     const [still] = await sql`select pruefen from employee_ledger where id = ${storniert.id}`;
     expect(still.pruefen).toBe("ABWEICHUNG");
+  });
+
+  it("geprüft bleibt: ein neuer Lauf mit weiter abweichenden Zeiten markiert die Zeile nicht wieder", async () => {
+    const [vorher] = await lohnZeilen(ali, deal1);
+    expect(vorher.pruefen).toBe("OK");
+    await sql`insert into employee_time_entries (id, workspace_id, deal_record_id, employee_id, date, start_at, end_at, break_minutes) values
+      (${randomUUID()}, ${ws}, ${deal1}, ${ali}, '2026-12-01', '2026-12-01 18:00', '2026-12-01 19:30', 0)`;
+    const r = await svc.lohnFuerAuftragBuchen(ws, deal1, null);
+    expect(r.gebucht).toBe(0);
+    expect(r.uebersprungen.some((p) => p.employeeId === ali)).toBe(false);
+
+    const [danach] = await lohnZeilen(ali, deal1);
+    expect(danach).toMatchObject({ id: vorher.id, amount: "108.33", pruefen: "OK" });
+    expect((await svc.ladeLohnZeilen(ws, deal1)).find((z) => z.id === vorher.id)?.pruefen).toBeNull();
+    expect((await svc.ladePruefliste(ws)).some((p) => p.ledgerId === vorher.id)).toBe(false);
   });
 });

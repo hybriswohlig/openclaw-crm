@@ -8,7 +8,7 @@
  * höchstens eine aktive Lohn- bzw. Spritgeldzeile (Teilindizes aus 0073).
  * Jede Abfrage ist auf den Workspace beschränkt.
  */
-import { and, asc, desc, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNotNull, isNull, ne, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { employeeLedger, employeeTimeEntries, employees, geldorte, ledgerZuordnungen, lohnEinstellungen, objects, records } from "@/db/schema";
 import { berlinDateString } from "@/lib/berlin-date";
@@ -17,6 +17,7 @@ import { centZuDezimal } from "@/lib/kosten-aufteilen";
 import { lohnRechnen, stundenBetragCents, type LohnBasis } from "@/lib/lohn";
 import { dealTerminLesen, teamLohnLesen, type TeamLohnZeile } from "./einsatz";
 import type { DbExecutor } from "./einsatz-personen";
+import { vorschussAnwenden, zuordnungSperren } from "./auszahlung";
 import { resolveDealOperatingCompany } from "./financial";
 import { ladeDealKopf } from "./kalkulations-ansicht-db";
 
@@ -49,6 +50,9 @@ export const PRUEF_TAGE = 60;
 
 /** Mögliche Werte der Spalte `pruefen` (NICHT_GEBUCHT steht nie in einer Zeile). */
 const GRUENDE: ReadonlySet<string> = new Set(["KEINE_ZEITEN", "KEIN_SATZ", "ABWEICHUNG", "NEUE_ZEITEN", "STORNIERT"]);
+
+/** `pruefen`-Wert nach „Geprüft, passt“: nichts zu prüfen, und neue Zeiten markieren die Zeile nicht mehr. */
+export const PRUEFEN_OK = "OK";
 
 export type LohnFehlerCode = "NICHT_GEFUNDEN" | "SCHON_STORNIERT" | "NICHT_KORRIGIERBAR" | "BETRAG_UNGUELTIG";
 
@@ -184,8 +188,10 @@ async function lohnZeileEinfuegen(
       where: sql.raw(`quelle = 'lohn' AND storniert_von_id IS NULL`),
     })
     .returning({ id: employeeLedger.id });
-  // Task 7 hängt hier `vorschussAnwenden(ws, employeeId, k.firmaId, tx)` an (neue Forderung).
-  return neu.length > 0;
+  if (neu.length === 0) return false;
+  // Neue Forderung: offenen Vorschuss dieser Person und Firma verrechnen.
+  if (k.firmaId) await vorschussAnwenden(ws, employeeId, k.firmaId, tx);
+  return true;
 }
 
 /** Neue Spritgeldzeile, höchstens eine aktive je Person und Auftrag. true, wenn eingefügt. */
@@ -209,8 +215,10 @@ async function spritgeldEinfuegen(tx: DbExecutor, ws: string, dealId: string, em
       where: sql.raw(`quelle = 'spritgeld' AND storniert_von_id IS NULL`),
     })
     .returning({ id: employeeLedger.id });
-  // Task 7 hängt hier `vorschussAnwenden(ws, employeeId, k.firmaId, tx)` an (neue Forderung).
-  return neu.length > 0;
+  if (neu.length === 0) return false;
+  // Neue Forderung: offenen Vorschuss dieser Person und Firma verrechnen.
+  if (k.firmaId) await vorschussAnwenden(ws, employeeId, k.firmaId, tx);
+  return true;
 }
 
 /**
@@ -267,7 +275,8 @@ export async function lohnFuerAuftragBuchen(
 
       if (aktiv) {
         // Korrigierte Zeilen (ersetzt_id) hat das Büro festgelegt; neue Zeiten ändern daran nichts.
-        if (r.ok && aktiv.ersetztId === null && zuCent(aktiv.amount) !== r.betragCents) {
+        // „Geprüft“ (PRUEFEN_OK) bleibt geprüft, auch wenn die Zeiten weiter abweichen.
+        if (r.ok && aktiv.ersetztId === null && aktiv.pruefen !== PRUEFEN_OK && zuCent(aktiv.amount) !== r.betragCents) {
           if (aktiv.pruefen !== "NEUE_ZEITEN") {
             await tx
               .update(employeeLedger)
@@ -336,14 +345,16 @@ export async function lohnErneutBuchen(
 }
 
 /**
- * „Geprüft, passt“: setzt `pruefen` einer aktiven Lohn- oder Spritgeldzeile
- * zurück. Nur die Markierung, der Betrag bleibt; darum keine Gegenzeile.
- * true, wenn eine aktive Zeile dieses Workspace getroffen wurde.
+ * „Geprüft, passt“: setzt `pruefen` einer aktiven Lohn- oder Spritgeldzeile auf
+ * `PRUEFEN_OK`. Leser behandeln das wie „nichts zu prüfen“, und ein späterer
+ * Lauf markiert die Zeile nicht wieder mit NEUE_ZEITEN. Nur die Markierung, der
+ * Betrag bleibt; darum keine Gegenzeile. true, wenn eine aktive Zeile dieses
+ * Workspace getroffen wurde.
  */
 export async function lohnGeprueft(ws: string, ledgerId: string): Promise<boolean> {
   const rows = await db
     .update(employeeLedger)
-    .set({ pruefen: null, updatedAt: new Date() })
+    .set({ pruefen: PRUEFEN_OK, updatedAt: new Date() })
     .where(
       and(
         eq(employeeLedger.id, ledgerId),
@@ -361,8 +372,9 @@ export async function lohnGeprueft(ws: string, ledgerId: string): Promise<boolea
  * markieren, bei `neu` eine Ersatzzeile anlegen und die Zuordnungen der alten
  * Zeile umhängen (älteste Auszahlung zuerst), soweit der neue Betrag reicht.
  * Den Rest kürzen bzw. entfernen: die Auszahlung behält dann einen
- * unzugeordneten Rest (Vorschuss). Einzige Stelle, die `ledger_zuordnungen`
- * ändert. Läuft in der Transaktion des Aufrufers.
+ * unzugeordneten Rest (Vorschuss), den `vorschussAnwenden` am Ende mit anderen
+ * offenen Forderungen verrechnet. Einzige Stelle, die Zuordnungen umhängt oder
+ * löscht (neue legt services/auszahlung.ts an). Läuft in der Transaktion des Aufrufers.
  */
 async function gegenbuchen(
   tx: DbExecutor,
@@ -370,6 +382,16 @@ async function gegenbuchen(
   ledgerId: string,
   neu: { betragCents: number; basis: LohnBasis } | null
 ): Promise<string | null> {
+  // Erst Person und Firma lesen und die Zuordnungssperre nehmen, dann die Zeile sperren:
+  // gleiche Reihenfolge wie bei Auszahlungen, so ordnet keine gleichzeitige Auszahlung
+  // auf die Zeile zu, die hier gerade storniert wird.
+  const [kopf] = await tx
+    .select({ employeeId: employeeLedger.employeeId, firmaId: employeeLedger.operatingCompanyId })
+    .from(employeeLedger)
+    .where(and(eq(employeeLedger.id, ledgerId), eq(employeeLedger.workspaceId, ws)))
+    .limit(1);
+  if (!kopf) throw new LohnFehler("NICHT_GEFUNDEN");
+  if (kopf.firmaId) await zuordnungSperren(tx, ws, kopf.employeeId, kopf.firmaId);
   const [alt] = await tx
     .select()
     .from(employeeLedger)
@@ -422,8 +444,6 @@ async function gegenbuchen(
         ersetztId: alt.id,
       })
       .returning({ id: employeeLedger.id });
-    // Task 7 hängt hier `vorschussAnwenden(ws, alt.employeeId, alt.operatingCompanyId, tx)` an (neue Forderung),
-    // aber erst nach dem Umhängen der Zuordnungen unten, sonst würde die Ersatzzeile doppelt bedient.
     neuId = ersatz.id;
   }
 
@@ -446,6 +466,10 @@ async function gegenbuchen(
       await tx.delete(ledgerZuordnungen).where(and(eq(ledgerZuordnungen.id, z.id), eq(ledgerZuordnungen.workspaceId, ws)));
     }
   }
+  // Erst nach dem Umhängen: freigewordene Reste (Korrektur nach unten, Storno) und der
+  // noch offene Teil einer Ersatzzeile werden mit offenem Vorschuss verrechnet. Vorher
+  // würde die Ersatzzeile doppelt bedient.
+  if (alt.operatingCompanyId) await vorschussAnwenden(ws, alt.employeeId, alt.operatingCompanyId, tx);
   return neuId;
 }
 
@@ -536,7 +560,7 @@ export async function ladeLohnZeilen(ws: string, dealId: string): Promise<LohnZe
       quelle: r.quelle as "lohn" | "spritgeld",
       betragCents,
       basis: (r.basis ?? null) as LohnBasis | null,
-      pruefen: r.pruefen,
+      pruefen: r.pruefen === PRUEFEN_OK ? null : r.pruefen,
       offenCents: betragCents - bezahlt.reduce((s, z) => s + z.betragCents, 0),
       bezahlt,
     };
@@ -567,6 +591,7 @@ export async function ladePruefliste(ws: string, jetzt: Date = new Date()): Prom
         eq(employeeLedger.workspaceId, ws),
         isNull(employeeLedger.storniertVonId),
         isNotNull(employeeLedger.pruefen),
+        ne(employeeLedger.pruefen, PRUEFEN_OK),
         isNotNull(employeeLedger.dealRecordId),
         inArray(employeeLedger.quelle, ["lohn", "spritgeld"])
       )
