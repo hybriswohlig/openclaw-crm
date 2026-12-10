@@ -54,4 +54,12 @@ export async function markiereDurchgefuehrt(input: {
   } catch (err) {
     console.error("[durchgefuehrt] nachZahlung fehlgeschlagen:", err);
   }
+
+  // Lohn P1a: automatischer Lohn je Teammitglied. Fehler brechen den Stufenwechsel nie.
+  try {
+    const { lohnFuerAuftragBuchen } = await import("./lohn");
+    await lohnFuerAuftragBuchen(input.workspaceId, input.recordId, input.updatedBy);
+  } catch (err) {
+    console.error("[durchgefuehrt] Lohn fehlgeschlagen:", err);
+  }
 }

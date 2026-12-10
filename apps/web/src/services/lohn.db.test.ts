@@ -1,0 +1,257 @@
+import { randomUUID } from "node:crypto";
+import postgres from "postgres";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+
+/**
+ * Lohn buchen, korrigieren, stornieren und „Zu prüfen“ gegen eine
+ * Wegwerf-Datenbank mit Migration 0073. Nur mit EINSATZ_TEST_DATABASE_URL
+ * (nie die Anwendungsdatenbank).
+ */
+const url = process.env.EINSATZ_TEST_DATABASE_URL;
+
+const h = vi.hoisted(() => ({ client: null as null | { end: (o?: { timeout?: number }) => Promise<void> } }));
+
+vi.mock("@/db", async () => {
+  const { drizzle } = await import("drizzle-orm/postgres-js");
+  const pg = (await import("postgres")).default;
+  const schema = await import("@/db/schema");
+  const client = pg(process.env.EINSATZ_TEST_DATABASE_URL ?? "postgres://ungenutzt@127.0.0.1:1/x", { max: 4, onnotice: () => {} });
+  h.client = client;
+  return { db: drizzle(client, { schema }) };
+});
+vi.mock("./einsatz-geo", () => ({ anfahrtenLaden: async () => [] }));
+
+describe.skipIf(!url)("Lohn auf Postgres", { timeout: 20_000 }, () => {
+  let sql: postgres.Sql;
+  let svc: typeof import("./lohn");
+  let einsatz: typeof import("./einsatz");
+  const ws = randomUUID();
+  const fremdWs = randomUUID();
+  const [ocObj, dealObj] = [randomUUID(), randomUUID()];
+  const [aName, aFirma, aDatum, aStufe] = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+  const [stDone, stBooked] = [randomUUID(), randomUUID()];
+  const firmaK = randomUUID();
+  const [deal1, deal2, dealAlt, dealOffen] = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+  // Ali Stunden mit Stempel, Bea Pauschale (Override) und gefahren, Cem Pauschale 200 €, Dana ohne Zeiten, Emil unbestätigt.
+  const [ali, bea, cem, dana, emil] = [randomUUID(), randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+
+  const lohnZeilen = async (employee: string, deal: string) =>
+    (await sql`select id, quelle, amount::text as amount, storniert_von_id, ersetzt_id, pruefen, date::text as date, description
+      from employee_ledger where workspace_id = ${ws} and employee_id = ${employee} and deal_record_id = ${deal}
+      order by created_at, id`) as postgres.RowList<postgres.Row[]>;
+
+  beforeAll(async () => {
+    sql = postgres(url!, { max: 1, onnotice: () => {} });
+    await sql`insert into workspaces (id, name, slug) values (${ws}, 'Lohn-Test', ${`t-${ws}`}), (${fremdWs}, 'Fremd', ${`t-${fremdWs}`})`;
+    await sql`insert into objects (id, workspace_id, slug, singular_name, plural_name) values
+      (${ocObj}, ${ws}, 'operating_companies', 'Firma', 'Firmen'), (${dealObj}, ${ws}, 'deals', 'Deal', 'Deals')`;
+    await sql`insert into attributes (id, object_id, slug, title, type) values
+      (${aName}, ${dealObj}, 'name', 'Name', 'text'),
+      (${aFirma}, ${dealObj}, 'operating_company', 'Firma', 'record_reference'),
+      (${aDatum}, ${dealObj}, 'move_date', 'Umzug', 'date'),
+      (${aStufe}, ${dealObj}, 'stage', 'Stufe', 'status')`;
+    await sql`insert into statuses (id, attribute_id, title, stage_category) values
+      (${stDone}, ${aStufe}, 'Durchgeführt', 'done_unpaid'), (${stBooked}, ${aStufe}, 'Gebucht', 'booked')`;
+    await sql`insert into records (id, object_id) values (${firmaK}, ${ocObj})`;
+    const deals: [string, string, string, string][] = [
+      [deal1, "Umzug Meier", "2026-12-01", stDone],
+      [deal2, "Umzug Schulz", "2026-12-02", stDone],
+      [dealAlt, "Umzug Alt", "2026-08-01", stDone],
+      [dealOffen, "Umzug Offen", "2026-12-03", stBooked],
+    ];
+    for (const [id, name, datum, stufe] of deals) {
+      await sql`insert into records (id, object_id) values (${id}, ${dealObj})`;
+      await sql`insert into record_values (id, record_id, attribute_id, text_value, referenced_record_id, date_value) values
+        (${randomUUID()}, ${id}, ${aName}, ${name}, null, null),
+        (${randomUUID()}, ${id}, ${aFirma}, null, ${firmaK}, null),
+        (${randomUUID()}, ${id}, ${aDatum}, null, null, ${datum}),
+        (${randomUUID()}, ${id}, ${aStufe}, ${stufe}, null, null)`;
+    }
+    await sql`insert into deal_workflow_state (record_id, stage_entered_at) values
+      (${deal1}, now()), (${deal2}, now()), (${dealAlt}, now() - interval '90 days'), (${dealOffen}, now())`;
+    await sql`insert into employees (id, workspace_id, name, hourly_rate, rate_work_cents, rate_drive_cents, lohnart, pauschale_cents) values
+      (${ali}, ${ws}, 'Ali', '20.00', 2000, 1500, 'stunden', null),
+      (${bea}, ${ws}, 'Bea', '20.00', 2000, 1500, 'pauschale', 8000),
+      (${cem}, ${ws}, 'Cem', '20.00', 2000, 1500, 'pauschale', 20000),
+      (${dana}, ${ws}, 'Dana', '20.00', 2000, 1500, 'stunden', null),
+      (${emil}, ${ws}, 'Emil', '20.00', 2000, 1500, 'stunden', null)`;
+    await sql`insert into deal_employees (id, deal_record_id, employee_id, planned_drive_minutes, planned_work_minutes, confirmed_at, pauschale_override_cents, ist_gefahren) values
+      (gen_random_uuid()::text, ${deal1}, ${ali}, 60, 300, now(), null, false),
+      (gen_random_uuid()::text, ${deal1}, ${bea}, null, null, now(), 9000, true),
+      (gen_random_uuid()::text, ${deal1}, ${dana}, null, null, now(), null, false),
+      (gen_random_uuid()::text, ${deal1}, ${emil}, 60, 300, null, null, false),
+      (gen_random_uuid()::text, ${deal2}, ${cem}, null, null, now(), null, false),
+      (gen_random_uuid()::text, ${dealAlt}, ${dana}, null, null, now(), null, false),
+      (gen_random_uuid()::text, ${dealOffen}, ${dana}, null, null, now(), null, false)`;
+    // 08:00–12:00 mit 30 Pause und 13:00–15:10 → 340 Minuten.
+    await sql`insert into employee_time_entries (id, workspace_id, deal_record_id, employee_id, date, start_at, end_at, break_minutes) values
+      (${randomUUID()}, ${ws}, ${deal1}, ${ali}, '2026-12-01', '2026-12-01 08:00', '2026-12-01 12:00', 30),
+      (${randomUUID()}, ${ws}, ${deal1}, ${ali}, '2026-12-01', '2026-12-01 13:00', '2026-12-01 15:10', 0)`;
+    await sql`insert into lohn_einstellungen (operating_company_id, workspace_id, spritgeld_cents) values (${firmaK}, ${ws}, 2000)`;
+    svc = await import("./lohn");
+    einsatz = await import("./einsatz");
+  });
+
+  afterAll(async () => {
+    if (sql) {
+      await sql`delete from ledger_zuordnungen where workspace_id in (${ws}, ${fremdWs})`;
+      await sql`delete from employee_ledger where workspace_id in (${ws}, ${fremdWs})`;
+      await sql`delete from geldorte where workspace_id in (${ws}, ${fremdWs})`;
+      await sql`delete from workspaces where id in (${ws}, ${fremdWs})`;
+      await sql.end({ timeout: 5 });
+    }
+    await h.client?.end({ timeout: 5 });
+  });
+
+  it("bucht je Person genau eine Lohnzeile, auch beim zweiten Lauf", async () => {
+    const r1 = await svc.lohnFuerAuftragBuchen(ws, deal1, "u1");
+    expect(r1.gebucht).toBe(3); // Ali Lohn, Bea Lohn, Bea Spritgeld
+    expect(r1.uebersprungen).toEqual([
+      { dealId: deal1, dealName: "Umzug Meier", employeeId: dana, employeeName: "Dana", grund: "KEINE_ZEITEN", ledgerId: null },
+    ]);
+    const r2 = await svc.lohnFuerAuftragBuchen(ws, deal1, "u1");
+    expect(r2.gebucht).toBe(0);
+
+    // Ali: 340 Stempelminuten, Fahrt 60 → 280 × 20 €/h + 60 × 15 €/h = 93,33 + 15,00.
+    const a = await lohnZeilen(ali, deal1);
+    expect(a.map((z) => [z.quelle, z.amount, z.date, z.description, z.pruefen])).toEqual([["lohn", "108.33", "2026-12-01", "Lohn Umzug Meier", null]]);
+    const b = await lohnZeilen(bea, deal1);
+    expect(b.map((z) => [z.quelle, z.amount, z.description]).sort()).toEqual([
+      ["lohn", "90.00", "Lohn Umzug Meier"],
+      ["spritgeld", "20.00", "Spritgeld Umzug Meier"],
+    ]);
+    expect(await lohnZeilen(dana, deal1)).toHaveLength(0);
+    expect(await lohnZeilen(emil, deal1)).toHaveLength(0);
+    const [firma] = await sql`select distinct operating_company_id from employee_ledger where workspace_id = ${ws} and deal_record_id = ${deal1}`;
+    expect(firma.operating_company_id).toBe(firmaK);
+
+    // Fremder Workspace bucht nichts.
+    expect(await svc.lohnFuerAuftragBuchen(fremdWs, deal1, null)).toEqual({ gebucht: 0, uebersprungen: [] });
+  });
+
+  it("neue Zeiten markieren die Zeile nur, ohne sie zu ändern", async () => {
+    await sql`insert into employee_time_entries (id, workspace_id, deal_record_id, employee_id, date, start_at, end_at, break_minutes) values
+      (${randomUUID()}, ${ws}, ${deal1}, ${ali}, '2026-12-01', '2026-12-01 16:00', '2026-12-01 17:00', 0)`;
+    const r = await svc.lohnFuerAuftragBuchen(ws, deal1, null);
+    expect(r.gebucht).toBe(0);
+    const [zeile] = await lohnZeilen(ali, deal1);
+    expect(r.uebersprungen.find((p) => p.employeeId === ali)).toMatchObject({ grund: "NEUE_ZEITEN", ledgerId: zeile.id });
+    expect(zeile).toMatchObject({ amount: "108.33", pruefen: "NEUE_ZEITEN" });
+  });
+
+  it("Korrektur: Gegenzeile, Ersatz, Zuordnungen umgehängt und gekürzt", async () => {
+    // Zwei Läufe gleichzeitig: der Teilindex lässt nur eine Zeile zu (ON CONFLICT DO NOTHING).
+    const parallel = await Promise.all([svc.lohnFuerAuftragBuchen(ws, deal2, null), svc.lohnFuerAuftragBuchen(ws, deal2, null)]);
+    expect(parallel.map((r) => r.gebucht).sort()).toEqual([0, 1]);
+    const [alt, ...mehr] = await lohnZeilen(cem, deal2);
+    expect(mehr).toHaveLength(0);
+    expect(alt.amount).toBe("200.00");
+
+    const bar = randomUUID();
+    await sql`insert into geldorte (id, workspace_id, operating_company_id, art, name) values (${bar}, ${ws}, ${firmaK}, 'bar', 'Barkasse')`;
+    const [p1, p2] = [randomUUID(), randomUUID()];
+    await sql`insert into employee_ledger (id, workspace_id, employee_id, date, kind, amount, operating_company_id, quelle, geldort_id) values
+      (${p1}, ${ws}, ${cem}, '2026-12-03', 'payment', '150.00', ${firmaK}, 'auszahlung', ${bar}),
+      (${p2}, ${ws}, ${cem}, '2026-12-04', 'payment', '50.00', ${firmaK}, 'auszahlung', ${bar})`;
+    await sql`insert into ledger_zuordnungen (id, workspace_id, auszahlung_id, forderung_id, betrag_cents) values
+      (${randomUUID()}, ${ws}, ${p2}, ${alt.id}, 5000),
+      (${randomUUID()}, ${ws}, ${p1}, ${alt.id}, 15000)`;
+
+    await expect(svc.lohnKorrigieren(fremdWs, alt.id, { basis: { art: "pauschale", betragCents: 12000 } }, null)).rejects.toMatchObject({ code: "NICHT_GEFUNDEN" });
+    const { neuId } = await svc.lohnKorrigieren(ws, alt.id, { basis: { art: "pauschale", betragCents: 12000 } }, "u1");
+
+    const zeilen = await lohnZeilen(cem, deal2);
+    expect(zeilen).toHaveLength(3);
+    const gegen = zeilen.find((z) => z.quelle === "korrektur")!;
+    const altNeu = zeilen.find((z) => z.id === alt.id)!;
+    const neu = zeilen.find((z) => z.id === neuId)!;
+    expect(altNeu.storniert_von_id).toBe(gegen.id);
+    expect(gegen).toMatchObject({ amount: "-200.00", ersetzt_id: alt.id, storniert_von_id: null });
+    expect(neu).toMatchObject({ quelle: "lohn", amount: "120.00", ersetzt_id: alt.id, storniert_von_id: null, date: "2026-12-02" });
+    const summe = zeilen.reduce((s, z) => s + Math.round(Number(z.amount) * 100), 0);
+    expect(summe).toBe(12000);
+    const [saldo] = await sql`select sum(amount)::text as s from employee_ledger where workspace_id = ${ws} and employee_id = ${cem} and kind = 'earning'`;
+    expect(saldo.s).toBe("120.00");
+
+    // Älteste Auszahlung zuerst: 150 → auf 120 gekürzt und umgehängt, 50 entfernt (Rest Vorschuss).
+    const zuo = await sql`select auszahlung_id, forderung_id, betrag_cents from ledger_zuordnungen where workspace_id = ${ws} order by betrag_cents`;
+    expect(zuo.map((z) => [z.auszahlung_id, z.forderung_id, z.betrag_cents])).toEqual([[p1, neuId, 12000]]);
+
+    const liste = await svc.ladeLohnZeilen(ws, deal2);
+    expect(liste).toEqual([
+      {
+        id: neuId,
+        employeeId: cem,
+        employeeName: "Cem",
+        quelle: "lohn",
+        betragCents: 12000,
+        basis: { art: "pauschale", betragCents: 12000 },
+        pruefen: null,
+        offenCents: 0,
+        bezahlt: [{ datum: "2026-12-03", geldortName: "Barkasse", betragCents: 12000 }],
+      },
+    ]);
+    expect(await svc.ladeLohnZeilen(fremdWs, deal2)).toEqual([]);
+
+    // Alte Zeile nochmal: schon storniert. Neuer Lauf bucht nichts und markiert nichts (Korrektur gilt).
+    await expect(svc.lohnKorrigieren(ws, alt.id, { basis: { art: "pauschale", betragCents: 10000 } }, null)).rejects.toMatchObject({ code: "SCHON_STORNIERT" });
+    expect(await svc.lohnFuerAuftragBuchen(ws, deal2, null)).toEqual({ gebucht: 0, uebersprungen: [] });
+
+    // Stunden-Korrektur: Herkunft manuell, Betrag aus den Minuten.
+    const { neuId: stundenId } = await svc.lohnKorrigieren(
+      ws,
+      neuId,
+      { basis: { art: "stunden", arbeitMin: 240, fahrtMin: 30, satzArbeitCents: 2000, satzFahrtCents: 1500, herkunft: "stempel" } },
+      null
+    );
+    const [st] = await sql`select amount::text as amount, basis from employee_ledger where id = ${stundenId}`;
+    expect(st.amount).toBe("87.50");
+    expect(st.basis).toMatchObject({ art: "stunden", herkunft: "manuell" });
+    const zuo2 = await sql`select forderung_id, betrag_cents from ledger_zuordnungen where workspace_id = ${ws}`;
+    expect(zuo2.map((z) => [z.forderung_id, z.betrag_cents])).toEqual([[stundenId, 8750]]);
+  });
+
+  it("Storno: keine Ersatzzeile, Zuordnungen weg, erneuter Lauf bucht nicht", async () => {
+    const [aktiv] = await svc.ladeLohnZeilen(ws, deal2);
+    await svc.lohnStornieren(ws, aktiv.id, null);
+    expect(await svc.ladeLohnZeilen(ws, deal2)).toEqual([]);
+    const zuo = await sql`select id from ledger_zuordnungen where workspace_id = ${ws}`;
+    expect(zuo).toHaveLength(0);
+    const [saldo] = await sql`select sum(amount)::text as s from employee_ledger where workspace_id = ${ws} and employee_id = ${cem} and kind = 'earning'`;
+    expect(saldo.s).toBe("0.00");
+    const r = await svc.lohnFuerAuftragBuchen(ws, deal2, null);
+    expect(r.gebucht).toBe(0);
+    expect(r.uebersprungen).toEqual([
+      { dealId: deal2, dealName: "Umzug Schulz", employeeId: cem, employeeName: "Cem", grund: "STORNIERT", ledgerId: aktiv.id },
+    ]);
+    await expect(svc.lohnStornieren(ws, aktiv.id, null)).rejects.toMatchObject({ code: "SCHON_STORNIERT" });
+  });
+
+  it("Zu prüfen: markierte Zeilen und ungebuchte Teammitglieder der letzten 60 Tage", async () => {
+    const liste = await svc.ladePruefliste(ws);
+    const [aliZeile] = await lohnZeilen(ali, deal1);
+    expect(liste).toEqual([
+      { dealId: deal1, dealName: "Umzug Meier", employeeId: ali, employeeName: "Ali", grund: "NEUE_ZEITEN", ledgerId: aliZeile.id },
+      { dealId: deal1, dealName: "Umzug Meier", employeeId: dana, employeeName: "Dana", grund: "KEINE_ZEITEN", ledgerId: null },
+    ]);
+    expect(await svc.ladePruefliste(fremdWs)).toEqual([]);
+  });
+
+  it("Teamfelder setzen; gefahren nachgetragen bucht Spritgeld beim nächsten Lauf", async () => {
+    expect(await einsatz.teamLohnSetzen(fremdWs, deal1, ali, { istGefahren: true })).toBeNull();
+    expect(await einsatz.teamLohnSetzen(ws, deal1, randomUUID(), { istGefahren: true })).toBeNull();
+    expect(await einsatz.teamLohnSetzen(ws, deal1, ali, { istGefahren: true, lohnartOverride: "pauschale", pauschaleOverrideCents: null })).toEqual({
+      employeeId: ali,
+      istGefahren: true,
+      lohnartOverride: "pauschale",
+      pauschaleOverrideCents: null,
+    });
+    await einsatz.teamLohnSetzen(ws, deal1, ali, { lohnartOverride: null });
+    const r = await svc.lohnFuerAuftragBuchen(ws, deal1, null);
+    expect(r.gebucht).toBe(1);
+    expect((await lohnZeilen(ali, deal1)).map((z) => [z.quelle, z.amount])).toEqual([
+      ["lohn", "108.33"],
+      ["spritgeld", "20.00"],
+    ]);
+  });
+});

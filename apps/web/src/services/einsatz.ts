@@ -168,6 +168,78 @@ export async function zuteilungenLesen(ws: string, deal: string, ex: DbExecutor 
   return rows.map((r) => ({ ...r, confirmedAt: r.confirmedAt ? r.confirmedAt.toISOString() : null }));
 }
 
+/** Lohn P1a: bestätigtes Team eines Deals mit den Lohnfeldern der Person und des Einsatzes. */
+export interface TeamLohnZeile {
+  employeeId: string;
+  name: string;
+  lohnart: "stunden" | "pauschale";
+  pauschaleCents: number | null;
+  rateWorkCents: number;
+  rateDriveCents: number;
+  lohnartOverride: "stunden" | "pauschale" | null;
+  pauschaleOverrideCents: number | null;
+  istGefahren: boolean;
+  plannedDriveMinutes: number | null;
+  plannedWorkMinutes: number | null;
+}
+
+export async function teamLohnLesen(ws: string, deal: string, ex: DbExecutor = db): Promise<TeamLohnZeile[]> {
+  return ex
+    .select({
+      employeeId: dealEmployees.employeeId,
+      name: employees.name,
+      lohnart: employees.lohnart,
+      pauschaleCents: employees.pauschaleCents,
+      rateWorkCents: employees.rateWorkCents,
+      rateDriveCents: employees.rateDriveCents,
+      lohnartOverride: dealEmployees.lohnartOverride,
+      pauschaleOverrideCents: dealEmployees.pauschaleOverrideCents,
+      istGefahren: dealEmployees.istGefahren,
+      plannedDriveMinutes: dealEmployees.plannedDriveMinutes,
+      plannedWorkMinutes: dealEmployees.plannedWorkMinutes,
+    })
+    .from(dealEmployees)
+    .innerJoin(employees, and(eq(employees.id, dealEmployees.employeeId), eq(employees.workspaceId, ws)))
+    .where(and(eq(dealEmployees.dealRecordId, deal), sql`${dealEmployees.confirmedAt} IS NOT NULL`))
+    .orderBy(dealEmployees.createdAt, dealEmployees.id);
+}
+
+export interface TeamLohnPatch {
+  istGefahren?: boolean;
+  lohnartOverride?: "stunden" | "pauschale" | null;
+  pauschaleOverrideCents?: number | null;
+}
+
+/**
+ * Lohn P1a: „ist gefahren“ und die Abweichungen von Lohnart und Pauschale je
+ * Einsatz. Ändert nur diese Felder; null, wenn die Person nicht im Team des
+ * Deals ist oder nicht zu diesem Workspace gehört.
+ */
+export async function teamLohnSetzen(
+  ws: string,
+  deal: string,
+  employeeId: string,
+  patch: TeamLohnPatch,
+): Promise<{ employeeId: string; istGefahren: boolean; lohnartOverride: "stunden" | "pauschale" | null; pauschaleOverrideCents: number | null } | null> {
+  const werte: Partial<typeof dealEmployees.$inferInsert> = {};
+  if (patch.istGefahren !== undefined) werte.istGefahren = patch.istGefahren;
+  if (patch.lohnartOverride !== undefined) werte.lohnartOverride = patch.lohnartOverride;
+  if (patch.pauschaleOverrideCents !== undefined) werte.pauschaleOverrideCents = patch.pauschaleOverrideCents;
+  const imWs = sql`EXISTS (SELECT 1 FROM employees e WHERE e.id = ${dealEmployees.employeeId} AND e.workspace_id = ${ws})`;
+  const wo = and(eq(dealEmployees.dealRecordId, deal), eq(dealEmployees.employeeId, employeeId), imWs);
+  const felder = {
+    employeeId: dealEmployees.employeeId,
+    istGefahren: dealEmployees.istGefahren,
+    lohnartOverride: dealEmployees.lohnartOverride,
+    pauschaleOverrideCents: dealEmployees.pauschaleOverrideCents,
+  };
+  const [row] =
+    Object.keys(werte).length === 0
+      ? await db.select(felder).from(dealEmployees).where(wo).limit(1)
+      : await db.update(dealEmployees).set(werte).where(wo).returning(felder);
+  return row ?? null;
+}
+
 async function offeneStempel(ws: string, deal: string, ex: DbExecutor = db): Promise<Set<string>> {
   const rows = await ex
     .select({ employeeId: employeeTimeEntries.employeeId })

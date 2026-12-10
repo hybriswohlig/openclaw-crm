@@ -1,0 +1,87 @@
+/**
+ * Lohn eines Auftrags (P1a).
+ *
+ * GET  → `{ data: LohnZeile[] }` (aktive Lohn- und Spritgeldzeilen mit Stand).
+ * POST, Nur-Lese-Schlüssel 403:
+ *   `{ aktion: "buchen" }` → `{ gebucht, uebersprungen }`
+ *   `{ aktion: "korrigieren", ledgerId, basis }` → `{ neuId }`
+ *   `{ aktion: "stornieren", ledgerId }` → `{ storniert: true }`
+ *   `{ aktion: "team", employeeId, istGefahren?, lohnartOverride?, pauschaleOverrideCents? }` → Teamfelder
+ * 404, wenn Auftrag, Zeile oder Person nicht zu diesem Auftrag gehören; 409, wenn schon storniert.
+ */
+import { NextRequest, NextResponse } from "next/server";
+import { badRequest, conflict, forbidden, getAuthContext, isReadOnlyApiKey, notFound, success, unauthorized } from "@/lib/api-utils";
+import { dealImWorkspace } from "@/lib/kalkulation-versionen-antwort";
+import { teamLohnSetzen } from "@/services/einsatz";
+import { LohnFehler, ladeLohnZeilen, lohnFuerAuftragBuchen, lohnKorrigieren, lohnStornieren } from "@/services/lohn";
+import { pruefeLohnAktion } from "./eingabe";
+
+type Params = { params: Promise<{ recordId: string }> };
+
+export const dynamic = "force-dynamic";
+
+function fehlerAntwort(err: unknown): NextResponse {
+  if (!(err instanceof LohnFehler)) throw err;
+  switch (err.code) {
+    case "NICHT_GEFUNDEN":
+      return notFound("Lohnzeile nicht gefunden.");
+    case "SCHON_STORNIERT":
+      return conflict("Die Zeile ist schon storniert. Lad die Seite neu.");
+    case "NICHT_KORRIGIERBAR":
+      return badRequest("Diese Zeile kannst du so nicht korrigieren. Spritgeld geht nur als Pauschale.");
+    case "BETRAG_UNGUELTIG":
+      return badRequest("Der neue Betrag muss über 0 liegen. Zum Streichen nimm Stornieren.");
+  }
+}
+
+export async function GET(req: NextRequest, { params }: Params): Promise<NextResponse> {
+  const ctx = await getAuthContext(req);
+  if (!ctx) return unauthorized(req);
+  const { recordId } = await params;
+  if (!(await dealImWorkspace(ctx.workspaceId, recordId))) return notFound("Auftrag nicht gefunden.");
+  return success(await ladeLohnZeilen(ctx.workspaceId, recordId));
+}
+
+export async function POST(req: NextRequest, { params }: Params): Promise<NextResponse> {
+  const ctx = await getAuthContext(req);
+  if (!ctx) return unauthorized(req);
+  if (isReadOnlyApiKey(ctx)) return forbidden("Nur-Lese-Schlüssel darf keinen Lohn buchen oder ändern.");
+  const { recordId } = await params;
+  const ws = ctx.workspaceId;
+  if (!(await dealImWorkspace(ws, recordId))) return notFound("Auftrag nicht gefunden.");
+
+  let body: unknown;
+  try {
+    body = await req.json();
+  } catch {
+    return badRequest("Ungültiger JSON-Inhalt.");
+  }
+  const geprueft = pruefeLohnAktion(body);
+  if (!geprueft.ok) return badRequest(geprueft.fehler);
+  const a = geprueft.wert;
+  const userId = ctx.userId ?? null;
+
+  switch (a.aktion) {
+    case "buchen":
+      return success(await lohnFuerAuftragBuchen(ws, recordId, userId));
+    case "korrigieren":
+    case "stornieren": {
+      // Nur aktive Zeilen genau dieses Auftrags.
+      const zeilen = await ladeLohnZeilen(ws, recordId);
+      if (!zeilen.some((z) => z.id === a.ledgerId)) return notFound("Lohnzeile nicht gefunden.");
+      try {
+        if (a.aktion === "korrigieren") return success(await lohnKorrigieren(ws, a.ledgerId, { basis: a.basis }, userId));
+        await lohnStornieren(ws, a.ledgerId, userId);
+        return success({ storniert: true });
+      } catch (err) {
+        return fehlerAntwort(err);
+      }
+    }
+    case "team": {
+      const { aktion: _a, employeeId, ...patch } = a;
+      const row = await teamLohnSetzen(ws, recordId, employeeId, patch);
+      if (!row) return notFound("Die Person ist nicht im Team dieses Auftrags.");
+      return success(row);
+    }
+  }
+}

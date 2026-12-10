@@ -1,0 +1,113 @@
+import { NextRequest } from "next/server";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const m = vi.hoisted(() => ({
+  ctx: null as null | Record<string, unknown>,
+  imWs: true,
+  zeilen: vi.fn(),
+  buchen: vi.fn(),
+  korrigieren: vi.fn(),
+  stornieren: vi.fn(),
+  team: vi.fn(),
+}));
+vi.mock("@/lib/api-utils", async (orig) => ({ ...(await orig<typeof import("@/lib/api-utils")>()), getAuthContext: async () => m.ctx }));
+vi.mock("@/lib/kalkulation-versionen-antwort", () => ({ dealImWorkspace: async () => m.imWs }));
+vi.mock("@/services/einsatz", () => ({ teamLohnSetzen: m.team }));
+vi.mock("@/services/lohn", async () => {
+  class LohnFehler extends Error {
+    constructor(readonly code: string) {
+      super(code);
+    }
+  }
+  return {
+    LohnFehler,
+    ladeLohnZeilen: m.zeilen,
+    lohnFuerAuftragBuchen: m.buchen,
+    lohnKorrigieren: m.korrigieren,
+    lohnStornieren: m.stornieren,
+  };
+});
+
+const { GET, POST } = await import("./route");
+const { LohnFehler } = (await import("@/services/lohn")) as unknown as { LohnFehler: new (c: string) => Error };
+const params = { params: Promise.resolve({ recordId: "d1" }) };
+const req = (method: string, body?: unknown) =>
+  new NextRequest("http://x/api/v1/deals/d1/lohn", { method, ...(body !== undefined ? { body: JSON.stringify(body) } : {}) });
+const pauschale = { art: "pauschale", betragCents: 12000 };
+
+describe("/api/v1/deals/[recordId]/lohn", () => {
+  beforeEach(() => {
+    m.ctx = { userId: "u1", workspaceId: "w1", workspaceRole: "admin", authMethod: "cookie" };
+    m.imWs = true;
+    m.zeilen.mockReset().mockResolvedValue([{ id: "l1" }]);
+    m.buchen.mockReset().mockResolvedValue({ gebucht: 2, uebersprungen: [] });
+    m.korrigieren.mockReset().mockResolvedValue({ neuId: "l2" });
+    m.stornieren.mockReset().mockResolvedValue(undefined);
+    m.team.mockReset().mockResolvedValue({ employeeId: "e1", istGefahren: true, lohnartOverride: null, pauschaleOverrideCents: null });
+  });
+
+  it("ohne Anmeldung 401", async () => {
+    m.ctx = null;
+    expect((await GET(req("GET"), params)).status).toBe(401);
+    expect((await POST(req("POST", { aktion: "buchen" }), params)).status).toBe(401);
+  });
+
+  it("GET liefert die Zeilen des Workspace", async () => {
+    const r = await GET(req("GET"), params);
+    expect(r.status).toBe(200);
+    expect((await r.json()).data).toEqual([{ id: "l1" }]);
+    expect(m.zeilen).toHaveBeenCalledWith("w1", "d1");
+  });
+
+  it("fremder Auftrag 404", async () => {
+    m.imWs = false;
+    expect((await GET(req("GET"), params)).status).toBe(404);
+    expect((await POST(req("POST", { aktion: "buchen" }), params)).status).toBe(404);
+    expect(m.buchen).not.toHaveBeenCalled();
+  });
+
+  it("Nur-Lese-Schlüssel darf lesen, aber nicht schreiben", async () => {
+    m.ctx = { ...m.ctx, authMethod: "api_key", apiKeyAccess: "read" };
+    expect((await GET(req("GET"), params)).status).toBe(200);
+    expect((await POST(req("POST", { aktion: "buchen" }), params)).status).toBe(403);
+    expect(m.buchen).not.toHaveBeenCalled();
+  });
+
+  it("buchen", async () => {
+    const r = await POST(req("POST", { aktion: "buchen" }), params);
+    expect(r.status).toBe(200);
+    expect((await r.json()).data).toEqual({ gebucht: 2, uebersprungen: [] });
+    expect(m.buchen).toHaveBeenCalledWith("w1", "d1", "u1");
+  });
+
+  it("falsche Eingabe 400 ohne Dienst", async () => {
+    for (const b of [{ aktion: "x" }, { aktion: "korrigieren", ledgerId: "l1", basis: { art: "pauschale", betragCents: 5 } }]) {
+      expect((await POST(req("POST", b), params)).status).toBe(400);
+    }
+    expect(m.korrigieren).not.toHaveBeenCalled();
+  });
+
+  it("korrigieren nur für Zeilen dieses Auftrags", async () => {
+    expect((await POST(req("POST", { aktion: "korrigieren", ledgerId: "fremd", basis: pauschale }), params)).status).toBe(404);
+    expect(m.korrigieren).not.toHaveBeenCalled();
+    const r = await POST(req("POST", { aktion: "korrigieren", ledgerId: "l1", basis: pauschale }), params);
+    expect(r.status).toBe(200);
+    expect((await r.json()).data).toEqual({ neuId: "l2" });
+    expect(m.korrigieren).toHaveBeenCalledWith("w1", "l1", { basis: pauschale }, "u1");
+  });
+
+  it("stornieren, schon storniert 409", async () => {
+    expect((await POST(req("POST", { aktion: "stornieren", ledgerId: "l1" }), params)).status).toBe(200);
+    expect(m.stornieren).toHaveBeenCalledWith("w1", "l1", "u1");
+    m.stornieren.mockRejectedValueOnce(new LohnFehler("SCHON_STORNIERT"));
+    expect((await POST(req("POST", { aktion: "stornieren", ledgerId: "l1" }), params)).status).toBe(409);
+  });
+
+  it("team setzt Felder, Person fremd 404", async () => {
+    const r = await POST(req("POST", { aktion: "team", employeeId: "e1", istGefahren: true }), params);
+    expect(r.status).toBe(200);
+    expect(m.team).toHaveBeenCalledWith("w1", "d1", "e1", { istGefahren: true });
+    m.team.mockResolvedValueOnce(null);
+    expect((await POST(req("POST", { aktion: "team", employeeId: "e9", istGefahren: false }), params)).status).toBe(404);
+  });
+});

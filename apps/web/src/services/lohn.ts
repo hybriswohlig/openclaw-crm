@@ -1,0 +1,534 @@
+/**
+ * Lohn P1a (Entwurf 4.1 und 4.2): automatischer Lohn je bestätigtem
+ * Teammitglied, wenn ein Auftrag auf „Durchgeführt“ wechselt; Korrektur und
+ * Storno nur per Gegenzeile; Liste „Zu prüfen“.
+ *
+ * Gegenzeilen tragen `quelle = 'korrektur'` und einen negativen Betrag, die
+ * alte Zeile bekommt `storniert_von_id`. So bleibt je Person und Auftrag
+ * höchstens eine aktive Lohn- bzw. Spritgeldzeile (Teilindizes aus 0073).
+ * Jede Abfrage ist auf den Workspace beschränkt.
+ */
+import { and, asc, desc, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
+import { db } from "@/db";
+import { employeeLedger, employeeTimeEntries, employees, geldorte, ledgerZuordnungen, lohnEinstellungen, objects, records } from "@/db/schema";
+import { berlinDateString } from "@/lib/berlin-date";
+import { zeilen } from "@/lib/db-werte";
+import { centZuDezimal } from "@/lib/kosten-aufteilen";
+import { lohnRechnen, stundenBetragCents, type LohnBasis } from "@/lib/lohn";
+import { dealTerminLesen, teamLohnLesen, type TeamLohnZeile } from "./einsatz";
+import type { DbExecutor } from "./einsatz-personen";
+import { resolveDealOperatingCompany } from "./financial";
+import { ladeDealKopf } from "./kalkulations-ansicht-db";
+
+export interface LohnZeile {
+  id: string;
+  employeeId: string;
+  employeeName: string;
+  quelle: "lohn" | "spritgeld";
+  betragCents: number;
+  basis: LohnBasis | null;
+  pruefen: string | null;
+  offenCents: number;
+  bezahlt: { datum: string; geldortName: string | null; betragCents: number }[];
+}
+
+export interface LohnPruefung {
+  dealId: string;
+  dealName: string;
+  employeeId: string;
+  employeeName: string;
+  grund: "KEINE_ZEITEN" | "KEIN_SATZ" | "ABWEICHUNG" | "NEUE_ZEITEN" | "STORNIERT";
+  ledgerId: string | null;
+}
+
+/** Spritgeld, wenn die Firma keine Zeile in `lohn_einstellungen` hat. */
+export const SPRITGELD_STANDARD_CENTS = 1500;
+/** „Zu prüfen“ sucht ungebuchte Teammitglieder in Aufträgen dieser letzten Tage. */
+export const PRUEF_TAGE = 60;
+
+const GRUENDE: ReadonlySet<string> = new Set(["KEINE_ZEITEN", "KEIN_SATZ", "ABWEICHUNG", "NEUE_ZEITEN", "STORNIERT"]);
+
+export type LohnFehlerCode = "NICHT_GEFUNDEN" | "SCHON_STORNIERT" | "NICHT_KORRIGIERBAR" | "BETRAG_UNGUELTIG";
+
+export class LohnFehler extends Error {
+  constructor(readonly code: LohnFehlerCode) {
+    super(code);
+  }
+}
+
+/** numeric(14,2) als Text → Cent, auch negativ (Gegenzeilen). */
+function zuCent(betrag: string): number {
+  return Math.round(Number(betrag) * 100);
+}
+
+/**
+ * Minuten aus abgeschlossenen Stempeln: je Eintrag gerundete Dauer minus Pause,
+ * mindestens 0. Ohne abgeschlossenen Eintrag `null`.
+ */
+export function stempelMinuten(eintraege: { startAt: Date; endAt: Date | null; breakMinutes: number }[]): number | null {
+  let summe: number | null = null;
+  for (const e of eintraege) {
+    if (!e.endAt) continue;
+    const min = Math.round((e.endAt.getTime() - e.startAt.getTime()) / 60000) - (e.breakMinutes ?? 0);
+    summe = (summe ?? 0) + Math.max(0, min);
+  }
+  return summe;
+}
+
+function rechnen(p: TeamLohnZeile, stempelMin: number | null) {
+  return lohnRechnen({
+    lohnart: p.lohnartOverride ?? p.lohnart,
+    pauschaleCents: p.pauschaleOverrideCents ?? p.pauschaleCents,
+    satzArbeitCents: p.rateWorkCents,
+    satzFahrtCents: p.rateDriveCents,
+    planFahrtMin: p.plannedDriveMinutes,
+    planArbeitMin: p.plannedWorkMinutes,
+    stempelMin,
+  });
+}
+
+/** Stempel je Person an einem Auftrag. */
+async function stempelJePerson(ws: string, dealId: string, employeeIds: string[], ex: DbExecutor = db): Promise<Map<string, number | null>> {
+  const out = new Map<string, number | null>();
+  if (employeeIds.length === 0) return out;
+  const rows = await ex
+    .select({
+      employeeId: employeeTimeEntries.employeeId,
+      startAt: employeeTimeEntries.startAt,
+      endAt: employeeTimeEntries.endAt,
+      breakMinutes: employeeTimeEntries.breakMinutes,
+    })
+    .from(employeeTimeEntries)
+    .where(
+      and(
+        eq(employeeTimeEntries.workspaceId, ws),
+        eq(employeeTimeEntries.dealRecordId, dealId),
+        inArray(employeeTimeEntries.employeeId, employeeIds)
+      )
+    );
+  for (const id of employeeIds) out.set(id, stempelMinuten(rows.filter((r) => r.employeeId === id)));
+  return out;
+}
+
+async function spritgeldDerFirma(ws: string, firmaId: string | null): Promise<number> {
+  if (!firmaId) return SPRITGELD_STANDARD_CENTS;
+  const [row] = await db
+    .select({ cents: lohnEinstellungen.spritgeldCents })
+    .from(lohnEinstellungen)
+    .where(and(eq(lohnEinstellungen.operatingCompanyId, firmaId), eq(lohnEinstellungen.workspaceId, ws)))
+    .limit(1);
+  return row?.cents ?? SPRITGELD_STANDARD_CENTS;
+}
+
+const dealNameAus = (name: string | null | undefined) => name?.trim() || "Ohne Namen";
+
+/** Lebender Deal dieses Workspace (wie `dealImWorkspace`, ohne dessen Routen-Abhängigkeiten). */
+async function auftragImWorkspace(ws: string, dealId: string): Promise<boolean> {
+  const [row] = await db
+    .select({ id: records.id })
+    .from(records)
+    .innerJoin(objects, eq(objects.id, records.objectId))
+    .where(and(eq(records.id, dealId), eq(objects.workspaceId, ws), eq(objects.slug, "deals"), isNull(records.deletedAt)))
+    .limit(1);
+  return Boolean(row);
+}
+
+/**
+ * Bucht Lohn (und Spritgeld bei „ist gefahren“) für das bestätigte Team.
+ * Idempotent über die Teilindizes. Eine schon aktive Lohnzeile wird nie still
+ * geändert: weicht der neu gerechnete Betrag ab, nur `pruefen = NEUE_ZEITEN`
+ * (außer die Zeile stammt aus einer Korrektur). Wurde die Lohnzeile storniert,
+ * bucht ein erneuter Lauf nicht wieder, sondern meldet `STORNIERT`.
+ */
+export async function lohnFuerAuftragBuchen(
+  ws: string,
+  dealId: string,
+  _userId: string | null
+): Promise<{ gebucht: number; uebersprungen: LohnPruefung[] }> {
+  const uebersprungen: LohnPruefung[] = [];
+  if (!(await auftragImWorkspace(ws, dealId))) return { gebucht: 0, uebersprungen };
+  const team = await teamLohnLesen(ws, dealId);
+  if (team.length === 0) return { gebucht: 0, uebersprungen };
+
+  const ids = team.map((p) => p.employeeId);
+  const [kopf, firmaId, termin, stempel] = await Promise.all([
+    ladeDealKopf(ws, dealId),
+    resolveDealOperatingCompany(ws, dealId),
+    dealTerminLesen(ws, dealId).catch(() => null),
+    stempelJePerson(ws, dealId, ids),
+  ]);
+  const dealName = dealNameAus(kopf.name);
+  const datum = termin ?? berlinDateString();
+  const spritgeldCents = await spritgeldDerFirma(ws, firmaId);
+
+  let gebucht = 0;
+  await db.transaction(async (tx) => {
+    const vorhanden = await tx
+      .select({
+        id: employeeLedger.id,
+        employeeId: employeeLedger.employeeId,
+        quelle: employeeLedger.quelle,
+        amount: employeeLedger.amount,
+        storniertVonId: employeeLedger.storniertVonId,
+        ersetztId: employeeLedger.ersetztId,
+        pruefen: employeeLedger.pruefen,
+      })
+      .from(employeeLedger)
+      .where(
+        and(
+          eq(employeeLedger.workspaceId, ws),
+          eq(employeeLedger.dealRecordId, dealId),
+          inArray(employeeLedger.employeeId, ids),
+          inArray(employeeLedger.quelle, ["lohn", "spritgeld"])
+        )
+      )
+      .orderBy(desc(employeeLedger.createdAt), desc(employeeLedger.id));
+
+    for (const p of team) {
+      const eigene = vorhanden.filter((z) => z.employeeId === p.employeeId);
+      const aktiv = eigene.find((z) => z.quelle === "lohn" && z.storniertVonId === null);
+      const storniert = eigene.find((z) => z.quelle === "lohn" && z.storniertVonId !== null);
+      const r = rechnen(p, stempel.get(p.employeeId) ?? null);
+      const melden = (grund: LohnPruefung["grund"], ledgerId: string | null) =>
+        uebersprungen.push({ dealId, dealName, employeeId: p.employeeId, employeeName: p.name, grund, ledgerId });
+
+      if (aktiv) {
+        // Korrigierte Zeilen (ersetzt_id) hat das Büro festgelegt; neue Zeiten ändern daran nichts.
+        if (r.ok && aktiv.ersetztId === null && zuCent(aktiv.amount) !== r.betragCents) {
+          if (aktiv.pruefen !== "NEUE_ZEITEN") {
+            await tx
+              .update(employeeLedger)
+              .set({ pruefen: "NEUE_ZEITEN", updatedAt: new Date() })
+              .where(and(eq(employeeLedger.id, aktiv.id), eq(employeeLedger.workspaceId, ws)));
+          }
+          melden("NEUE_ZEITEN", aktiv.id);
+        }
+      } else if (storniert) {
+        melden("STORNIERT", storniert.id);
+      } else if (!r.ok) {
+        melden(r.grund, null);
+      } else {
+        const neu = await tx
+          .insert(employeeLedger)
+          .values({
+            workspaceId: ws,
+            employeeId: p.employeeId,
+            date: datum,
+            kind: "earning",
+            amount: centZuDezimal(r.betragCents),
+            operatingCompanyId: firmaId,
+            dealRecordId: dealId,
+            description: `Lohn ${dealName}`,
+            quelle: "lohn",
+            basis: r.basis,
+            pruefen: r.pruefen,
+          })
+          .onConflictDoNothing({
+            target: [employeeLedger.employeeId, employeeLedger.dealRecordId],
+            where: sql.raw(`quelle = 'lohn' AND storniert_von_id IS NULL`),
+          })
+          .returning({ id: employeeLedger.id });
+        // Task 7 hängt hier `vorschussAnwenden(ws, p.employeeId, firmaId, tx)` an (neue Forderung).
+        if (neu.length > 0) gebucht++;
+      }
+
+      // Spritgeld: nur einmal je Person und Auftrag; eine stornierte Zeile bleibt storniert.
+      if (p.istGefahren && !eigene.some((z) => z.quelle === "spritgeld")) {
+        const neu = await tx
+          .insert(employeeLedger)
+          .values({
+            workspaceId: ws,
+            employeeId: p.employeeId,
+            date: datum,
+            kind: "earning",
+            amount: centZuDezimal(spritgeldCents),
+            operatingCompanyId: firmaId,
+            dealRecordId: dealId,
+            description: `Spritgeld ${dealName}`,
+            quelle: "spritgeld",
+            basis: { art: "pauschale", betragCents: spritgeldCents } satisfies LohnBasis,
+          })
+          .onConflictDoNothing({
+            target: [employeeLedger.employeeId, employeeLedger.dealRecordId],
+            where: sql.raw(`quelle = 'spritgeld' AND storniert_von_id IS NULL`),
+          })
+          .returning({ id: employeeLedger.id });
+        // Task 7 hängt hier `vorschussAnwenden(ws, p.employeeId, firmaId, tx)` an (neue Forderung).
+        if (neu.length > 0) gebucht++;
+      }
+    }
+  });
+  return { gebucht, uebersprungen };
+}
+
+/**
+ * Gegenzeile zur aktiven Lohn- oder Spritgeldzeile, alte Zeile als storniert
+ * markieren, bei `neu` eine Ersatzzeile anlegen und die Zuordnungen der alten
+ * Zeile umhängen (älteste Auszahlung zuerst), soweit der neue Betrag reicht.
+ * Den Rest kürzen bzw. entfernen: die Auszahlung behält dann einen
+ * unzugeordneten Rest (Vorschuss). Einzige Stelle, die `ledger_zuordnungen`
+ * ändert. Läuft in der Transaktion des Aufrufers.
+ */
+async function gegenbuchen(
+  tx: DbExecutor,
+  ws: string,
+  ledgerId: string,
+  neu: { betragCents: number; basis: LohnBasis } | null
+): Promise<string | null> {
+  const [alt] = await tx
+    .select()
+    .from(employeeLedger)
+    .where(and(eq(employeeLedger.id, ledgerId), eq(employeeLedger.workspaceId, ws)))
+    .limit(1)
+    .for("update");
+  if (!alt) throw new LohnFehler("NICHT_GEFUNDEN");
+  if (alt.quelle !== "lohn" && alt.quelle !== "spritgeld") throw new LohnFehler("NICHT_KORRIGIERBAR");
+  if (alt.storniertVonId) throw new LohnFehler("SCHON_STORNIERT");
+  if (neu && alt.quelle === "spritgeld" && neu.basis.art !== "pauschale") throw new LohnFehler("NICHT_KORRIGIERBAR");
+
+  const gemeinsam = {
+    workspaceId: ws,
+    employeeId: alt.employeeId,
+    kind: alt.kind,
+    operatingCompanyId: alt.operatingCompanyId,
+    payingOperatingCompanyId: alt.payingOperatingCompanyId,
+    dealRecordId: alt.dealRecordId,
+    isTaxDeductible: alt.isTaxDeductible,
+  };
+  const [gegen] = await tx
+    .insert(employeeLedger)
+    .values({
+      ...gemeinsam,
+      date: berlinDateString(),
+      amount: centZuDezimal(-zuCent(alt.amount)),
+      description: `${neu ? "Korrektur" : "Storno"}: ${alt.description ?? ""}`.trim(),
+      quelle: "korrektur",
+      ersetztId: alt.id,
+    })
+    .returning({ id: employeeLedger.id });
+  await tx
+    .update(employeeLedger)
+    .set({ storniertVonId: gegen.id, updatedAt: new Date() })
+    .where(and(eq(employeeLedger.id, alt.id), eq(employeeLedger.workspaceId, ws)));
+
+  let neuId: string | null = null;
+  if (neu) {
+    const [ersatz] = await tx
+      .insert(employeeLedger)
+      .values({
+        ...gemeinsam,
+        // Datum des Auftrags bleibt; nur die Gegenzeile steht am Tag der Korrektur.
+        date: alt.date,
+        amount: centZuDezimal(neu.betragCents),
+        description: alt.description,
+        quelle: alt.quelle,
+        basis: neu.basis,
+        pruefen: null,
+        ersetztId: alt.id,
+      })
+      .returning({ id: employeeLedger.id });
+    neuId = ersatz.id;
+  }
+
+  const zuordnungen = await tx
+    .select({ id: ledgerZuordnungen.id, betragCents: ledgerZuordnungen.betragCents })
+    .from(ledgerZuordnungen)
+    .innerJoin(employeeLedger, eq(employeeLedger.id, ledgerZuordnungen.auszahlungId))
+    .where(and(eq(ledgerZuordnungen.forderungId, alt.id), eq(ledgerZuordnungen.workspaceId, ws)))
+    .orderBy(asc(employeeLedger.date), asc(ledgerZuordnungen.createdAt), asc(ledgerZuordnungen.id));
+  let rest = neu ? neu.betragCents : 0;
+  for (const z of zuordnungen) {
+    const betrag = Math.min(z.betragCents, rest);
+    if (neuId && betrag > 0) {
+      await tx
+        .update(ledgerZuordnungen)
+        .set({ forderungId: neuId, betragCents: betrag })
+        .where(and(eq(ledgerZuordnungen.id, z.id), eq(ledgerZuordnungen.workspaceId, ws)));
+      rest -= betrag;
+    } else {
+      await tx.delete(ledgerZuordnungen).where(and(eq(ledgerZuordnungen.id, z.id), eq(ledgerZuordnungen.workspaceId, ws)));
+    }
+  }
+  return neuId;
+}
+
+/** Neue Rechenbasis für eine aktive Lohn- oder Spritgeldzeile (Stunden immer `herkunft: manuell`). */
+export async function lohnKorrigieren(
+  ws: string,
+  ledgerId: string,
+  neu: { basis: LohnBasis },
+  _userId: string | null
+): Promise<{ neuId: string }> {
+  const basis: LohnBasis =
+    neu.basis.art === "stunden"
+      ? {
+          art: "stunden",
+          arbeitMin: neu.basis.arbeitMin,
+          fahrtMin: neu.basis.fahrtMin,
+          satzArbeitCents: neu.basis.satzArbeitCents,
+          satzFahrtCents: neu.basis.satzFahrtCents,
+          herkunft: "manuell",
+        }
+      : { art: "pauschale", betragCents: neu.basis.betragCents };
+  const betragCents = basis.art === "stunden" ? stundenBetragCents(basis) : basis.betragCents;
+  if (!Number.isInteger(betragCents) || betragCents <= 0) throw new LohnFehler("BETRAG_UNGUELTIG");
+  const neuId = await db.transaction((tx) => gegenbuchen(tx, ws, ledgerId, { betragCents, basis }));
+  return { neuId: neuId! };
+}
+
+/** Wie Korrektur ohne Ersatzzeile; alle Zuordnungen der Zeile fallen weg. */
+export async function lohnStornieren(ws: string, ledgerId: string, _userId: string | null): Promise<void> {
+  await db.transaction((tx) => gegenbuchen(tx, ws, ledgerId, null));
+}
+
+/** Aktive Lohn- und Spritgeldzeilen eines Auftrags mit offenem Rest und Zahlungen. */
+export async function ladeLohnZeilen(ws: string, dealId: string): Promise<LohnZeile[]> {
+  const rows = await db
+    .select({
+      id: employeeLedger.id,
+      employeeId: employeeLedger.employeeId,
+      employeeName: employees.name,
+      quelle: employeeLedger.quelle,
+      amount: employeeLedger.amount,
+      basis: employeeLedger.basis,
+      pruefen: employeeLedger.pruefen,
+    })
+    .from(employeeLedger)
+    .innerJoin(employees, and(eq(employees.id, employeeLedger.employeeId), eq(employees.workspaceId, ws)))
+    .where(
+      and(
+        eq(employeeLedger.workspaceId, ws),
+        eq(employeeLedger.dealRecordId, dealId),
+        isNull(employeeLedger.storniertVonId),
+        inArray(employeeLedger.quelle, ["lohn", "spritgeld"])
+      )
+    )
+    .orderBy(asc(employees.name), asc(employeeLedger.quelle), asc(employeeLedger.id));
+  if (rows.length === 0) return [];
+
+  const zuo = await db
+    .select({
+      forderungId: ledgerZuordnungen.forderungId,
+      betragCents: ledgerZuordnungen.betragCents,
+      datum: employeeLedger.date,
+      geldortName: geldorte.name,
+    })
+    .from(ledgerZuordnungen)
+    .innerJoin(employeeLedger, and(eq(employeeLedger.id, ledgerZuordnungen.auszahlungId), eq(employeeLedger.workspaceId, ws)))
+    .leftJoin(geldorte, and(eq(geldorte.id, employeeLedger.geldortId), eq(geldorte.workspaceId, ws)))
+    .where(
+      and(
+        eq(ledgerZuordnungen.workspaceId, ws),
+        inArray(
+          ledgerZuordnungen.forderungId,
+          rows.map((r) => r.id)
+        )
+      )
+    )
+    .orderBy(asc(employeeLedger.date), asc(ledgerZuordnungen.createdAt), asc(ledgerZuordnungen.id));
+
+  return rows.map((r) => {
+    const bezahlt = zuo
+      .filter((z) => z.forderungId === r.id)
+      .map((z) => ({ datum: z.datum, geldortName: z.geldortName ?? null, betragCents: z.betragCents }));
+    const betragCents = zuCent(r.amount);
+    return {
+      id: r.id,
+      employeeId: r.employeeId,
+      employeeName: r.employeeName,
+      quelle: r.quelle as "lohn" | "spritgeld",
+      betragCents,
+      basis: (r.basis ?? null) as LohnBasis | null,
+      pruefen: r.pruefen,
+      offenCents: betragCents - bezahlt.reduce((s, z) => s + z.betragCents, 0),
+      bezahlt,
+    };
+  });
+}
+
+/**
+ * „Zu prüfen“: aktive, markierte Lohn- und Spritgeldzeilen; dazu bestätigte
+ * Teammitglieder ohne Lohnzeile in Aufträgen „Durchgeführt“ oder „Bezahlt“
+ * (Stufe in den letzten 60 Tagen betreten), wenn `lohnRechnen` nicht bucht.
+ * Wer eine stornierte Lohnzeile hat, erscheint dort nicht (bewusst storniert).
+ */
+export async function ladePruefliste(ws: string, jetzt: Date = new Date()): Promise<LohnPruefung[]> {
+  const markiert = await db
+    .select({
+      id: employeeLedger.id,
+      dealId: employeeLedger.dealRecordId,
+      employeeId: employeeLedger.employeeId,
+      employeeName: employees.name,
+      pruefen: employeeLedger.pruefen,
+    })
+    .from(employeeLedger)
+    .innerJoin(employees, and(eq(employees.id, employeeLedger.employeeId), eq(employees.workspaceId, ws)))
+    .where(
+      and(
+        eq(employeeLedger.workspaceId, ws),
+        isNull(employeeLedger.storniertVonId),
+        isNotNull(employeeLedger.pruefen),
+        isNotNull(employeeLedger.dealRecordId),
+        inArray(employeeLedger.quelle, ["lohn", "spritgeld"])
+      )
+    );
+
+  const grenze = new Date(jetzt.getTime() - PRUEF_TAGE * 24 * 60 * 60 * 1000);
+  const kandidaten = zeilen<{ deal_id: string; employee_id: string }>(
+    await db.execute(sql`
+      SELECT DISTINCT de.deal_record_id AS deal_id, de.employee_id AS employee_id
+      FROM deal_employees de
+      INNER JOIN employees e ON e.id = de.employee_id AND e.workspace_id = ${ws}
+      INNER JOIN records r ON r.id = de.deal_record_id AND r.deleted_at IS NULL
+      INNER JOIN objects o ON o.id = r.object_id AND o.workspace_id = ${ws} AND o.slug = 'deals'
+      INNER JOIN record_values sv ON sv.record_id = r.id
+      INNER JOIN attributes sa ON sa.id = sv.attribute_id AND sa.slug = 'stage' AND sa.object_id = r.object_id
+      INNER JOIN statuses st ON st.attribute_id = sa.id AND st.id = sv.text_value
+      LEFT JOIN deal_workflow_state w ON w.record_id = r.id
+      WHERE de.confirmed_at IS NOT NULL
+        AND st.stage_category IN ('done_unpaid', 'paid')
+        AND COALESCE(w.stage_entered_at, r.updated_at) >= ${grenze.toISOString()}::text::timestamp
+        AND NOT EXISTS (
+          SELECT 1 FROM employee_ledger l
+          WHERE l.workspace_id = ${ws} AND l.employee_id = de.employee_id
+            AND l.deal_record_id = de.deal_record_id AND l.quelle = 'lohn'
+        )
+    `)
+  );
+
+  const dealIds = [...new Set([...markiert.map((m) => m.dealId!), ...kandidaten.map((k) => k.deal_id)])];
+  const namen = new Map(await Promise.all(dealIds.map(async (id) => [id, dealNameAus((await ladeDealKopf(ws, id)).name)] as const)));
+  const out: LohnPruefung[] = [];
+
+  for (const m of markiert) {
+    if (!m.pruefen || !GRUENDE.has(m.pruefen)) continue;
+    out.push({
+      dealId: m.dealId!,
+      dealName: namen.get(m.dealId!) ?? "Ohne Namen",
+      employeeId: m.employeeId,
+      employeeName: m.employeeName,
+      grund: m.pruefen as LohnPruefung["grund"],
+      ledgerId: m.id,
+    });
+  }
+
+  const jeDeal = new Map<string, Set<string>>();
+  for (const k of kandidaten) jeDeal.set(k.deal_id, (jeDeal.get(k.deal_id) ?? new Set()).add(k.employee_id));
+  await Promise.all(
+    [...jeDeal].map(async ([dealId, personen]) => {
+      const team = (await teamLohnLesen(ws, dealId)).filter((p) => personen.has(p.employeeId));
+      const stempel = await stempelJePerson(
+        ws,
+        dealId,
+        team.map((p) => p.employeeId)
+      );
+      for (const p of team) {
+        const r = rechnen(p, stempel.get(p.employeeId) ?? null);
+        if (r.ok) continue;
+        out.push({ dealId, dealName: namen.get(dealId) ?? "Ohne Namen", employeeId: p.employeeId, employeeName: p.name, grund: r.grund, ledgerId: null });
+      }
+    })
+  );
+
+  return out.sort((a, b) => a.dealName.localeCompare(b.dealName, "de") || a.employeeName.localeCompare(b.employeeName, "de") || a.grund.localeCompare(b.grund));
+}
