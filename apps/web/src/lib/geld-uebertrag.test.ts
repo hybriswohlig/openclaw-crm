@@ -36,6 +36,7 @@ import {
   optionenAusUmgebung,
   RUHIGE_ZEIT,
   schreibAdressePruefen,
+  tagMinus,
 } from "../../scripts/geld-start";
 
 const K = "firma-k";
@@ -525,8 +526,8 @@ describe("Hindernis: gespeicherte Firma weicht von der Firma des Auftrags ab", (
     const abw = [{ zeile: { employeeId: "hans" } }, { zeile: { employeeId: "hans" } }, { zeile: { employeeId: "ali" } }, { zeile: { employeeId: "bea" } }];
     const zuSchreiben = [{ employeeId: "hans" }, { employeeId: "ali" }];
     expect(firmaAbweichungHindernisse(abw, zuSchreiben, false, name)).toEqual([
-      "Gespeicherte Firma weicht von der Firma des Auftrags ab: Ali (1 Buchung, Liste in Abschnitt 5). Für diese Person wird nichts geschrieben.",
-      "Gespeicherte Firma weicht von der Firma des Auftrags ab: Hans (2 Buchungen, Liste in Abschnitt 5). Für diese Person wird nichts geschrieben.",
+      "Gespeicherte Firma weicht von der Firma des Auftrags ab: Ali (1 Buchung, Liste in Abschnitt 5). Es wird nichts geschrieben, bis das geklärt ist.",
+      "Gespeicherte Firma weicht von der Firma des Auftrags ab: Hans (2 Buchungen, Liste in Abschnitt 5). Es wird nichts geschrieben, bis das geklärt ist.",
     ]);
     // Bea bekommt keinen Übertrag (schon übertragen oder Saldo 0): blockiert nicht.
     expect(firmaAbweichungHindernisse(abw, [], false, name)).toEqual([]);
@@ -551,8 +552,8 @@ describe("Hindernis: Altsaldo bei gelöschter Firma", () => {
         firmaName,
       ),
     ).toEqual([
-      "Altsaldo bei gelöschter Firma Alte GmbH: Ali · 12,50 €. Für diese Person wird nichts geschrieben.",
-      "Altsaldo bei unbekannter Firma (fremd): Bea · -3,00 €. Für diese Person wird nichts geschrieben.",
+      "Altsaldo bei gelöschter Firma Alte GmbH: Ali · 12,50 €. Es wird nichts geschrieben, bis das geklärt ist.",
+      "Altsaldo bei unbekannter Firma (fremd): Bea · -3,00 €. Es wird nichts geschrieben, bis das geklärt ist.",
     ]);
     expect(geloeschteFirmaHindernisse([{ employeeId: "b", firmaId: K, saldoCents: 500 }], stand, person, firmaName)).toEqual([]);
   });
@@ -581,7 +582,11 @@ describe("Lohn doppelt erfasst (alt und neu)", () => {
       l("dana", null, "40.00", "lohn"),
     ];
     expect(lohnDoppelt(zeilen)).toEqual([{ employeeId: "ali", dealId: "d1", neuCents: 18000, altCents: 18000 }]);
-    expect(lohnDoppeltText({ employeeId: "ali", dealId: "d1", neuCents: 18000, altCents: 15000 }, () => "Ali")).toBe(
+    const d = { employeeId: "ali", dealId: "d1", neuCents: 18000, altCents: 15000 };
+    expect(lohnDoppeltText(d, () => "Ali", false)).toBe(
+      "Lohn doppelt erfasst (alt und neu): Ali · Auftrag d1 · neu 180,00 € · alt 150,00 €. Es wird nichts geschrieben, bis das geklärt ist.",
+    );
+    expect(lohnDoppeltText(d, () => "Ali", true)).toBe(
       "Lohn doppelt erfasst (alt und neu): Ali · Auftrag d1 · neu 180,00 € · alt 150,00 €. Für diese Person wird nichts geschrieben.",
     );
   });
@@ -595,6 +600,14 @@ describe("Lohn doppelt erfasst (alt und neu)", () => {
       { firmaId: K, schuldCents: 2000, vorschussCents: 0 },
     ]);
     expect(planOhnePersonen(plan, new Set())).toBe(plan);
+  });
+});
+
+describe("tagMinus", () => {
+  it("rechnet über Monats- und Jahresgrenzen", () => {
+    expect(tagMinus("2026-12-10", 90)).toBe("2026-09-11");
+    expect(tagMinus("2026-03-01", 1)).toBe("2026-02-28");
+    expect(tagMinus("2027-01-05", 10)).toBe("2026-12-26");
   });
 });
 

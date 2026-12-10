@@ -13,6 +13,7 @@ const m = vi.hoisted(() => ({
   team: vi.fn(),
   lohnTeam: vi.fn(),
   alt: vi.fn(),
+  altauftrag: vi.fn(),
 }));
 vi.mock("@/lib/api-utils", async (orig) => ({ ...(await orig<typeof import("@/lib/api-utils")>()), getAuthContext: async () => m.ctx }));
 vi.mock("@/lib/kalkulation-versionen-antwort", () => ({ dealImWorkspace: async () => m.imWs }));
@@ -34,6 +35,7 @@ vi.mock("@/services/lohn", async () => {
     lohnErneutBuchen: m.erneut,
     lohnGeprueft: m.geprueft,
     ladeAltbuchungen: m.alt,
+    istAltauftrag: m.altauftrag,
   };
 });
 
@@ -49,7 +51,7 @@ describe("/api/v1/deals/[recordId]/lohn", () => {
     m.ctx = { userId: "u1", workspaceId: "w1", workspaceRole: "admin", authMethod: "cookie" };
     m.imWs = true;
     m.zeilen.mockReset().mockResolvedValue([{ id: "l1" }]);
-    m.buchen.mockReset().mockResolvedValue({ gebucht: 2, uebersprungen: [], gebuchtFuer: [{ employeeId: "e1", employeeName: "Ali", spritgeld: true }] });
+    m.buchen.mockReset().mockResolvedValue({ gebucht: 2, uebersprungen: [], gebuchtFuer: [{ employeeId: "e1", employeeName: "Ali", lohn: true, spritgeld: true }] });
     m.korrigieren.mockReset().mockResolvedValue({ neuId: "l2" });
     m.stornieren.mockReset().mockResolvedValue(undefined);
     m.erneut.mockReset().mockResolvedValue({ gebucht: true });
@@ -58,6 +60,7 @@ describe("/api/v1/deals/[recordId]/lohn", () => {
     m.lohnTeam.mockReset().mockResolvedValue([
       { employeeId: "e2", name: "Ben", istGefahren: false, lohnStorniert: false, spritgeldStorniert: false, altbuchung: true },
     ]);
+    m.altauftrag.mockReset().mockResolvedValue(false);
     m.alt.mockReset().mockResolvedValue([{ id: "a1", employeeId: "e2", employeeName: "Ben", betragCents: 18000, datum: "2026-11-20", text: "Lohn (Altbuchung)" }]);
   });
 
@@ -82,7 +85,10 @@ describe("/api/v1/deals/[recordId]/lohn", () => {
       zeilen: [{ id: "l1" }],
       team: [{ employeeId: "e2", name: "Ben", istGefahren: false, lohnStorniert: false, spritgeldStorniert: false, altbuchung: true }],
       alt: [{ id: "a1", employeeId: "e2", employeeName: "Ben", betragCents: 18000, datum: "2026-11-20", text: "Lohn (Altbuchung)" }],
+      altauftrag: false,
     });
+    m.altauftrag.mockResolvedValueOnce(true);
+    expect((await (await GET(req("GET", undefined, "?mit=team"), params)).json()).data.altauftrag).toBe(true);
     expect(m.lohnTeam).toHaveBeenCalledWith("w1", "d1");
     expect(m.alt).toHaveBeenCalledWith("w1", "d1");
     m.imWs = false;
@@ -140,11 +146,30 @@ describe("/api/v1/deals/[recordId]/lohn", () => {
     expect((await POST(req("POST", { aktion: "korrigieren", ledgerId: "l1", basis: pauschale }), params)).status).toBe(200);
   });
 
+  it("Altauftrag: buchen und erneut ohne Bestätigung 409 ALTAUFTRAG, mit bestaetigt durchgereicht", async () => {
+    const { LohnAltauftrag } = await import("@/lib/lohn");
+    const text =
+      "Dieser Auftrag wurde vor dem Start der neuen Lohnabrechnung durchgeführt. Wurde der Lohn schon auf dem alten Weg gebucht oder bezahlt, dann bitte nicht noch einmal buchen.";
+    m.buchen.mockRejectedValueOnce(new LohnAltauftrag());
+    const b = await POST(req("POST", { aktion: "buchen" }), params);
+    expect(b.status).toBe(409);
+    expect((await b.json()).error).toEqual({ code: "ALTAUFTRAG", message: text });
+    m.erneut.mockRejectedValueOnce(new LohnAltauftrag());
+    const e = await POST(req("POST", { aktion: "erneut", employeeId: "e1" }), params);
+    expect(e.status).toBe(409);
+    expect((await e.json()).error.code).toBe("ALTAUFTRAG");
+    expect((await POST(req("POST", { aktion: "buchen", bestaetigt: true }), params)).status).toBe(200);
+    expect(m.buchen).toHaveBeenLastCalledWith("w1", "d1", "u1", { bestaetigt: true });
+    expect((await POST(req("POST", { aktion: "erneut", employeeId: "e1", bestaetigt: true }), params)).status).toBe(200);
+    expect(m.erneut).toHaveBeenLastCalledWith("w1", "d1", "e1", "u1", { bestaetigt: true });
+    expect((await POST(req("POST", { aktion: "buchen", bestaetigt: "ja" }), params)).status).toBe(400);
+  });
+
   it("buchen liefert auch, wer gebucht wurde", async () => {
     const r = await POST(req("POST", { aktion: "buchen" }), params);
     expect(r.status).toBe(200);
-    expect((await r.json()).data).toEqual({ gebucht: 2, uebersprungen: [], gebuchtFuer: [{ employeeId: "e1", employeeName: "Ali", spritgeld: true }] });
-    expect(m.buchen).toHaveBeenCalledWith("w1", "d1", "u1");
+    expect((await r.json()).data).toEqual({ gebucht: 2, uebersprungen: [], gebuchtFuer: [{ employeeId: "e1", employeeName: "Ali", lohn: true, spritgeld: true }] });
+    expect(m.buchen).toHaveBeenCalledWith("w1", "d1", "u1", { bestaetigt: false });
   });
 
   it("falsche Eingabe 400 ohne Dienst", async () => {
@@ -193,7 +218,7 @@ describe("/api/v1/deals/[recordId]/lohn", () => {
     const r = await POST(req("POST", { aktion: "erneut", employeeId: "e1" }), params);
     expect(r.status).toBe(200);
     expect((await r.json()).data).toEqual({ gebucht: true });
-    expect(m.erneut).toHaveBeenCalledWith("w1", "d1", "e1", "u1");
+    expect(m.erneut).toHaveBeenCalledWith("w1", "d1", "e1", "u1", { bestaetigt: false });
     m.erneut.mockResolvedValueOnce({ gebucht: false, grund: "SCHON_GEBUCHT" });
     const r2 = await POST(req("POST", { aktion: "erneut", employeeId: "e1" }), params);
     expect(r2.status).toBe(200);

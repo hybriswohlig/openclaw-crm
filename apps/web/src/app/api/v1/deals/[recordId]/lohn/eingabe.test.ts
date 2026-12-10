@@ -32,6 +32,10 @@ describe("pruefeBasis", () => {
 describe("pruefeLohnAktion", () => {
   it("die sechs Aktionen", () => {
     expect(pruefeLohnAktion({ aktion: "buchen" })).toEqual({ ok: true, wert: { aktion: "buchen" } });
+    expect(pruefeLohnAktion({ aktion: "buchen", bestaetigt: true })).toEqual({ ok: true, wert: { aktion: "buchen", bestaetigt: true } });
+    expect(pruefeLohnAktion({ aktion: "erneut", employeeId: "e1", bestaetigt: false })).toEqual({ ok: true, wert: { aktion: "erneut", employeeId: "e1", bestaetigt: false } });
+    expect(pruefeLohnAktion({ aktion: "buchen", bestaetigt: "ja" })).toEqual({ ok: false, fehler: "„bestaetigt“ muss ja oder nein sein." });
+    expect(pruefeLohnAktion({ aktion: "erneut", employeeId: "e1", bestaetigt: 1 }).ok).toBe(false);
     expect(pruefeLohnAktion({ aktion: "korrigieren", ledgerId: "l1", basis: { art: "pauschale", betragCents: 12000 } })).toEqual({
       ok: true,
       wert: { aktion: "korrigieren", ledgerId: "l1", basis: { art: "pauschale", betragCents: 12000 } },

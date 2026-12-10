@@ -171,4 +171,58 @@ describe.skipIf(!url)("Mitarbeiterkonto frei ändern auf Postgres", { timeout: 2
       await sql`delete from workspaces where id = ${neu}`;
     }
   });
+
+  it("alte Zeilen nach dem Start: Lohn und Auszahlung weder ändern noch löschen, keine Art wird zu Lohn; Erstattung bleibt änderbar", async () => {
+    const w = randomUUID();
+    const ben = randomUUID();
+    const obj = randomUUID();
+    const firma = randomUUID();
+    await sql`insert into workspaces (id, name, slug) values (${w}, 'Nach-Start-Test', ${`t-${w}`})`;
+    await sql`insert into objects (id, workspace_id, slug, singular_name, plural_name) values (${obj}, ${w}, 'operating_companies', 'Firma', 'Firmen')`;
+    await sql`insert into records (id, object_id) values (${firma}, ${obj})`;
+    await sql`insert into employees (id, workspace_id, name, hourly_rate) values (${ben}, ${w}, 'Ben', '20.00')`;
+    const [erst, sach, lohnAlt, zahlAlt, vorher] = [randomUUID(), randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+    await sql`insert into employee_ledger (id, workspace_id, employee_id, date, kind, amount, quelle, description, operating_company_id) values
+      (${erst}, ${w}, ${ben}, '2026-12-01', 'reimbursement', '120.00', null, 'Sprit', ${firma}),
+      (${sach}, ${w}, ${ben}, '2026-11-01', 'in_kind', '30.00', null, 'Handy', ${firma}),
+      (${lohnAlt}, ${w}, ${ben}, '2026-11-02', 'earning', '180.00', null, 'Lohn alt', ${firma}),
+      (${zahlAlt}, ${w}, ${ben}, '2026-11-03', 'payment', '100.00', null, 'Auszahlung alt', ${firma}),
+      (${vorher}, ${w}, ${ben}, '2026-11-04', 'reimbursement', '10.00', null, 'Vor dem Start', ${firma})`;
+    try {
+      // Vor dem Start (kein Geldort): wie bisher, auch der Wechsel zu Lohn.
+      expect(await fin.updateEmployeeLedgerEntry(vorher, w, { kind: "earning" })).toMatchObject({ kind: "earning" });
+
+      await sql`insert into geldorte (id, workspace_id, operating_company_id, art, name) values (${randomUUID()}, ${w}, ${firma}, 'bank', 'Bank')`;
+      const abgelehnt = async (p: Promise<unknown>, text: string) => {
+        const e = await p.catch((x: unknown) => x);
+        expect(e).toBeInstanceOf(fin.LedgerGesperrt);
+        expect((e as Error).message).toBe(text);
+      };
+      // Erstattung zu Lohn, Sachbezug zu Auszahlung: abgelehnt.
+      await abgelehnt(fin.updateEmployeeLedgerEntry(erst, w, { kind: "earning" }), fin.ALTE_LOHNERFASSUNG_TEXT);
+      await abgelehnt(fin.updateEmployeeLedgerEntry(sach, w, { kind: "payment" }), fin.ALTE_LOHNERFASSUNG_TEXT);
+      // Alter Lohn ändern, alte Auszahlung löschen: abgelehnt.
+      await abgelehnt(fin.updateEmployeeLedgerEntry(lohnAlt, w, { amount: "200.00" }), fin.ALTE_LOHNERFASSUNG_TEXT);
+      await abgelehnt(fin.updateEmployeeLedgerEntry(lohnAlt, w, { kind: "reimbursement" }), fin.ALTE_LOHNERFASSUNG_TEXT);
+      await abgelehnt(fin.deleteEmployeeLedgerEntry(zahlAlt, w), "Alte Lohn- und Auszahlungsbuchungen lassen sich nicht mehr ändern oder löschen. Bitte Claude Bescheid sagen, wenn eine falsch ist.");
+      await abgelehnt(fin.deleteEmployeeLedgerEntry(lohnAlt, w), fin.ALTE_LOHNZEILE_TEXT);
+      const stand = await sql`select id, kind::text, amount::text from employee_ledger where workspace_id = ${w} and id in (${erst}, ${sach}, ${lohnAlt}, ${zahlAlt}) order by date`;
+      expect(stand.map((r) => [r.kind, r.amount])).toEqual([
+        ["in_kind", "30.00"],
+        ["earning", "180.00"],
+        ["payment", "100.00"],
+        ["reimbursement", "120.00"],
+      ]);
+      // Erstattung ohne Übertrag: Betrag, Datum, Text änderbar; Sachbezug löschbar.
+      expect(await fin.updateEmployeeLedgerEntry(erst, w, { amount: "125.00", date: "2026-12-02", description: "Sprit Fahrt 2", kind: "reimbursement" })).toMatchObject({
+        amount: "125.00",
+        kind: "reimbursement",
+      });
+      expect(await fin.deleteEmployeeLedgerEntry(sach, w)).toEqual({ id: sach });
+    } finally {
+      await sql`delete from employee_ledger where workspace_id = ${w}`;
+      await sql`delete from geldorte where workspace_id = ${w}`;
+      await sql`delete from workspaces where id = ${w}`;
+    }
+  });
 });

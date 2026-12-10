@@ -223,7 +223,7 @@ describe.skipIf(!url)("Geld-Start auf Postgres", { timeout: 60_000 }, () => {
       "Gespeicherte Firma weicht von der Firma des Auftrags ab: 1 Altbuchungen\n    Hans · 28.11.2026 · Verdienst (earning) · 25,00 € · gespeichert Kottke-Umzüge, Auftrag Ceylan Operations",
     );
     expect(text).toContain(
-      "✗ Gespeicherte Firma weicht von der Firma des Auftrags ab: Hans (1 Buchung, Liste in Abschnitt 5). Für diese Person wird nichts geschrieben.",
+      "✗ Gespeicherte Firma weicht von der Firma des Auftrags ab: Hans (1 Buchung, Liste in Abschnitt 5). Es wird nichts geschrieben, bis das geklärt ist.",
     );
     expect(text).toContain("Mit diesen Punkten schreibt das Skript nichts.");
     // Gabis Übertrag steht im Fixture vor Hans' Altzeile: die zählt als seitdem neu angelegt.
@@ -278,7 +278,7 @@ describe.skipIf(!url)("Geld-Start auf Postgres", { timeout: 60_000 }, () => {
     const olga = await G.person("Olga");
     await zeile(olga, "earning", "12.50", weg, { w: G.w });
     const gelesen = await lesePlan(G.env);
-    expect(gelesen.text).toMatch(/✗ Altsaldo bei gelöschter Firma .*: Olga · 12,50 €\. Für diese Person wird nichts geschrieben\./);
+    expect(gelesen.text).toMatch(/✗ Altsaldo bei gelöschter Firma .*: Olga · 12,50 €\. Es wird nichts geschrieben, bis das geklärt ist\./);
     await expect(skript.main({ ...G.env, SCHREIBEN: "j", PLAN: gelesen.plan }, () => {})).rejects.toThrow("Nichts geschrieben. Erst diese Punkte klären");
     expect(await anzahl(sql`select count(*)::int as n from employee_ledger where workspace_id = ${G.w} and quelle is not null`)).toBe(0);
     expect(await anzahl(sql`select count(*)::int as n from geldorte where workspace_id = ${G.w}`)).toBe(0);
@@ -464,7 +464,7 @@ describe.skipIf(!url)("Geld-Start auf Postgres", { timeout: 60_000 }, () => {
     expect(danach.text).toContain("Jan · Ceylan Operations: übertragen 70,00 €, Altsaldo heute 0,00 €, Differenz -70,00 €");
     expect(danach.text).toContain("Jan · Kottke-Umzüge: übertragen 0,00 €, Altsaldo heute 70,00 €, Differenz 70,00 €");
     expect(danach.text).toContain("Jan · zusammen: übertragen 70,00 €, Altsaldo heute 70,00 €, Differenz 0,00 €");
-    expect(danach.text).toContain("Für diese Person wird nichts geschrieben. Bitte melden, das muss von Hand geklärt werden.");
+    expect(danach.text).toContain("Es wird nichts geschrieben, bis das geklärt ist. Bitte melden, das muss von Hand geklärt werden.");
     expect(danach.text).toContain("Zu schreiben: 0 Paare (0 Zeilen)");
     expect(danach.text).toMatch(/Nur wenn die anderen Personen trotzdem jetzt geschrieben werden sollen: SCHREIBEN=j PLAN=[0-9a-f]{10} STICHTAG=2026-12-01 ABWEICHUNG_OK=j /);
 
@@ -664,7 +664,7 @@ describe.skipIf(!url)("Geld-Start auf Postgres", { timeout: 60_000 }, () => {
     await zeile(sam, "earning", "30.00", D.k, { w: D.w });
     const gelesen = await lesePlan(D.env);
     expect(gelesen.text).toContain(
-      `✗ Lohn doppelt erfasst (alt und neu): Rita · Auftrag ${auftrag} · neu 180,00 € · alt 180,00 €. Für diese Person wird nichts geschrieben.`,
+      `✗ Lohn doppelt erfasst (alt und neu): Rita · Auftrag ${auftrag} · neu 180,00 € · alt 180,00 €. Es wird nichts geschrieben, bis das geklärt ist.`,
     );
     expect(gelesen.text).not.toContain("✓ Keine Widersprüche.");
     expect(gelesen.text).toContain("Lohn doppelt erfasst bei 1 Person(en): ihr Übertrag wird NICHT geschrieben");
@@ -683,5 +683,27 @@ describe.skipIf(!url)("Geld-Start auf Postgres", { timeout: 60_000 }, () => {
     expect(t).toContain("Weiterhin offen (ABWEICHUNG_OK=j), Lohn doppelt erfasst, für diese Personen wurde nichts geschrieben:");
     const uebertraege = await sql`select employee_id, amount::text from employee_ledger where workspace_id = ${D.w} and quelle = 'uebertrag'`;
     expect(uebertraege.map((r) => [r.employee_id, r.amount])).toEqual([[sam, "30.00"]]);
+  });
+
+  it("Abschnitt 5 nennt Altlöhne ohne Auftrag der letzten 90 Tage (nur Information, nicht im Plan-Code)", async () => {
+    const A = await aufbau("Altlöhne ohne Auftrag");
+    const [tom, uli] = [await A.person("Tom"), await A.person("Uli")];
+    const heute = (await import("@/lib/berlin-date")).berlinDateString();
+    const vor10 = skript.tagMinus(heute, 10);
+    await zeile(tom, "earning", "90.00", A.k, { w: A.w, datum: vor10 });
+    await zeile(uli, "earning", "60.00", A.k, { w: A.w, datum: skript.tagMinus(heute, 120) });
+    await zeile(uli, "earning", "70.00", A.k, { w: A.w, datum: vor10, deal: await A.deal(A.k) });
+    await zeile(uli, "payment", "20.00", A.k, { w: A.w, datum: vor10 });
+    const env = { ...A.env, STICHTAG: heute };
+    const vorher = await lesePlan(env);
+    expect(vorher.text).toContain(`Altlöhne ohne Auftrag (letzte 90 Tage): 1\n    Tom · ${skript.tagMinus(heute, 10).split("-").reverse().join(".")} · 90,00 €`);
+    expect(vorher.text).toContain("Diese Löhne erkennt die Akte nicht als gebucht. Bei Aufträgen aus dieser Zeit fragt sie deshalb vor dem Buchen nach.");
+    expect(vorher.text).not.toContain("✗ Alt");
+    // Nicht im Plan-Code: eine weitere solche Zeile ändert nur die Anzeige, nicht den Code (Saldo bleibt gleich).
+    await zeile(tom, "earning", "5.00", A.k, { w: A.w, datum: vor10 });
+    await zeile(tom, "earning", "-5.00", A.k, { w: A.w, datum: vor10 });
+    const nachher = await lesePlan(env);
+    expect(nachher.text).toContain("Altlöhne ohne Auftrag (letzte 90 Tage): 3");
+    expect(nachher.plan).toBe(vorher.plan);
   });
 });

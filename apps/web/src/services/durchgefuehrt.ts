@@ -2,6 +2,7 @@ import { db } from "@/db";
 import { statuses } from "@/db/schema";
 import { moveCompletedSetzen } from "@/lib/durchgefuehrt";
 import { LohnNichtEingerichtet } from "@/lib/geldorte";
+import { LohnAltauftrag } from "@/lib/lohn";
 import { eq } from "drizzle-orm";
 import { getRecord, updateRecord } from "./records";
 
@@ -57,12 +58,13 @@ export async function markiereDurchgefuehrt(input: {
   }
 
   // Lohn P1a: automatischer Lohn je Teammitglied. Fehler brechen den Stufenwechsel nie.
-  // Vor dem Start der Lohnabrechnung (kein echter Geldort) bucht der Lauf nichts; das ist
-  // kein Fehler und wird nicht geloggt.
+  // Vor dem Start der Lohnabrechnung (kein echter Geldort) und auf Altaufträgen bucht der Lauf
+  // nichts; das ist kein Fehler und wird nicht geloggt.
   try {
     const { lohnFuerAuftragBuchen } = await import("./lohn");
     await lohnFuerAuftragBuchen(input.workspaceId, input.recordId, input.updatedBy);
   } catch (err) {
-    if (!(err instanceof LohnNichtEingerichtet)) console.error("[durchgefuehrt] Lohn fehlgeschlagen:", err);
+    // Altauftrag (vor dem Start durchgeführt): der Hook bucht dort nie, auch nicht beim Hin- und Herstellen der Stufe.
+    if (!(err instanceof LohnNichtEingerichtet) && !(err instanceof LohnAltauftrag)) console.error("[durchgefuehrt] Lohn fehlgeschlagen:", err);
   }
 }

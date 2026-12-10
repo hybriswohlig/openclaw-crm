@@ -373,6 +373,10 @@ export function saldenVergleichen(
 // ─── Hindernisse vor dem Schreiben ────────────────────────────────────────────
 
 export const FIRMA_ABWEICHUNG_TEXT = "Gespeicherte Firma weicht von der Firma des Auftrags ab";
+/** Hindernis ohne Schalter: der ganze Lauf schreibt nichts. */
+export const NICHTS_BIS_GEKLAERT = "Es wird nichts geschrieben, bis das geklärt ist.";
+/** Mit Schalter (ABWEICHUNG_OK, FIRMA_ABWEICHUNG_OK): nur diese Person bleibt außen vor. */
+export const NUR_PERSON_NICHTS = "Für diese Person wird nichts geschrieben.";
 
 /**
  * Altzeilen (`quelle` leer), deren gespeicherte Firma nicht die heutige Firma
@@ -413,7 +417,7 @@ export function firmaAbweichungHindernisse(
   }
   return [...anzahl]
     .sort(([a], [b]) => person(a).localeCompare(person(b), "de") || vgl(a, b))
-    .map(([emp, n]) => `${FIRMA_ABWEICHUNG_TEXT}: ${person(emp)} (${n} ${n === 1 ? "Buchung" : "Buchungen"}, Liste in Abschnitt 5). Für diese Person wird nichts geschrieben.`);
+    .map(([emp, n]) => `${FIRMA_ABWEICHUNG_TEXT}: ${person(emp)} (${n} ${n === 1 ? "Buchung" : "Buchungen"}, Liste in Abschnitt 5). ${NICHTS_BIS_GEKLAERT}`);
 }
 
 /** Stand einer Firma im Workspace. */
@@ -434,7 +438,7 @@ export function geloeschteFirmaHindernisse(
     const st = stand(p.firmaId);
     if (st === "da") continue;
     const wo = st === "geloescht" ? `gelöschter Firma ${firmaName(p.firmaId)}` : `unbekannter Firma (${p.firmaId})`;
-    out.push(`Altsaldo bei ${wo}: ${person(p.employeeId)} · ${centZuEuroText(p.saldoCents)}. Für diese Person wird nichts geschrieben.`);
+    out.push(`Altsaldo bei ${wo}: ${person(p.employeeId)} · ${centZuEuroText(p.saldoCents)}. ${NICHTS_BIS_GEKLAERT}`);
   }
   return out.sort(vgl);
 }
@@ -482,9 +486,12 @@ export function lohnDoppelt(
     .sort((a, b) => vgl(a.employeeId, b.employeeId) || vgl(a.dealId, b.dealId));
 }
 
-/** Zeile für die Ausgabe: Person, Auftrag, beide Beträge. */
-export function lohnDoppeltText(d: LohnDoppelt, person: (id: string) => string): string {
-  return `${LOHN_DOPPELT_TEXT}: ${person(d.employeeId)} · Auftrag ${d.dealId} · neu ${centZuEuroText(d.neuCents)} · alt ${centZuEuroText(d.altCents)}. Für diese Person wird nichts geschrieben.`;
+/**
+ * Zeile für die Ausgabe: Person, Auftrag, beide Beträge. `ok` (ABWEICHUNG_OK=j):
+ * nur für diese Person nichts; sonst schreibt der ganze Lauf nichts.
+ */
+export function lohnDoppeltText(d: LohnDoppelt, person: (id: string) => string, ok: boolean): string {
+  return `${LOHN_DOPPELT_TEXT}: ${person(d.employeeId)} · Auftrag ${d.dealId} · neu ${centZuEuroText(d.neuCents)} · alt ${centZuEuroText(d.altCents)}. ${ok ? NUR_PERSON_NICHTS : NICHTS_BIS_GEKLAERT}`;
 }
 
 /** Plan ohne diese Personen: ihre Paare fallen aus `zuSchreiben` und aus den Summen. */

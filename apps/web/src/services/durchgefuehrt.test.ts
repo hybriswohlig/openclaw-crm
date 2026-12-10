@@ -31,6 +31,15 @@ describe("markiereDurchgefuehrt: Lohnlauf", () => {
     fehler.mockRestore();
   });
 
+  it("Altauftrag: Lauf wirft LohnAltauftrag, Hook endet still", async () => {
+    const { LohnAltauftrag } = await import("@/lib/lohn");
+    const fehler = vi.spyOn(console, "error").mockImplementation(() => {});
+    m.lauf.mockRejectedValueOnce(new LohnAltauftrag());
+    await expect(markiereDurchgefuehrt(eingabe)).resolves.toBeUndefined();
+    expect(fehler).not.toHaveBeenCalled();
+    fehler.mockRestore();
+  });
+
   it("anderer Fehler: geloggt, Stufenwechsel bricht trotzdem nicht", async () => {
     const fehler = vi.spyOn(console, "error").mockImplementation(() => {});
     m.lauf.mockRejectedValueOnce(new Error("kaputt"));

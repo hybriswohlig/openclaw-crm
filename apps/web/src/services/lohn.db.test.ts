@@ -28,7 +28,7 @@ describe.skipIf(!url)("Lohn auf Postgres", { timeout: 20_000 }, () => {
   const ws = randomUUID();
   const fremdWs = randomUUID();
   const [ocObj, dealObj] = [randomUUID(), randomUUID()];
-  const [aName, aFirma, aDatum, aStufe] = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+  const [aName, aFirma, aDatum, aStufe, aFertig] = [randomUUID(), randomUUID(), randomUUID(), randomUUID(), randomUUID()];
   const [stDone, stBooked, stPaid] = [randomUUID(), randomUUID(), randomUUID()];
   const firmaK = randomUUID();
   const [deal1, deal2, dealAlt, dealOffen, dealBezahlt] = [randomUUID(), randomUUID(), randomUUID(), randomUUID(), randomUUID()];
@@ -49,7 +49,8 @@ describe.skipIf(!url)("Lohn auf Postgres", { timeout: 20_000 }, () => {
       (${aName}, ${dealObj}, 'name', 'Name', 'text'),
       (${aFirma}, ${dealObj}, 'operating_company', 'Firma', 'record_reference'),
       (${aDatum}, ${dealObj}, 'move_date', 'Umzug', 'date'),
-      (${aStufe}, ${dealObj}, 'stage', 'Stufe', 'status')`;
+      (${aStufe}, ${dealObj}, 'stage', 'Stufe', 'status'),
+      (${aFertig}, ${dealObj}, 'move_completed_at', 'Durchgeführt am', 'timestamp')`;
     await sql`insert into statuses (id, attribute_id, title, stage_category) values
       (${stDone}, ${aStufe}, 'Durchgeführt', 'done_unpaid'), (${stBooked}, ${aStufe}, 'Gebucht', 'booked'), (${stPaid}, ${aStufe}, 'Bezahlt', 'paid')`;
     await sql`insert into records (id, object_id) values (${firmaK}, ${ocObj})`;
@@ -113,8 +114,8 @@ describe.skipIf(!url)("Lohn auf Postgres", { timeout: 20_000 }, () => {
       { dealId: deal1, dealName: "Umzug Meier", employeeId: dana, employeeName: "Dana", grund: "KEINE_ZEITEN", ledgerId: null },
     ]);
     expect([...r1.gebuchtFuer].sort((a, b) => a.employeeName.localeCompare(b.employeeName))).toEqual([
-      { employeeId: ali, employeeName: "Ali", spritgeld: false },
-      { employeeId: bea, employeeName: "Bea", spritgeld: true },
+      { employeeId: ali, employeeName: "Ali", lohn: true, spritgeld: false },
+      { employeeId: bea, employeeName: "Bea", lohn: true, spritgeld: true },
     ]);
     const r2 = await svc.lohnFuerAuftragBuchen(ws, deal1, "u1");
     expect(r2.gebucht).toBe(0);
@@ -282,7 +283,7 @@ describe.skipIf(!url)("Lohn auf Postgres", { timeout: 20_000 }, () => {
     expect(await svc.lohnFuerAuftragBuchen(ws, dealBezahlt, null)).toEqual({
       gebucht: 2,
       uebersprungen: [],
-      gebuchtFuer: [{ employeeId: cem, employeeName: "Cem", spritgeld: true }],
+      gebuchtFuer: [{ employeeId: cem, employeeName: "Cem", lohn: true, spritgeld: true }],
     });
     const nachher = await svc.ladePruefliste(ws);
     expect(nachher.filter((p) => p.dealId === dealBezahlt)).toEqual([]);
@@ -607,6 +608,8 @@ describe.skipIf(!url)("Lohn auf Postgres", { timeout: 20_000 }, () => {
     const lauf = await svc.lohnFuerAuftragBuchen(ws, deal, null);
     expect(lauf.gebucht).toBe(1);
     expect(lauf.uebersprungen.map((p) => p.grund)).toEqual(["KEIN_SATZ"]);
+    // Nur Spritgeld, kein Lohn: gebuchtFuer sagt das je Person.
+    expect(lauf.gebuchtFuer).toEqual([{ employeeId: ben, employeeName: "Ben", lohn: false, spritgeld: true }]);
     const [sprit] = await lohnZeilen(ben, deal);
     expect(sprit).toMatchObject({ quelle: "spritgeld", amount: "20.00" });
 
@@ -642,7 +645,7 @@ describe.skipIf(!url)("Lohn auf Postgres", { timeout: 20_000 }, () => {
     expect(await svc.lohnFuerAuftragBuchen(ws, d1, null)).toEqual({
       gebucht: 1,
       uebersprungen: [],
-      gebuchtFuer: [{ employeeId: ida, employeeName: "Ida", spritgeld: false }],
+      gebuchtFuer: [{ employeeId: ida, employeeName: "Ida", lohn: true, spritgeld: false }],
     });
     expect(await lohnZeilen(ida, d1).then((z) => z.map((x) => [x.quelle, x.amount]))).toEqual([["lohn", "70.00"]]);
 
@@ -756,7 +759,7 @@ describe.skipIf(!url)("Lohn auf Postgres", { timeout: 20_000 }, () => {
       await sql`insert into geldorte (id, workspace_id, operating_company_id, art, name, created_at) values
         (${randomUUID()}, ${ohne}, ${firma}, 'bank', 'Bank', now() - interval '1 hour')`;
       expect((await svc.ladePruefliste(ohne)).map((p) => [p.employeeId, p.grund])).toEqual([[person, "NICHT_GEBUCHT"]]);
-      expect((await svc.lohnFuerAuftragBuchen(ohne, deal, null)).gebuchtFuer).toEqual([{ employeeId: person, employeeName: "Olaf", spritgeld: true }]);
+      expect((await svc.lohnFuerAuftragBuchen(ohne, deal, null)).gebuchtFuer).toEqual([{ employeeId: person, employeeName: "Olaf", lohn: true, spritgeld: true }]);
       expect(await zeilenOhne()).toBe(2);
       expect(await svc.ladePruefliste(ohne)).toEqual([]);
     } finally {
@@ -780,5 +783,58 @@ describe.skipIf(!url)("Lohn auf Postgres", { timeout: 20_000 }, () => {
     ]);
     expect(await svc.lohnErneutBuchen(ws, deal, kai, null)).toEqual({ gebucht: false, spritgeld: false, grund: "KEINE_FIRMA" });
     expect(await lohnZeilen(kai, deal)).toHaveLength(0);
+  });
+
+  it("Altauftrag (vor dem Start durchgeführt): Lauf ohne Bestätigung bucht nichts, mit Bestätigung Ben ja, Ali Altbuchung", async () => {
+    const { LohnAltauftrag } = await import("@/lib/lohn");
+    // Start vor 36 Stunden, Stufe vor 3 Tagen betreten. Ali hat alten Lohn am Auftrag, Ben nichts.
+    const { person: ben, deal } = await erledigterAuftrag("Ben Alt", { tageZurueck: 3, gefahren: false });
+    const aliAlt = randomUUID();
+    await sql`insert into employees (id, workspace_id, name, hourly_rate, rate_work_cents, rate_drive_cents, lohnart, pauschale_cents) values
+      (${aliAlt}, ${ws}, 'Ali Alt', '20.00', 2000, 1500, 'pauschale', 15000)`;
+    await sql`insert into deal_employees (id, deal_record_id, employee_id, confirmed_at, ist_gefahren) values (gen_random_uuid()::text, ${deal}, ${aliAlt}, now(), false)`;
+    const alt = randomUUID();
+    await sql`insert into employee_ledger (id, workspace_id, employee_id, date, kind, amount, operating_company_id, deal_record_id) values
+      (${alt}, ${ws}, ${aliAlt}, '2026-11-19', 'earning', '150.00', ${firmaK}, ${deal})`;
+    const anzahl = async () => (await sql`select count(*)::int as n from employee_ledger where workspace_id = ${ws} and deal_record_id = ${deal}`)[0].n as number;
+
+    expect(await svc.istAltauftrag(ws, deal)).toBe(true);
+    // Lauf wie aus dem Hook (ohne Bestätigung) und Lohn buchen je Person: abgelehnt, nichts geschrieben.
+    await expect(svc.lohnFuerAuftragBuchen(ws, deal, null)).rejects.toBeInstanceOf(LohnAltauftrag);
+    await expect(svc.lohnErneutBuchen(ws, deal, ben, null)).rejects.toBeInstanceOf(LohnAltauftrag);
+    expect(await anzahl()).toBe(1);
+    // Nicht in Zu prüfen (Stufe vor dem Start betreten).
+    expect(await svc.ladePruefliste(ws, deal)).toEqual([]);
+
+    const lauf = await svc.lohnFuerAuftragBuchen(ws, deal, "u1", { bestaetigt: true });
+    expect(lauf.gebuchtFuer).toEqual([{ employeeId: ben, employeeName: "Ben Alt", lohn: true, spritgeld: false }]);
+    expect(lauf.uebersprungen).toEqual([
+      { dealId: deal, dealName: "Umzug Ben Alt", employeeId: aliAlt, employeeName: "Ali Alt", grund: "ALTBUCHUNG", ledgerId: alt },
+    ]);
+    expect((await lohnZeilen(ben, deal)).map((z) => [z.quelle, z.amount])).toEqual([["lohn", "180.00"]]);
+    expect(await svc.lohnErneutBuchen(ws, deal, aliAlt, null, { bestaetigt: true })).toEqual({ gebucht: false, spritgeld: false, grund: "ALTBUCHUNG" });
+  });
+
+  it("Altauftrag auch nach Zurück- und Wiederherstellen der Stufe (move_completed_at vor dem Start); sonst kein Altauftrag", async () => {
+    const { LohnAltauftrag } = await import("@/lib/lohn");
+    // Stufe gerade neu betreten, aber zuerst durchgeführt vor 3 Tagen.
+    const { deal } = await erledigterAuftrag("Hin Her", { tageZurueck: 0 });
+    await sql`insert into record_values (id, record_id, attribute_id, timestamp_value) values (${randomUUID()}, ${deal}, ${aFertig}, now() - interval '3 days')`;
+    expect(await svc.istAltauftrag(ws, deal)).toBe(true);
+    await expect(svc.lohnFuerAuftragBuchen(ws, deal, null)).rejects.toBeInstanceOf(LohnAltauftrag);
+
+    // Nach dem Start durchgeführt: kein Altauftrag, der Lauf bucht ohne Rückfrage.
+    const { deal: neu } = await erledigterAuftrag("Neu Fertig", { tageZurueck: 0 });
+    await sql`insert into record_values (id, record_id, attribute_id, timestamp_value) values (${randomUUID()}, ${neu}, ${aFertig}, now())`;
+    expect(await svc.istAltauftrag(ws, neu)).toBe(false);
+    expect((await svc.lohnFuerAuftragBuchen(ws, neu, null)).gebucht).toBe(2);
+    expect(await svc.istAltauftrag(ws, deal1)).toBe(false);
+
+    // Nicht durchgeführt (Stufe gebucht), auch mit alter Stufe: nie ein Altauftrag.
+    await sql`update deal_workflow_state set stage_entered_at = now() - interval '10 days' where record_id = ${dealOffen}`;
+    expect(await svc.istAltauftrag(ws, dealOffen)).toBe(false);
+    await sql`update deal_workflow_state set stage_entered_at = now() where record_id = ${dealOffen}`;
+    // Fremder Workspace: nie.
+    expect(await svc.istAltauftrag(fremdWs, deal)).toBe(false);
   });
 });

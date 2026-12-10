@@ -15,7 +15,7 @@ import { berlinDateString } from "@/lib/berlin-date";
 import { zeilen } from "@/lib/db-werte";
 import type { GeldortArt } from "@/lib/geldorte";
 import { centZuDezimal } from "@/lib/kosten-aufteilen";
-import { lohnRechnen, stundenBetragCents, type LohnBasis } from "@/lib/lohn";
+import { LohnAltauftrag, lohnRechnen, stundenBetragCents, type LohnBasis } from "@/lib/lohn";
 import { dealTerminLesen, teamLohnLesen, type TeamLohnZeile } from "./einsatz";
 import type { DbExecutor } from "./einsatz-personen";
 import { vorschussAnwenden, zuordnungenSperren } from "./auszahlung";
@@ -56,6 +56,8 @@ export interface LohnPruefung {
 export interface LohnGebuchtFuer {
   employeeId: string;
   employeeName: string;
+  /** true, wenn dieser Lauf eine Lohnzeile für die Person eingefügt hat. */
+  lohn: boolean;
   /** true, wenn dieser Lauf Spritgeld gebucht hat (mit oder ohne Lohn). */
   spritgeld: boolean;
 }
@@ -235,6 +237,41 @@ export async function ladeAltbuchungen(ws: string, dealId: string): Promise<Lohn
   }));
 }
 
+/**
+ * Altauftrag: der Auftrag steht auf „Durchgeführt“ oder „Bezahlt“ und hat diese
+ * Stufe zuerst vor dem Start der neuen Lohnabrechnung (`featureStart`) erreicht.
+ * Zeitpunkt wie in der Prüfliste (`stage_entered_at`, sonst `updated_at` des
+ * Auftrags), dazu `move_completed_at` (setzt der Hook beim ersten
+ * „Durchgeführt“ und überschreibt es nie): der frühere zählt. So bleibt ein
+ * Auftrag ein Altauftrag, auch wenn ihn jemand nach dem Start zurück und wieder
+ * auf „Durchgeführt“ stellt. Ohne Start oder nicht durchgeführt: nie.
+ */
+export async function istAltauftrag(ws: string, dealId: string, ex: DbExecutor = db): Promise<boolean> {
+  const start = await featureStart(ws, ex);
+  if (!start) return false;
+  const [r] = zeilen<{ alt: boolean | null }>(
+    await ex.execute(sql`
+      SELECT (
+        LEAST(
+          COALESCE(w.stage_entered_at, r.updated_at),
+          (SELECT MIN(v.timestamp_value) FROM record_values v
+             INNER JOIN attributes a ON a.id = v.attribute_id AND a.slug = 'move_completed_at' AND a.object_id = r.object_id
+             WHERE v.record_id = r.id)
+        ) < ${start.toISOString()}::text::timestamp
+      ) AS alt
+      FROM records r
+      INNER JOIN objects o ON o.id = r.object_id AND o.workspace_id = ${ws} AND o.slug = 'deals'
+      INNER JOIN record_values sv ON sv.record_id = r.id
+      INNER JOIN attributes sa ON sa.id = sv.attribute_id AND sa.slug = 'stage' AND sa.object_id = r.object_id
+      INNER JOIN statuses st ON st.attribute_id = sa.id AND st.id = sv.text_value
+      LEFT JOIN deal_workflow_state w ON w.record_id = r.id
+      WHERE r.id = ${dealId} AND r.deleted_at IS NULL AND st.stage_category IN ('done_unpaid', 'paid')
+      LIMIT 1
+    `)
+  );
+  return r?.alt === true;
+}
+
 /** Was beide Buchungswege je Auftrag brauchen: Name, Firma, Datum, Spritgeld, Stempel. */
 async function auftragKontext(ws: string, dealId: string, ids: string[]) {
   const [kopf, firmaId, termin, stempel] = await Promise.all([
@@ -330,14 +367,22 @@ async function spritgeldEinfuegen(tx: DbExecutor, ws: string, dealId: string, em
  * noch Spritgeld (`ALTBUCHUNG`). Ohne Firma am Auftrag bucht der Lauf nichts
  * (`KEINE_FIRMA`). `gebuchtFuer`: wer in diesem Lauf wirklich eine Zeile bekam.
  * Vor dem Start der neuen Logik (`featureStart` null) wirft der Lauf
- * `LohnNichtEingerichtet`, ohne etwas zu buchen.
+ * `LohnNichtEingerichtet`, ohne etwas zu buchen. Auf einem Altauftrag
+ * (`istAltauftrag`) ohne `bestaetigt` wirft er `LohnAltauftrag`.
  */
-export async function lohnFuerAuftragBuchen(ws: string, dealId: string, _userId: string | null): Promise<LohnLauf> {
+export async function lohnFuerAuftragBuchen(
+  ws: string,
+  dealId: string,
+  _userId: string | null,
+  opts: { bestaetigt?: boolean } = {}
+): Promise<LohnLauf> {
   const uebersprungen: LohnPruefung[] = [];
   const gebuchtFuer: LohnGebuchtFuer[] = [];
   if (!(await auftragImWorkspace(ws, dealId))) return { gebucht: 0, uebersprungen, gebuchtFuer };
   // Vor dem Start (kein echter Geldort) bucht der Lauf nichts: `LohnNichtEingerichtet`.
   await startPruefen(ws);
+  // Altauftrag nur mit Bestätigung (der Hook bestätigt nie): `LohnAltauftrag`.
+  if (!opts.bestaetigt && (await istAltauftrag(ws, dealId))) throw new LohnAltauftrag();
   const team = await teamLohnLesen(ws, dealId);
   if (team.length === 0) return { gebucht: 0, uebersprungen, gebuchtFuer };
 
@@ -430,7 +475,7 @@ export async function lohnFuerAuftragBuchen(ws: string, dealId: string, _userId:
           spritGebucht = true;
         }
       }
-      if (lohnGebucht || spritGebucht) gebuchtFuer.push({ employeeId: p.employeeId, employeeName: p.name, spritgeld: spritGebucht });
+      if (lohnGebucht || spritGebucht) gebuchtFuer.push({ employeeId: p.employeeId, employeeName: p.name, lohn: lohnGebucht, spritgeld: spritGebucht });
     }
   });
   return { gebucht, uebersprungen, gebuchtFuer };
@@ -445,17 +490,20 @@ export async function lohnFuerAuftragBuchen(ws: string, dealId: string, _userId:
  * bleiben, wie sie sind. Gibt es schon eine aktive Lohnzeile, passiert nichts
  * (`SCHON_GEBUCHT`); ebenso bei einer Altbuchung der Person an diesem Auftrag
  * (`ALTBUCHUNG`) und bei einem Auftrag ohne Firma (`KEINE_FIRMA`). Vor dem
- * Start wirft er `LohnNichtEingerichtet`.
+ * Start wirft er `LohnNichtEingerichtet`, auf einem Altauftrag ohne
+ * `bestaetigt` `LohnAltauftrag`.
  * `spritgeld`: true, wenn dieser Aufruf Spritgeld gebucht hat.
  */
 export async function lohnErneutBuchen(
   ws: string,
   dealId: string,
   employeeId: string,
-  _userId: string | null
+  _userId: string | null,
+  opts: { bestaetigt?: boolean } = {}
 ): Promise<{ gebucht: boolean; spritgeld: boolean; grund?: "KEINE_ZEITEN" | "KEIN_SATZ" | "SCHON_GEBUCHT" | "NICHT_IM_TEAM" | "ALTBUCHUNG" | "KEINE_FIRMA" }> {
   if (!(await auftragImWorkspace(ws, dealId))) return { gebucht: false, spritgeld: false, grund: "NICHT_IM_TEAM" };
   await startPruefen(ws);
+  if (!opts.bestaetigt && (await istAltauftrag(ws, dealId))) throw new LohnAltauftrag();
   const p = (await teamLohnLesen(ws, dealId)).find((t) => t.employeeId === employeeId);
   if (!p) return { gebucht: false, spritgeld: false, grund: "NICHT_IM_TEAM" };
 

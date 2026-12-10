@@ -69,6 +69,8 @@ import {
   istGepoolt,
   lohnDoppelt,
   lohnDoppeltText,
+  NICHTS_BIS_GEKLAERT,
+  NUR_PERSON_NICHTS,
   planOhnePersonen,
   saldenJe,
   planCode,
@@ -187,6 +189,12 @@ export function optionenAusUmgebung(env: Umgebung = process.env, heute: string =
   };
 }
 
+/** JJJJ-MM-TT minus n Kalendertage (UTC-Arithmetik, keine Zeitzone im Spiel). */
+export function tagMinus(tag: string, n: number): string {
+  const [j, m, t] = tag.split("-").map(Number);
+  return new Date(Date.UTC(j, m - 1, t - n)).toISOString().slice(0, 10);
+}
+
 /** Für die Shell: nur einfache Zeichen bleiben, sonst in einfachen Anführungszeichen (' als '\''). */
 function shellWort(w: string): string {
   return /^[A-Za-z0-9_./:=@%+,-]+$/.test(w) ? w : `'${w.replace(/'/g, `'\\''`)}'`;
@@ -283,6 +291,8 @@ export interface Bericht {
     seitUebertrag: LedgerZeile[];
     /** Altbuchungen, die vorher angelegt, aber nach der frühesten aktiven Übertragszeile geändert wurden (updated_at). */
     geaendertSeitUebertrag: LedgerZeile[];
+    /** Alte Löhne ohne Auftrag aus den letzten 90 Tagen (nur Information). */
+    ohneAuftrag90: LedgerZeile[];
     /** Stichtag vor der jüngsten Altbuchung bei OHNE_UEBERTRAG=j: nur ein Hinweis. */
     stichtagHinweis: string | null;
     /** Anlagezeit der frühesten aktiven Übertragszeile; null: noch kein Übertrag. */
@@ -613,7 +623,18 @@ export async function lesen(ex: DbExecutor, o: StartOptionen): Promise<Bericht> 
     einstellungen,
     zeilen: ledger,
     dealFirma,
-    alt: { jeKind, gesamt: alt.length, ohneFirma, ueberAuftrag, abweichend, seitUebertrag, geaendertSeitUebertrag, stichtagHinweis, uebertragAb },
+    alt: {
+      jeKind,
+      gesamt: alt.length,
+      ohneFirma,
+      ueberAuftrag,
+      abweichend,
+      seitUebertrag,
+      geaendertSeitUebertrag,
+      ohneAuftrag90: alt.filter((z) => z.kind === "earning" && z.dealId === null && z.datum >= tagMinus(o.heute, 90) && z.datum <= o.heute),
+      stichtagHinweis,
+      uebertragAb,
+    },
     plan,
     planCode: planCode({
       ws: o.ws,
@@ -704,6 +725,12 @@ export function drucke(b: Bericht, o: StartOptionen, log: Log = console.log): vo
       if (liste.length > LISTE_MAX) log(`    … und ${liste.length - LISTE_MAX} weitere`);
     }
   }
+  log(`  Altlöhne ohne Auftrag (letzte 90 Tage): ${b.alt.ohneAuftrag90.length}`);
+  for (const z of b.alt.ohneAuftrag90.slice(0, LISTE_MAX)) log(`    ${person(z.employeeId)} · ${deDatum(z.datum)} · ${euro(betragCents(z.betrag))}`);
+  if (b.alt.ohneAuftrag90.length > LISTE_MAX) log(`    … und ${b.alt.ohneAuftrag90.length - LISTE_MAX} weitere`);
+  if (b.alt.ohneAuftrag90.length > 0) {
+    log("    Diese Löhne erkennt die Akte nicht als gebucht. Bei Aufträgen aus dieser Zeit fragt sie deshalb vor dem Buchen nach.");
+  }
   if (b.alt.stichtagHinweis) log(`  Hinweis (OHNE_UEBERTRAG=j, daher kein Abbruch): ${b.alt.stichtagHinweis}`);
 
   log(`\n6. Übertrag der Altsalden (Stichtag ${deDatum(o.stichtag)})`);
@@ -730,7 +757,7 @@ export function drucke(b: Bericht, o: StartOptionen, log: Log = console.log): vo
   }
   if (b.plan.abweichungen.length > 0) {
     log("  Abweichung seit dem Übertrag (wird NICHT geschrieben):");
-    druckeAbweichungen(b.plan.abweichungen, firmaName, person, log);
+    druckeAbweichungen(b.plan.abweichungen, firmaName, person, log, o.abweichungOk);
     log("  Beim Schreiben bricht das Skript deshalb ab. Nur mit ABWEICHUNG_OK=j schreibt es die anderen Personen.");
   }
   if (b.lohnDoppelt.length > 0) {
@@ -748,7 +775,7 @@ export function drucke(b: Bericht, o: StartOptionen, log: Log = console.log): vo
   log("\n7. Gegenprobe der neuen Daten (Zuordnungen, Lohn- und Spritgeldzeilen)");
   if (b.widersprueche.length === 0 && b.lohnDoppelt.length === 0) log("  ✓ Keine Widersprüche.");
   for (const w of b.widersprueche) log(`  ✗ ${w}`);
-  for (const d of b.lohnDoppelt) log(`  ✗ ${lohnDoppeltText(d, person)}`);
+  for (const d of b.lohnDoppelt) log(`  ✗ ${lohnDoppeltText(d, person, o.abweichungOk)}`);
   if (b.lohnDoppelt.length > 0) {
     log("  Der alte Lohn käme in den Altsaldo, der neue bliebe offen: die Person stünde doppelt im Plus. Bitte eine der beiden Buchungen zurücknehmen.");
     log("  Beim Schreiben bricht das Skript deshalb ab. Nur mit ABWEICHUNG_OK=j schreibt es die anderen Personen.");
@@ -778,6 +805,8 @@ export function druckeAbweichungen(
   firmaName: (id: string) => string,
   person: (id: string) => string,
   log: Log = console.log,
+  /** ABWEICHUNG_OK=j (oder schon geschrieben): nur diese Person bleibt außen vor; sonst schreibt der Lauf nichts. */
+  ok = false,
 ): void {
   for (const a of [...liste].sort((x, y) => person(x.employeeId).localeCompare(person(y.employeeId), "de"))) {
     if (a.grund === "geaendert") log(`    ${person(a.employeeId)}: ${GRUND_GEAENDERT}`);
@@ -789,7 +818,7 @@ export function druckeAbweichungen(
     log(
       `    ${person(a.employeeId)} · zusammen: übertragen ${euro(a.gesamtUebertragenCents)}, Altsaldo heute ${euro(a.gesamtAltCents)}, Differenz ${euro(a.gesamtAltCents - a.gesamtUebertragenCents)}`,
     );
-    log("    Für diese Person wird nichts geschrieben. Bitte melden, das muss von Hand geklärt werden.");
+    log(`    ${ok ? NUR_PERSON_NICHTS : NICHTS_BIS_GEKLAERT} Bitte melden, das muss von Hand geklärt werden.`);
   }
 }
 
@@ -1059,11 +1088,11 @@ export async function main(
       log(
         `\nWeiterhin offen${o.abweichungOk ? " (ABWEICHUNG_OK=j)" : ""}, für diese Personen wurde nichts geschrieben:`,
       );
-      druckeAbweichungen(n.plan.abweichungen, (id) => n.firmen.get(id) ?? `Firma ${id}`, (id) => n.personen.get(id) ?? id, log);
+      druckeAbweichungen(n.plan.abweichungen, (id) => n.firmen.get(id) ?? `Firma ${id}`, (id) => n.personen.get(id) ?? id, log, true);
     }
     if (n.lohnDoppelt.length > 0) {
       log("\nWeiterhin offen (ABWEICHUNG_OK=j), Lohn doppelt erfasst, für diese Personen wurde nichts geschrieben:");
-      for (const d of n.lohnDoppelt) log(`    ${lohnDoppeltText(d, (id) => n.personen.get(id) ?? id)}`);
+      for (const d of n.lohnDoppelt) log(`    ${lohnDoppeltText(d, (id) => n.personen.get(id) ?? id, true)}`);
     }
     log("Fertig.");
   } catch (err) {

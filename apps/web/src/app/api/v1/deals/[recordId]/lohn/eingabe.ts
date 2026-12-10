@@ -11,10 +11,10 @@ export const PAUSCHALE_MIN_CENTS = 100;
 export const PAUSCHALE_MAX_CENTS = 200_000;
 
 export type LohnAktion =
-  | { aktion: "buchen" }
+  | { aktion: "buchen"; bestaetigt?: boolean }
   | { aktion: "korrigieren"; ledgerId: string; basis: LohnBasis }
   | { aktion: "stornieren"; ledgerId: string }
-  | { aktion: "erneut"; employeeId: string }
+  | { aktion: "erneut"; employeeId: string; bestaetigt?: boolean }
   | { aktion: "geprueft"; ledgerId: string }
   | {
       aktion: "team";
@@ -62,12 +62,22 @@ export function pruefeBasis(b: unknown): Ergebnis<LohnBasis> {
   return { ok: false, fehler: "Die Rechenbasis muss „stunden“ oder „pauschale“ sein." };
 }
 
+/** Optionales `bestaetigt` (Altauftrag trotzdem buchen): fehlt → nichts, sonst ja oder nein. */
+function bestaetigtAus(b: Record<string, unknown>): Ergebnis<{ bestaetigt?: boolean }> {
+  if (b.bestaetigt === undefined) return { ok: true, wert: {} };
+  if (typeof b.bestaetigt !== "boolean") return { ok: false, fehler: "„bestaetigt“ muss ja oder nein sein." };
+  return { ok: true, wert: { bestaetigt: b.bestaetigt } };
+}
+
 export function pruefeLohnAktion(body: unknown): Ergebnis<LohnAktion> {
   if (!body || typeof body !== "object" || Array.isArray(body)) return { ok: false, fehler: "Ungültiger Inhalt." };
   const b = body as Record<string, unknown>;
   switch (b.aktion) {
-    case "buchen":
-      return { ok: true, wert: { aktion: "buchen" } };
+    case "buchen": {
+      const b2 = bestaetigtAus(b);
+      if (!b2.ok) return b2;
+      return { ok: true, wert: { aktion: "buchen", ...b2.wert } };
+    }
     case "korrigieren": {
       if (!id(b.ledgerId)) return { ok: false, fehler: "Die Lohnzeile fehlt." };
       const basis = pruefeBasis(b.basis);
@@ -77,9 +87,12 @@ export function pruefeLohnAktion(body: unknown): Ergebnis<LohnAktion> {
     case "stornieren":
       if (!id(b.ledgerId)) return { ok: false, fehler: "Die Lohnzeile fehlt." };
       return { ok: true, wert: { aktion: "stornieren", ledgerId: b.ledgerId } };
-    case "erneut":
+    case "erneut": {
       if (!id(b.employeeId)) return { ok: false, fehler: "Die Person fehlt." };
-      return { ok: true, wert: { aktion: "erneut", employeeId: b.employeeId } };
+      const b2 = bestaetigtAus(b);
+      if (!b2.ok) return b2;
+      return { ok: true, wert: { aktion: "erneut", employeeId: b.employeeId, ...b2.wert } };
+    }
     case "geprueft":
       if (!id(b.ledgerId)) return { ok: false, fehler: "Die Lohnzeile fehlt." };
       return { ok: true, wert: { aktion: "geprueft", ledgerId: b.ledgerId } };

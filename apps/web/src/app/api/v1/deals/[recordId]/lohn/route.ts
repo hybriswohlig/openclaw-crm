@@ -6,21 +6,24 @@
  *   (Akte, Abschnitt „Kosten“: dazu jede bestätigte Person, auch ohne Lohnzeile, mit „ist
  *   gefahren“, Storno und `altbuchung`; `alt` sind die alten Lohnzeilen ohne Herkunft).
  * POST nur für Menschen (jeder API-Schlüssel 403):
- *   `{ aktion: "buchen" }` → `{ gebucht, uebersprungen, gebuchtFuer }`
+ *   `{ aktion: "buchen", bestaetigt? }` → `{ gebucht, uebersprungen, gebuchtFuer }`
  *   `{ aktion: "korrigieren", ledgerId, basis }` → `{ neuId }`
  *   `{ aktion: "stornieren", ledgerId }` → `{ storniert: true }`
- *   `{ aktion: "erneut", employeeId }` → `{ gebucht, spritgeld, grund? }` (nach Storno bewusst neu buchen;
+ *   `{ aktion: "erneut", employeeId, bestaetigt? }` → `{ gebucht, spritgeld, grund? }` (nach Storno bewusst neu buchen;
  *     `grund` ALTBUCHUNG oder KEINE_FIRMA: nichts gebucht)
  *   `{ aktion: "geprueft", ledgerId }` → `{ geprueft: true }` (Markierung „zu prüfen“ weg)
  *   `{ aktion: "team", employeeId, istGefahren?, lohnartOverride?, pauschaleOverrideCents? }` → Teamfelder
  * 404, wenn Auftrag, Zeile oder Person nicht zu diesem Auftrag gehören; 409, wenn schon storniert
  * oder die Zeile während der Korrektur geändert wurde, und für „buchen“ und „erneut“, solange die
- * Lohnabrechnung nicht eingerichtet ist (kein Geldort außer Art person).
+ * Lohnabrechnung nicht eingerichtet ist (kein Geldort außer Art person). „buchen“ und „erneut“
+ * auf einem Altauftrag (vor dem Start durchgeführt) ohne `bestaetigt: true`: 409 `ALTAUFTRAG`.
+ * GET ?mit=team liefert dazu `altauftrag`.
  */
 import { NextRequest, NextResponse } from "next/server";
 import { badRequest, conflict, forbidden, getAuthContext, isReadOnlyApiKey, notFound, success, unauthorized } from "@/lib/api-utils";
 import { LohnNichtEingerichtet } from "@/lib/geldorte";
 import { dealImWorkspace } from "@/lib/kalkulation-versionen-antwort";
+import { LohnAltauftrag } from "@/lib/lohn";
 import { teamLohnSetzen } from "@/services/einsatz";
 import {
   LOHN_GEAENDERT_TEXT,
@@ -32,6 +35,7 @@ import {
   lohnKorrigieren,
   lohnStornieren,
   ladeAltbuchungen,
+  istAltauftrag,
 } from "@/services/lohn";
 import { pruefeLohnAktion } from "./eingabe";
 import { ladeLohnTeam } from "./team";
@@ -56,9 +60,11 @@ function fehlerAntwort(err: unknown): NextResponse {
   }
 }
 
-/** Vor dem Start der Lohnabrechnung: 409 mit Hinweis auf die Geldorte; alles andere weiterwerfen. */
+/** Vor dem Start der Lohnabrechnung oder Altauftrag ohne Bestätigung: 409 mit Code; alles andere weiterwerfen. */
 function nichtEingerichtet(err: unknown): NextResponse {
-  if (err instanceof LohnNichtEingerichtet) return NextResponse.json({ error: { code: err.code, message: err.message } }, { status: 409 });
+  if (err instanceof LohnNichtEingerichtet || err instanceof LohnAltauftrag) {
+    return NextResponse.json({ error: { code: err.code, message: err.message } }, { status: 409 });
+  }
   throw err;
 }
 
@@ -68,12 +74,13 @@ export async function GET(req: NextRequest, { params }: Params): Promise<NextRes
   const { recordId } = await params;
   if (!(await dealImWorkspace(ctx.workspaceId, recordId))) return notFound("Auftrag nicht gefunden.");
   if (req.nextUrl.searchParams.get("mit") === "team") {
-    const [zeilen, team, alt] = await Promise.all([
+    const [zeilen, team, alt, altauftrag] = await Promise.all([
       ladeLohnZeilen(ctx.workspaceId, recordId),
       ladeLohnTeam(ctx.workspaceId, recordId),
       ladeAltbuchungen(ctx.workspaceId, recordId),
+      istAltauftrag(ctx.workspaceId, recordId),
     ]);
-    return success({ zeilen, team, alt });
+    return success({ zeilen, team, alt, altauftrag });
   }
   return success(await ladeLohnZeilen(ctx.workspaceId, recordId));
 }
@@ -102,7 +109,7 @@ export async function POST(req: NextRequest, { params }: Params): Promise<NextRe
   switch (a.aktion) {
     case "buchen":
       try {
-        return success(await lohnFuerAuftragBuchen(ws, recordId, userId));
+        return success(await lohnFuerAuftragBuchen(ws, recordId, userId, { bestaetigt: a.bestaetigt === true }));
       } catch (err) {
         return nichtEingerichtet(err);
       }
@@ -122,7 +129,7 @@ export async function POST(req: NextRequest, { params }: Params): Promise<NextRe
     case "erneut": {
       let r: Awaited<ReturnType<typeof lohnErneutBuchen>>;
       try {
-        r = await lohnErneutBuchen(ws, recordId, a.employeeId, userId);
+        r = await lohnErneutBuchen(ws, recordId, a.employeeId, userId, { bestaetigt: a.bestaetigt === true });
       } catch (err) {
         return nichtEingerichtet(err);
       }

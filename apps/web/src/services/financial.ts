@@ -2187,6 +2187,10 @@ export async function createEmployeeLedgerEntry(
 export const LEDGER_GESPERRT_TEXT =
   "Diese Buchung gehört zur Lohnabrechnung. Ändere sie über Korrektur oder Storno im Auftrag.";
 
+/** Text für 409, wenn nach dem Start eine alte Lohn- oder Auszahlungszeile gelöscht werden soll. */
+export const ALTE_LOHNZEILE_TEXT =
+  "Alte Lohn- und Auszahlungsbuchungen lassen sich nicht mehr ändern oder löschen. Bitte Claude Bescheid sagen, wenn eine falsch ist.";
+
 /** Text für 409, wenn eine Altzeile einer Person mit Übertrag geändert oder gelöscht werden soll. */
 export const LEDGER_IM_ALTSALDO_TEXT = "Diese Buchung steckt schon im Altsaldo. Bitte Claude Bescheid sagen, wenn sie falsch ist.";
 
@@ -2207,13 +2211,20 @@ export class LedgerGesperrt extends Error {
 /**
  * Sperrt die Zeile dieses Workspace für Ändern oder Löschen. null, wenn es sie
  * nicht gibt; `LedgerGesperrt`, wenn sie zur Lohnabrechnung gehört oder die
- * Person schon einen Übertrag (Altsaldo) hat. Die
+ * Person schon einen Übertrag (Altsaldo) hat. Nach dem Start (`featureStart`)
+ * zusätzlich: Lohn- und Auszahlungszeilen (earning, payment) weder ändern noch
+ * löschen, und keine Änderung macht eine Zeile zu Lohn oder Auszahlung. Die
  * Zeilensperre hält neue Zuordnungen auf diese Zeile bis zum Ende der
  * Transaktion auf (der Fremdschlüssel braucht eine Sperre auf dieselbe Zeile).
  */
-async function ledgerZeileFreiAendern(tx: DbExecutor, id: string, workspaceId: string): Promise<boolean> {
+async function ledgerZeileFreiAendern(
+  tx: DbExecutor,
+  id: string,
+  workspaceId: string,
+  aktion: { art: "aendern"; neueKind?: EmployeeLedgerKind } | { art: "loeschen" }
+): Promise<boolean> {
   const [row] = await tx
-    .select({ quelle: employeeLedger.quelle, employeeId: employeeLedger.employeeId })
+    .select({ quelle: employeeLedger.quelle, employeeId: employeeLedger.employeeId, kind: employeeLedger.kind })
     .from(employeeLedger)
     .where(and(eq(employeeLedger.id, id), eq(employeeLedger.workspaceId, workspaceId)))
     .limit(1)
@@ -2233,6 +2244,15 @@ async function ledgerZeileFreiAendern(tx: DbExecutor, id: string, workspaceId: s
     )
     .limit(1);
   if (uebertrag) throw new LedgerGesperrt(LEDGER_IM_ALTSALDO_TEXT);
+  // Nach dem Start: alte Lohn- und Auszahlungszeilen stecken im Altsaldo oder zählen als
+  // Altbuchung am Auftrag. Weder ändern noch löschen, und keine Zeile wird zu Lohn oder Auszahlung.
+  if (await featureStart(workspaceId, tx)) {
+    const lohnOderAuszahlung = (k: EmployeeLedgerKind | undefined) => k === "earning" || k === "payment";
+    if (aktion.art === "loeschen" && lohnOderAuszahlung(row.kind)) throw new LedgerGesperrt(ALTE_LOHNZEILE_TEXT);
+    if (aktion.art === "aendern" && (lohnOderAuszahlung(row.kind) || lohnOderAuszahlung(aktion.neueKind))) {
+      throw new LedgerGesperrt(ALTE_LOHNERFASSUNG_TEXT);
+    }
+  }
   const [zuordnung] = await tx
     .select({ id: ledgerZuordnungen.id })
     .from(ledgerZuordnungen)
@@ -2267,7 +2287,7 @@ export async function updateEmployeeLedgerEntry(
   }>
 ) {
   return db.transaction(async (tx) => {
-    if (!(await ledgerZeileFreiAendern(tx, id, workspaceId))) return null;
+    if (!(await ledgerZeileFreiAendern(tx, id, workspaceId, { art: "aendern", neueKind: input.kind }))) return null;
     const [row] = await tx
       .update(employeeLedger)
       .set({ ...input, updatedAt: new Date() })
@@ -2282,7 +2302,7 @@ export async function updateEmployeeLedgerEntry(
 /** Löschen einer Altzeile; Zeilen der Lohnabrechnung → `LedgerGesperrt`. */
 export async function deleteEmployeeLedgerEntry(id: string, workspaceId: string) {
   return db.transaction(async (tx) => {
-    if (!(await ledgerZeileFreiAendern(tx, id, workspaceId))) return null;
+    if (!(await ledgerZeileFreiAendern(tx, id, workspaceId, { art: "loeschen" }))) return null;
     const [row] = await tx
       .delete(employeeLedger)
       .where(
