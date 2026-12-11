@@ -525,6 +525,7 @@ export const PRUEFRASTER_SEITEN = [
   "/app/bewertungen",
   "/app/einstellungen",
   "/app/uebersicht",
+  "/app/umsatz",
   "/app/mehr",
 ] as const;
 
