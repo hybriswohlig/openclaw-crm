@@ -1,8 +1,10 @@
 "use client";
 
 import { useEffect, useMemo, useRef } from "react";
+import { Mail } from "lucide-react";
 import { anrufDauerText } from "@/lib/anrufe";
 import { uhrzeitKurz } from "@/lib/anzeige";
+import { hakenAus } from "@/lib/ausgang-status";
 import type { GespraechEintrag, GespraechKanalArt } from "@/lib/gespraech";
 import type { GespraechKanal } from "@/services/gespraech";
 import { anhangUrl, istBild, type Foto } from "./fotos-ansicht";
@@ -20,24 +22,6 @@ export const KANAL_LABEL: Record<GespraechKanalArt, string> = {
 
 /** Höchstens so viele Bilder im Streifen; der Rest als „+N“. */
 const STREIFEN_MAX = 5;
-
-/** Zustellhaken einer ausgehenden Nachricht nach `inbox_messages.status`. */
-export function hakenAus(status: string): { text: string; titel: string } | null {
-  switch (status) {
-    case "pending":
-      return { text: "…", titel: "wird gesendet" };
-    case "sent":
-      return { text: "✓", titel: "gesendet" };
-    case "delivered":
-      return { text: "✓✓", titel: "zugestellt" };
-    case "read":
-      return { text: "✓✓", titel: "gelesen" };
-    case "failed":
-      return { text: "nicht zugestellt", titel: "nicht zugestellt" };
-    default:
-      return null;
-  }
-}
 
 /** So nah am Ende (in Pixeln) gilt der Verlauf als „unten“ und folgt neuen Einträgen. */
 const UNTEN_TOLERANZ = 150;
@@ -146,7 +130,7 @@ function NachrichtBlase({
   const bilder = n.anhaenge.filter((a) => istBild(a.mime));
   const dateien = n.anhaenge.filter((a) => !istBild(a.mime));
   const eingehend = n.richtung === "inbound";
-  const haken = eingehend ? null : hakenAus(n.status);
+  const haken = eingehend ? null : hakenAus(n.status, n.kanal);
   const rest = bilder.length - STREIFEN_MAX;
 
   return (
@@ -198,9 +182,16 @@ function NachrichtBlase({
         {haken ? (
           <span>
             ·{" "}
-            <span className="akte-gespraech-haken" data-status={n.status} title={haken.titel} aria-label={haken.titel}>
-              {haken.text}
-            </span>
+            {haken.mail ? (
+              <span className="akte-gespraech-mail" title={haken.titel}>
+                <Mail aria-hidden="true" />
+                {haken.text}
+              </span>
+            ) : (
+              <span className="akte-gespraech-haken" data-status={n.status} title={haken.titel} aria-label={haken.titel}>
+                {haken.text}
+              </span>
+            )}
           </span>
         ) : null}
         {bilder.length > 0 ? <span>· {bilder.length === 1 ? "1 Foto" : `${bilder.length} Fotos`}</span> : null}

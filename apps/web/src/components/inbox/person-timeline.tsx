@@ -6,7 +6,8 @@
 
 import { useEffect, useState } from "react";
 import { cn } from "@/lib/utils";
-import { AlertCircle, Check, CheckCheck, Loader2 } from "lucide-react";
+import { Loader2 } from "lucide-react";
+import { OutboundStatusMark } from "@/components/inbox/outbound-status-mark";
 
 interface TimelineMsg {
   id: string;
@@ -99,13 +100,7 @@ export function PersonTimeline({ conversationIds }: { conversationIds: string[] 
                   {/* Unlike the conversation view's var(--bubble-out), this
                       bubble is bg-foreground and inverts with the theme, so
                       the colored ticks need explicit dark-mode variants. */}
-                  {isOut && (
-                    m.status === "sent" ? <Check className="h-3 w-3 opacity-70" />
-                      : m.status === "delivered" ? <CheckCheck className="h-3 w-3 opacity-70" />
-                      : m.status === "read" ? <CheckCheck className="h-3 w-3 text-sky-300 dark:text-sky-600" />
-                      : m.status === "failed" ? <AlertCircle className="h-3 w-3 text-red-300 dark:text-red-600" />
-                      : null
-                  )}
+                  {isOut && <OutboundStatusMark channel={m.channelType} status={m.status} variant="timeline" />}
                 </div>
                 {m.body && <p className="text-sm whitespace-pre-wrap break-words">{m.body}</p>}
                 {m.attachments.map((a) =>
