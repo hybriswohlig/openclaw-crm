@@ -1,0 +1,279 @@
+import { describe, expect, it } from "vitest";
+import { HERKUNFT_SCHLUESSEL, ansichtBauen, kennzahlen, type VergleichWert } from "@/lib/umsatz-quellen";
+import {
+  FLUSS,
+  HERKUNFT_FARBE,
+  REGEL_TEXT,
+  WEB_HINWEIS,
+  adresseBauen,
+  adresseLesen,
+  apiAdresse,
+  balkenBreite,
+  bandPfad,
+  euro,
+  flussGeometrie,
+  marken,
+  prozentText,
+  quelleUmschalten,
+  quoteTon,
+  schnittJeAuftragCent,
+  trichterSchritte,
+  vergleichAnzeige,
+  type FlussZeile,
+} from "./umsatz-logik";
+import { FIXTURE_EINE, FIXTURE_LEER, FIXTURE_VIELE } from "./umsatz.fixture";
+
+const suche = (s: string) => new URLSearchParams(s);
+
+describe("Adresse", () => {
+  it("liest Zeitraum, Firma und Quelle; Unbekanntes fällt auf den Standard", () => {
+    expect(adresseLesen(suche(""))).toEqual({ zeitraum: "90t", firma: null, quelle: null });
+    expect(adresseLesen(suche("zeitraum=12m&firma=oc_1&quelle=check24"))).toEqual({ zeitraum: "12m", firma: "oc_1", quelle: "check24" });
+    expect(adresseLesen(suche("zeitraum=7t&quelle=myhammer&firma=%20"))).toEqual({ zeitraum: "90t", firma: null, quelle: null });
+  });
+
+  it("baut kurze Adressen ohne Standardwerte und hin und zurück gleich", () => {
+    expect(adresseBauen({ zeitraum: "90t", firma: null, quelle: null })).toBe("/app/umsatz");
+    const a = { zeitraum: "jahr", firma: "oc 1", quelle: "google_maps" } as const;
+    expect(adresseBauen(a)).toBe("/app/umsatz?zeitraum=jahr&firma=oc+1&quelle=google_maps");
+    expect(adresseLesen(new URL(adresseBauen(a), "https://x").searchParams)).toEqual(a);
+  });
+
+  it("API-Adresse immer mit Zeitraum, ohne Quelle", () => {
+    expect(apiAdresse({ zeitraum: "90t", firma: null })).toBe("/api/v1/umsatz-quellen?zeitraum=90t");
+    expect(apiAdresse({ zeitraum: "30t", firma: "oc_k" })).toBe("/api/v1/umsatz-quellen?zeitraum=30t&firma=oc_k");
+  });
+
+  it("zweiter Klick auf dieselbe Herkunft hebt den Filter auf", () => {
+    expect(quelleUmschalten(null, "website")).toBe("website");
+    expect(quelleUmschalten("website", "website")).toBeNull();
+    expect(quelleUmschalten("website", "tiktok")).toBe("tiktok");
+  });
+});
+
+describe("Farben", () => {
+  it("jede Herkunft hat eine eigene Farbe nur aus Tokens", () => {
+    const werte = HERKUNFT_SCHLUESSEL.map((h) => HERKUNFT_FARBE[h]);
+    expect(new Set(werte).size).toBe(HERKUNFT_SCHLUESSEL.length);
+    for (const w of werte) {
+      expect(w).not.toMatch(/#|rgb|hsl/);
+      expect(w).toMatch(/var\(--/);
+    }
+  });
+});
+
+describe("Text", () => {
+  it("Euro, Prozent", () => {
+    expect(euro(123456)).toMatch(/^1\.235\s€$/);
+    expect(euro(-5000)).toMatch(/^−50\s€$/);
+    expect(prozentText(23)).toBe("23 %");
+    expect(prozentText(null)).toBe("–");
+  });
+
+  it("keine Gedankenstriche und keine englischen Wörter in festen Texten", () => {
+    for (const t of [REGEL_TEXT, WEB_HINWEIS, ...marken({ vermutet: 3, kostenUnvollstaendig: 1 }).flatMap((m) => [m.kurz, m.erklaerung])]) {
+      expect(t).not.toMatch(/[–—]/);
+      expect(t).not.toMatch(/\b(Conversion|Leads?|Revenue|Profit)\b/i);
+    }
+  });
+});
+
+const wert = (v: Partial<VergleichWert>): VergleichWert => ({
+  wert: 1,
+  vorher: 1,
+  differenz: 0,
+  aenderungProzent: 0,
+  richtung: "gleich",
+  art: "prozent",
+  ...v,
+});
+
+describe("vergleichAnzeige", () => {
+  it("Prozent hoch, runter, gleich", () => {
+    expect(vergleichAnzeige(wert({ richtung: "hoch", aenderungProzent: 12 }))).toMatchObject({ text: "+12 %", pfeil: "↑", richtung: "hoch" });
+    expect(vergleichAnzeige(wert({ richtung: "runter", aenderungProzent: -5 }))).toMatchObject({ text: "−5 %", pfeil: "↓" });
+    expect(vergleichAnzeige(wert({}))).toMatchObject({ text: "gleich", pfeil: "→" });
+  });
+
+  it("Punkte und Einzahl", () => {
+    expect(vergleichAnzeige(wert({ art: "punkte", richtung: "hoch", differenz: 3, aenderungProzent: null })).text).toBe("+3 Punkte");
+    expect(vergleichAnzeige(wert({ art: "punkte", richtung: "runter", differenz: -1, aenderungProzent: null })).text).toBe("−1 Punkt");
+  });
+
+  it("neu bei Vorwert 0, kein Vergleich ohne Seite", () => {
+    expect(vergleichAnzeige(wert({ vorher: 0, richtung: "hoch", aenderungProzent: null })).text).toBe("neu");
+    expect(vergleichAnzeige(wert({ vorher: null, richtung: null, differenz: null, aenderungProzent: null }))).toMatchObject({ text: "kein Vergleich", pfeil: "" });
+  });
+
+  it("liest den Vergleich vor ohne Vorzeichen", () => {
+    expect(vergleichAnzeige(wert({ richtung: "runter", aenderungProzent: -5 })).vorlesen).toBe("5 % weniger als im Zeitraum davor");
+  });
+});
+
+describe("trichterSchritte", () => {
+  it("Anteile gegen die Stufe davor, Breite gegen die Anfragen", () => {
+    const k = kennzahlen(FIXTURE_EINE.auftraege);
+    const s = trichterSchritte(k);
+    expect(s.map((x) => [x.label, x.zahl, x.anteilProzent, x.breiteProzent])).toEqual([
+      ["Anfragen", 7, null, 100],
+      ["Qualifiziert", 6, 86, 86],
+      ["Angebote", 5, 83, 71],
+      ["Aufträge", 4, 80, 57],
+    ]);
+  });
+
+  it("leer: Anteile null, Breiten 0", () => {
+    const s = trichterSchritte(kennzahlen([]));
+    expect(s.every((x) => x.zahl === 0 && x.breiteProzent === 0)).toBe(true);
+    expect(s[1].anteilProzent).toBeNull();
+  });
+});
+
+describe("kleine Hilfen", () => {
+  it("Schnitt je Auftrag nur über Aufträge mit Betrag", () => {
+    expect(schnittJeAuftragCent({ auftraege: 4, ohneBetrag: 1, umsatzCent: 300000 })).toBe(100000);
+    expect(schnittJeAuftragCent({ auftraege: 1, ohneBetrag: 1, umsatzCent: 0 })).toBeNull();
+  });
+
+  it("Balkenbreite", () => {
+    expect(balkenBreite(25, 100)).toBe(25);
+    expect(balkenBreite(5, 0)).toBe(0);
+    expect(balkenBreite(200, 100)).toBe(100);
+  });
+
+  it("Quote gegen den Schnitt", () => {
+    expect(quoteTon(30, 25)).toBe("gut");
+    expect(quoteTon(25, 25)).toBe("gut");
+    expect(quoteTon(10, 25)).toBe("schwach");
+    expect(quoteTon(null, 25)).toBeNull();
+  });
+
+  it("Marken mit Anzahl, keine ohne Anlass", () => {
+    expect(marken({ vermutet: 0, kostenUnvollstaendig: 0 })).toEqual([]);
+    const m = marken({ vermutet: 3, kostenUnvollstaendig: 1 });
+    expect(m.map((x) => [x.art, x.kurz])).toEqual([
+      ["vermutet", "3 vermutet"],
+      ["kosten", "1 ohne Lohn"],
+    ]);
+    expect(m[1].erklaerung).toContain("1 durchgeführten Auftrag ");
+  });
+});
+
+// ── Geometrie ───────────────────────────────────────────────────────────────
+
+const zeile = (herkunft: FlussZeile["herkunft"], anfragen: number, q: number, a: number, g: number, u: number): FlussZeile => ({
+  herkunft,
+  anfragen,
+  qualifiziert: q,
+  angebote: a,
+  auftraege: g,
+  umsatzCent: u,
+});
+
+/** Zahlen aus einem Pfad. */
+const zahlen = (d: string) => (d.match(/-?\d+(\.\d+)?/g) ?? []).map(Number);
+
+describe("bandPfad", () => {
+  it("schließt den Pfad mit zwei Kurven über die Mitte", () => {
+    expect(bandPfad(0, 0, 10, 100, 20, 25)).toBe("M0 0C50 0 50 20 100 20L100 25C50 25 50 10 0 10Z");
+  });
+});
+
+describe("flussGeometrie", () => {
+  it("leer: keine Teile, Höhe 0", () => {
+    const g = flussGeometrie([], 1000);
+    expect(g.hoehe).toBe(0);
+    expect(g.quellen).toEqual([]);
+    expect(g.baender).toEqual([]);
+  });
+
+  it("lässt Herkünfte ohne Anfrage weg", () => {
+    const g = flussGeometrie([zeile("website", 0, 0, 0, 0, 0), zeile("empfehlung", 3, 2, 1, 1, 100)], 1000);
+    expect(g.quellen.map((q) => q.herkunft)).toEqual(["empfehlung"]);
+  });
+
+  it("Banddicke proportional zur Anzahl, größte Herkunft = bandMax", () => {
+    const g = flussGeometrie([zeile("google_maps", 40, 30, 20, 10, 1000), zeile("check24", 10, 5, 4, 2, 500)], 1000);
+    expect(g.skala).toBeCloseTo(FLUSS.bandMax / 40);
+    const [maps, check] = g.quellen;
+    expect(maps.dicke).toBe(32);
+    expect(check.dicke).toBe(8);
+    const qual = g.baender.filter((b) => b.nach === "qualifiziert");
+    expect(qual.map((b) => b.dickeEnde)).toEqual([24, 4]);
+    const auf = g.baender.filter((b) => b.nach === "auftraege");
+    expect(auf.map((b) => b.dickeEnde)).toEqual([8, 1.6 < FLUSS.bandMin ? FLUSS.bandMin : 1.6]);
+  });
+
+  it("kleine Anzahlen bekommen die Mindestdicke, null bleibt null", () => {
+    const g = flussGeometrie([zeile("google_maps", 100, 80, 60, 40, 1000), zeile("elf880", 1, 0, 0, 0, 0)], 1000);
+    const elf = g.baender.filter((b) => b.herkunft === "elf880");
+    expect(elf).toHaveLength(1);
+    expect(elf[0].dickeAnfang).toBe(FLUSS.bandMin);
+    expect(elf[0].dickeEnde).toBe(0);
+  });
+
+  it("Umsatz verteilt die Höhe des Auftragsstapels nach Umsatzanteil", () => {
+    const g = flussGeometrie([zeile("google_suche", 20, 20, 20, 20, 300), zeile("empfehlung", 20, 20, 20, 20, 100)], 1000);
+    const um = g.baender.filter((b) => b.nach === "umsatz");
+    expect(um.map((b) => b.dickeEnde)).toEqual([48, 16]);
+    expect(um.map((b) => b.dickeAnfang)).toEqual([32, 32]);
+  });
+
+  it("ohne Umsatz keine Bänder in den Umsatz-Kasten", () => {
+    const g = flussGeometrie([zeile("google_suche", 5, 4, 3, 2, 0)], 1000);
+    expect(g.baender.some((b) => b.nach === "umsatz")).toBe(false);
+  });
+
+  it("Kästen links nach rechts, ohne Überlappung, innerhalb der Breite", () => {
+    for (const breite of [600, 700, 1100, 1400]) {
+      const g = flussGeometrie([zeile("google_maps", 40, 30, 20, 10, 1000)], breite);
+      let rechts = g.pilleBreite;
+      for (const k of g.kaesten) {
+        expect(k.x).toBeGreaterThanOrEqual(rechts);
+        rechts = k.x + k.breite;
+      }
+      expect(rechts).toBeLessThanOrEqual(breite + 0.5);
+      expect(g.kaesten.map((k) => k.schritt)).toEqual(["qualifiziert", "angebote", "auftraege", "umsatz"]);
+    }
+  });
+
+  it("Bänder liegen im Kasten übereinander, ohne sich zu überlappen, und bleiben im Kasten", () => {
+    const zeilen = ansichtBauen(FIXTURE_VIELE, null).fluss;
+    const g = flussGeometrie(zeilen, 1100);
+    for (const k of g.kaesten) {
+      const rein = g.baender
+        .filter((b) => b.nach === k.schritt && b.dickeEnde > 0)
+        .map((b) => {
+          const z = zahlen(b.d);
+          // Endpunkte am Kasten: oben = 8. Zahl, unten = 10. Zahl (M x y C x y x y X Y L X Y ...)
+          return [z[7], z[9]] as const;
+        });
+      for (let i = 1; i < rein.length; i++) expect(rein[i][0]).toBeGreaterThanOrEqual(rein[i - 1][1]);
+      for (const [o, u] of rein) {
+        expect(o).toBeGreaterThanOrEqual(k.y);
+        expect(u).toBeLessThanOrEqual(k.y + k.hoehe);
+      }
+    }
+  });
+
+  it("eine Herkunft: alles mittig, Höhe aus dem Umsatz-Kasten", () => {
+    const g = flussGeometrie(ansichtBauen(FIXTURE_EINE, null).fluss, 1000);
+    expect(g.quellen).toHaveLength(1);
+    expect(g.hoehe).toBe(FLUSS.kastenMinHoehe.umsatz);
+    expect(g.quellen[0].y + g.quellen[0].hoehe / 2).toBe(g.hoehe / 2);
+    expect(g.baender.map((b) => b.nach)).toEqual(["qualifiziert", "angebote", "auftraege", "umsatz"]);
+  });
+
+  it("zwölf Herkünfte: Pillen untereinander ohne Überlappung, Höhe aus den Zeilen", () => {
+    const zeilen = ansichtBauen(FIXTURE_VIELE, null).fluss;
+    expect(zeilen).toHaveLength(12);
+    const g = flussGeometrie(zeilen, 1100);
+    expect(g.hoehe).toBe(12 * FLUSS.zeileHoehe + 11 * FLUSS.zeileAbstand);
+    for (let i = 1; i < g.quellen.length; i++) expect(g.quellen[i].y).toBeGreaterThanOrEqual(g.quellen[i - 1].y + g.quellen[i - 1].hoehe);
+    for (const q of g.quellen) expect(q.dicke).toBeLessThanOrEqual(q.hoehe);
+  });
+
+  it("leere Antwort ergibt kein Bild", () => {
+    expect(flussGeometrie(ansichtBauen(FIXTURE_LEER, null).fluss, 1000).quellen).toEqual([]);
+  });
+});
