@@ -323,7 +323,7 @@
 }
 
 [data-neu] .uq-pille[data-gedimmt] {
-  opacity: 0.45;
+  opacity: 0.55;
 }
 
 [data-neu] .uq-pille:focus-visible,
@@ -449,6 +449,8 @@
 
 [data-neu] .uq-chip {
   display: inline-flex;
+  max-width: 100%;
+  text-align: left;
   align-items: center;
   gap: 6px;
   min-height: 36px;
@@ -556,10 +558,12 @@
 
 [data-neu] .uq-sortierung-label {
   font-size: 12.5px;
+  white-space: nowrap;
   color: var(--ink-2);
 }
 
 [data-neu] .uq-tabelle-huelle {
+  container-type: inline-size;
   max-width: 100%;
   overflow-x: auto;
   border-radius: 14px;
@@ -599,7 +603,7 @@
 }
 
 [data-neu] .uq-tabelle tbody[data-gewaehlt] .uq-zeile > * {
-  background: color-mix(in oklab, var(--blue) 10%, transparent);
+  background: color-mix(in oklab, var(--blue) 10%, var(--flaeche));
 }
 
 [data-neu] .uq-t-quelle {
@@ -748,10 +752,14 @@
   white-space: normal;
 }
 
+/* Die Aufklappliste bleibt beim waagrechten Scrollen der Tabelle im sichtbaren Teil. */
 [data-neu] .uq-auftraege {
+  position: sticky;
+  left: 12px;
   display: flex;
   flex-direction: column;
   gap: 8px;
+  max-width: calc(100cqi - 24px);
 }
 
 [data-neu] .uq-erklaerungen {
@@ -874,6 +882,33 @@
   [data-neu] .uq-kacheln {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
+
+  /* Die Tabelle scrollt hier waagrecht; der Name der Quelle bleibt stehen. */
+  [data-neu] .uq-tabelle th:first-child {
+    position: sticky;
+    left: 0;
+    z-index: 1;
+    background: var(--flaeche);
+    box-shadow: 1px 0 0 var(--hair);
+  }
+
+  [data-neu] .uq-tabelle th,
+  [data-neu] .uq-tabelle td {
+    padding: 8px 9px;
+  }
+
+  [data-neu] .uq-t-anfragen {
+    min-width: 150px;
+  }
+
+  [data-neu] .uq-anteil {
+    grid-template-columns: minmax(40px, 1fr) 30px 40px;
+    gap: 8px;
+  }
+
+  [data-neu] .uq-quelle-knopf {
+    max-width: 190px;
+  }
 }
 
 @media (max-width: 760px) {
@@ -895,15 +930,24 @@
     padding: 14px;
   }
 
-  [data-neu] .uq-tabelle th:first-child {
-    position: sticky;
-    left: 0;
-    z-index: 1;
-    background: var(--flaeche);
+  [data-neu] .uq-quelle-knopf {
+    max-width: 140px;
   }
 
-  [data-neu] .uq-quelle-knopf {
-    max-width: 150px;
+  [data-neu] .uq-t-anfragen {
+    min-width: 0;
+  }
+
+  [data-neu] .uq-anteil {
+    grid-template-columns: 30px 40px;
+  }
+
+  [data-neu] .uq-anteil-balken {
+    display: none;
+  }
+
+  [data-neu] .uq-anteil-zahl {
+    grid-column: 1;
   }
 
   [data-neu] .uq-auftrag {

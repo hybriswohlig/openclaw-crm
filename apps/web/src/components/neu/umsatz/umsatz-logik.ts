@@ -283,6 +283,8 @@ export const FLUSS = {
   /** Jedes Band mit Anzahl > 0 bekommt mindestens diese Dicke. */
   bandMin: 2,
   slotAbstand: 2,
+  /** Anteil der nutzbaren Höhe, den alle Anfragen zusammen in den Kästen einnähmen. */
+  kastenFuellung: 0.85,
   kastenRand: 14,
   kastenMinHoehe: { qualifiziert: 108, angebote: 108, auftraege: 108, umsatz: 176 } as Record<KastenSchritt, number>,
   /** Unter dieser Breite zeigt die Seite die Liste statt des Bilds. */
@@ -321,8 +323,10 @@ export interface FlussGeometrie {
   breite: number;
   hoehe: number;
   pilleBreite: number;
-  /** Pixel je Anfrage. */
+  /** Pixel je Anzahl in den Kästen. */
   skala: number;
+  /** Pixel je Anfrage an den Pillen. */
+  skalaPille: number;
   quellen: FlussQuelle[];
   kaesten: FlussKasten[];
   baender: FlussBand[];
@@ -341,8 +345,9 @@ export function bandPfad(x0: number, oben0: number, unten0: number, x1: number, 
 /**
  * Lage aller Teile des Fluss-Bilds für eine Breite in Pixeln: links die Herkünfte
  * (Zeilen ohne Anfrage fallen weg), rechts vier Kästen Qualifiziert, Angebote,
- * Aufträge, Umsatz. Banddicke = Anzahl × `skala` (mindestens `bandMin`), an der
- * Herkunft die Anfragen, in jedem Kasten die Anzahl dieser Stufe; ins Umsatz-Kasten
+ * Aufträge, Umsatz. Banddicke = Anzahl × Maßstab (mindestens `bandMin`): an der
+ * Pille die Anfragen (`skalaPille`, passt in die Zeile), in jedem Kasten die Anzahl
+ * dieser Stufe (`skala`, gemeinsam für alle Kästen); in den Umsatz-Kasten
  * teilt sich die Höhe des Auftragsstapels nach dem Umsatzanteil. Die Reihenfolge der
  * Bänder in jedem Kasten folgt der der Herkünfte, so kreuzen sie sich kaum.
  */
@@ -351,15 +356,25 @@ export function flussGeometrie(eingabe: readonly FlussZeile[], breite: number): 
   const n = zeilen.length;
   const W = Math.max(0, breite);
 
-  const pilleBreite = Math.round(klemme(W * 0.21, 150, 240));
-  const kastenBreite = Math.round(klemme(W * 0.135, 96, 150));
-  const umsatzBreite = Math.round(kastenBreite * 1.25);
+  const pilleBreite = Math.round(klemme(W * 0.21, 168, 240));
+  const kastenBreite = Math.round(klemme(W * 0.135, 92, 150));
+  const umsatzBreite = Math.max(148, Math.round(kastenBreite * 1.25));
   const rest = Math.max(0, W - pilleBreite - 3 * kastenBreite - umsatzBreite);
   const spannen = [rest * 0.4, rest * 0.2, rest * 0.2, rest * 0.2];
 
+  // Zwei Maßstäbe: an der Pille muss das Band in die Zeile passen (größte Herkunft =
+  // bandMax); in den Kästen füllen alle Anfragen zusammen 85 % der nutzbaren Höhe.
+  // Innerhalb einer Spalte (Pillen, je Kasten) und von Kasten zu Kasten bleibt alles
+  // proportional zur Anzahl.
   const maxAnfragen = Math.max(0, ...zeilen.map((z) => z.anfragen));
-  const skala = maxAnfragen > 0 ? FLUSS.bandMax / maxAnfragen : 0;
+  const summeAnfragen = zeilen.reduce((s, z) => s + z.anfragen, 0);
+  const skalaPille = maxAnfragen > 0 ? FLUSS.bandMax / maxAnfragen : 0;
+  const zeilenHoehe = n > 0 ? n * FLUSS.zeileHoehe + (n - 1) * FLUSS.zeileAbstand : 0;
+  const grundHoehe = Math.max(zeilenHoehe, ...KASTEN_SCHRITTE.map((s) => FLUSS.kastenMinHoehe[s]));
+  const nutzbar = grundHoehe - 2 * FLUSS.kastenRand - Math.max(0, n - 1) * FLUSS.slotAbstand;
+  const skala = summeAnfragen > 0 ? (nutzbar * FLUSS.kastenFuellung) / summeAnfragen : 0;
   const dicke = (anzahl: number) => (anzahl > 0 ? Math.max(FLUSS.bandMin, anzahl * skala) : 0);
+  const dickePille = (anzahl: number) => (anzahl > 0 ? Math.max(FLUSS.bandMin, anzahl * skalaPille) : 0);
 
   // Dicken je Stufe; Umsatz verteilt die Höhe des Auftragsstapels nach Umsatzanteil.
   const auftragDicken = zeilen.map((z) => dicke(z.auftraege));
@@ -379,15 +394,14 @@ export function flussGeometrie(eingabe: readonly FlussZeile[], breite: number): 
   };
 
   const kastenHoehen = KASTEN_SCHRITTE.map((s) => Math.max(FLUSS.kastenMinHoehe[s], stapel(dicken[s]) + 2 * FLUSS.kastenRand));
-  const zeilenHoehe = n > 0 ? n * FLUSS.zeileHoehe + (n - 1) * FLUSS.zeileAbstand : 0;
-  const H = n > 0 ? Math.max(zeilenHoehe, ...kastenHoehen) : 0;
+  const H = n > 0 ? Math.max(grundHoehe, ...kastenHoehen) : 0;
 
   const obenQuellen = (H - zeilenHoehe) / 2;
   const quellen: FlussQuelle[] = zeilen.map((z, i) => ({
     herkunft: z.herkunft,
     y: r1(obenQuellen + i * (FLUSS.zeileHoehe + FLUSS.zeileAbstand)),
     hoehe: FLUSS.zeileHoehe,
-    dicke: r1(dicke(z.anfragen)),
+    dicke: r1(dickePille(z.anfragen)),
   }));
 
   const kaesten: FlussKasten[] = [];
@@ -415,7 +429,7 @@ export function flussGeometrie(eingabe: readonly FlussZeile[], breite: number): 
   zeilen.forEach((z, j) => {
     const q = quellen[j];
     const mitte = q.y + q.hoehe / 2;
-    const d0 = dicke(z.anfragen);
+    const d0 = dickePille(z.anfragen);
     const [o1, u1] = schlitze[0][j];
     baender.push({
       herkunft: z.herkunft,
@@ -440,5 +454,5 @@ export function flussGeometrie(eingabe: readonly FlussZeile[], breite: number): 
     }
   });
 
-  return { breite: W, hoehe: H, pilleBreite, skala, quellen, kaesten, baender };
+  return { breite: W, hoehe: H, pilleBreite, skala, skalaPille, quellen, kaesten, baender };
 }

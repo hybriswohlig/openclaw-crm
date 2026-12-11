@@ -200,20 +200,35 @@ describe("flussGeometrie", () => {
     expect(g.quellen.map((q) => q.herkunft)).toEqual(["empfehlung"]);
   });
 
-  it("Banddicke proportional zur Anzahl, größte Herkunft = bandMax", () => {
+  it("an der Pille: proportional zu den Anfragen, größte Herkunft = bandMax", () => {
     const g = flussGeometrie([zeile("google_maps", 40, 30, 20, 10, 1000), zeile("check24", 10, 5, 4, 2, 500)], 1000);
-    expect(g.skala).toBeCloseTo(FLUSS.bandMax / 40);
-    const [maps, check] = g.quellen;
-    expect(maps.dicke).toBe(32);
-    expect(check.dicke).toBe(8);
+    expect(g.skalaPille).toBeCloseTo(FLUSS.bandMax / 40);
+    expect(g.quellen.map((q) => q.dicke)).toEqual([32, 8]);
     const qual = g.baender.filter((b) => b.nach === "qualifiziert");
-    expect(qual.map((b) => b.dickeEnde)).toEqual([24, 4]);
-    const auf = g.baender.filter((b) => b.nach === "auftraege");
-    expect(auf.map((b) => b.dickeEnde)).toEqual([8, 1.6 < FLUSS.bandMin ? FLUSS.bandMin : 1.6]);
+    expect(qual.map((b) => b.dickeAnfang)).toEqual([32, 8]);
+  });
+
+  it("in den Kästen: ein Maßstab für alle Stufen, proportional zur Anzahl", () => {
+    const g = flussGeometrie([zeile("google_maps", 40, 30, 20, 10, 1000), zeile("check24", 10, 5, 4, 2, 500)], 1000);
+    const ende = (nach: string) => g.baender.filter((b) => b.nach === nach).map((b) => b.dickeEnde);
+    expect(ende("qualifiziert")[0]).toBeCloseTo(30 * g.skala, 0);
+    expect(ende("qualifiziert")[0] / ende("qualifiziert")[1]).toBeCloseTo(6, 1);
+    expect(ende("angebote")[0]).toBeCloseTo(20 * g.skala, 0);
+    expect(ende("auftraege")[0] / ende("auftraege")[1]).toBeCloseTo(5, 1);
+    // Von Kasten zu Kasten passt das Band genau in den Schlitz davor.
+    const ang = g.baender.filter((b) => b.nach === "angebote");
+    expect(ang.map((b) => b.dickeAnfang)).toEqual(ende("qualifiziert"));
+  });
+
+  it("die Kästen nutzen die Höhe: alle Anfragen zusammen füllen 85 % der nutzbaren Höhe", () => {
+    const g = flussGeometrie(ansichtBauen(FIXTURE_VIELE, null).fluss, 1100);
+    const nutzbar = g.hoehe - 2 * FLUSS.kastenRand - 11 * FLUSS.slotAbstand;
+    expect(256 * g.skala).toBeCloseTo(nutzbar * FLUSS.kastenFuellung, 5);
+    expect(g.kaesten[0].hoehe).toBeGreaterThan(g.kaesten[2].hoehe);
   });
 
   it("kleine Anzahlen bekommen die Mindestdicke, null bleibt null", () => {
-    const g = flussGeometrie([zeile("google_maps", 100, 80, 60, 40, 1000), zeile("elf880", 1, 0, 0, 0, 0)], 1000);
+    const g = flussGeometrie([zeile("google_maps", 400, 300, 200, 100, 1000), zeile("elf880", 1, 0, 0, 0, 0)], 1000);
     const elf = g.baender.filter((b) => b.herkunft === "elf880");
     expect(elf).toHaveLength(1);
     expect(elf[0].dickeAnfang).toBe(FLUSS.bandMin);
@@ -223,8 +238,9 @@ describe("flussGeometrie", () => {
   it("Umsatz verteilt die Höhe des Auftragsstapels nach Umsatzanteil", () => {
     const g = flussGeometrie([zeile("google_suche", 20, 20, 20, 20, 300), zeile("empfehlung", 20, 20, 20, 20, 100)], 1000);
     const um = g.baender.filter((b) => b.nach === "umsatz");
-    expect(um.map((b) => b.dickeEnde)).toEqual([48, 16]);
-    expect(um.map((b) => b.dickeAnfang)).toEqual([32, 32]);
+    expect(um[0].dickeAnfang).toBe(um[1].dickeAnfang);
+    expect(um[0].dickeEnde / um[1].dickeEnde).toBeCloseTo(3, 1);
+    expect(um[0].dickeEnde + um[1].dickeEnde).toBeCloseTo(um[0].dickeAnfang + um[1].dickeAnfang, 0);
   });
 
   it("ohne Umsatz keine Bänder in den Umsatz-Kasten", () => {

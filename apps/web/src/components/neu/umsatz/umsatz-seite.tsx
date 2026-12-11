@@ -147,9 +147,9 @@ export function UmsatzInhalt({
             <GlassButton size="sm" onClick={() => onQuelle(null)}>
               Alle Quellen
             </GlassButton>
-          ) : (
+          ) : !leer ? (
             <span className="uq-block-hilfe">Klick auf eine Quelle filtert die Seite</span>
-          )}
+          ) : null}
         </div>
         {leer ? (
           <p className="uq-leer">Im Zeitraum wurde keine Anfrage angelegt.</p>

@@ -143,6 +143,14 @@ export function QuellenTabelle({ zeilen, summe, quoteAlle, auftraege, quelle, on
     if (quelle) setOffen((s) => (s.has(quelle) ? s : new Set(s).add(quelle)));
   }, [quelle]);
 
+  // Der Hinweis steht fest im Fenster; beim Scrollen passt seine Lage nicht mehr.
+  useEffect(() => {
+    if (!tipp) return;
+    const weg = () => setTipp(null);
+    window.addEventListener("scroll", weg, true);
+    return () => window.removeEventListener("scroll", weg, true);
+  }, [tipp]);
+
   function umschalten(h: HerkunftSchluessel) {
     setOffen((s) => {
       const neu = new Set(s);
