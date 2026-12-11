@@ -36,8 +36,12 @@ const publicPaths = [
   // Remote MCP (Streamable HTTP) — auth via Bearer API key inside the handler
   // (withMcpAuth). Must not redirect to /login or Claude/mcp-remote break.
   "/api/mcp",
-  // RFC 9728 protected-resource metadata for MCP clients
+  // OAuth discovery URLs stay public so they 404 instead of redirecting to
+  // /login. A login redirect is what Claude Duet reports as "couldn't reach".
+  // Bearer clients do not use these paths.
   "/.well-known/oauth-protected-resource",
+  "/.well-known/oauth-authorization-server",
+  "/.well-known/openid-configuration",
 ];
 
 /** The mobile employee portal lives on its own host (kottke-mitarbeiter.*). */

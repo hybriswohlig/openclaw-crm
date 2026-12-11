@@ -1,21 +1,23 @@
-import {
-  protectedResourceHandler,
-  metadataCorsOptionsRequestHandler,
-} from "mcp-handler";
-import { resolveBaseUrl } from "@/lib/mcp/client";
-
 /**
- * RFC 9728 Protected Resource Metadata for remote MCP clients.
- * We authenticate with CRM API keys (Bearer oc_sk_…), not a full OAuth AS,
- * so authorization_servers points at this deployment for discovery.
+ * There is no OAuth authorization server. MCP clients authenticate with
+ * `Authorization: Bearer oc_sk_…` on `/api/mcp`. A metadata document that
+ * lists this host as `authorization_servers` makes Claude Duet try Dynamic
+ * Client Registration and then follow the login redirect.
+ *
+ * 404 tells clients there is nothing to register. Header-authenticated
+ * clients (Grok, Claude Code, Grok Bot) never call this URL.
  */
-const handler = (req: Request) => {
-  const base = resolveBaseUrl(req);
-  return protectedResourceHandler({
-    authServerUrls: [base],
-  })(req);
-};
+function notOAuth(): Response {
+  return new Response(null, {
+    status: 404,
+    headers: { "cache-control": "no-store" },
+  });
+}
 
-const corsHandler = metadataCorsOptionsRequestHandler();
+export function GET() {
+  return notOAuth();
+}
 
-export { handler as GET, corsHandler as OPTIONS };
+export function OPTIONS() {
+  return notOAuth();
+}

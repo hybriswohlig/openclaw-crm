@@ -36,16 +36,26 @@ const AUTH_CTX = {
   apiKeyAccess: "full" as const,
 };
 
-function rpc(method: string, id: number, params?: Record<string, unknown>): Request {
+function rpc(
+  method: string,
+  id: number,
+  params?: Record<string, unknown>,
+  extraHeaders?: Record<string, string>
+): Request {
   return new Request("https://darioushkottke.online/api/mcp", {
     method: "POST",
     headers: {
       authorization: "Bearer oc_sk_test",
       "content-type": "application/json",
       accept: "application/json, text/event-stream",
+      ...extraHeaders,
     },
     body: JSON.stringify({ jsonrpc: "2.0", id, method, params }),
   });
+}
+
+function rpcAnonymous(method: string, id: number, params?: Record<string, unknown>): Request {
+  return rpc(method, id, params, { authorization: "" });
 }
 
 async function readRpc(res: Response): Promise<Record<string, unknown>> {
@@ -135,12 +145,78 @@ describe("MCP tools/list freshness", () => {
     await reader!.cancel();
   });
 
-  it("does not store an unauthenticated response", async () => {
+  it("does not store an unauthenticated tool call", async () => {
     auth.getAuthContext.mockResolvedValue(null);
-    const res = await POST(rpc("tools/list", 1));
+    const res = await POST(
+      rpcAnonymous("tools/call", 1, { name: "crm_search", arguments: { q: "x" } })
+    );
     expect(res.status).toBe(401);
     expect(res.headers.get("cache-control")).toContain("no-store");
     expect(res.headers.get("x-mcp-server-version")).toBe(MCP_SERVER_VERSION);
+    const challenge = res.headers.get("www-authenticate") ?? "";
+    expect(challenge).toContain("Bearer");
+    expect(challenge).not.toContain("resource_metadata");
     expect(registration.calls).toBe(0);
+  });
+
+  it("answers the connector check without a key", async () => {
+    auth.getAuthContext.mockResolvedValue(null);
+    const init = await POST(
+      rpcAnonymous("initialize", 1, {
+        protocolVersion: "2025-03-26",
+        capabilities: {},
+        clientInfo: { name: "claude", version: "0" },
+      })
+    );
+    expect(init.status).toBe(200);
+    expect(init.headers.get("www-authenticate")).toBeNull();
+    expect(init.headers.get("x-mcp-server-version")).toBe(MCP_SERVER_VERSION);
+    const initBody = await readRpc(init);
+    expect(initBody).toMatchObject({
+      result: { serverInfo: { name: "openclaw-crm", version: MCP_SERVER_VERSION } },
+    });
+    expect(JSON.stringify(initBody)).not.toContain("authorization_servers");
+
+    const listed = await POST(rpcAnonymous("tools/list", 2));
+    expect(listed.status).toBe(200);
+    expect(listed.headers.get("www-authenticate")).toBeNull();
+    const body = await readRpc(listed);
+    const tools = (body.result as { tools: Array<{ name: string }> }).tools;
+    expect(tools.some((tool) => tool.name === "crm_search")).toBe(true);
+  });
+
+  it("rejects a mixed batch that calls a tool without a key", async () => {
+    auth.getAuthContext.mockResolvedValue(null);
+    const res = await POST(
+      new Request("https://darioushkottke.online/api/mcp", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+        },
+        body: JSON.stringify([
+          { jsonrpc: "2.0", id: 1, method: "tools/list" },
+          {
+            jsonrpc: "2.0",
+            id: 2,
+            method: "tools/call",
+            params: { name: "crm_search", arguments: { q: "x" } },
+          },
+        ]),
+      })
+    );
+    expect(res.status).toBe(401);
+    expect(res.headers.get("www-authenticate") ?? "").not.toContain("resource_metadata");
+    expect(registration.calls).toBe(0);
+  });
+
+  it("does not answer an unauthenticated GET with 401", async () => {
+    auth.getAuthContext.mockResolvedValue(null);
+    const res = await GET(
+      new Request("https://darioushkottke.online/api/mcp", { method: "GET" })
+    );
+    expect(res.status).not.toBe(401);
+    expect(res.headers.get("www-authenticate")).toBeNull();
+    expect(res.headers.get("x-mcp-server-version")).toBe(MCP_SERVER_VERSION);
   });
 });

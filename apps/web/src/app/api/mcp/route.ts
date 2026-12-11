@@ -56,12 +56,12 @@ async function verifyToken(
   };
 }
 
-function buildHandler(req: Request) {
+function createCrmMcp(req: Request) {
   // New handler per request. mcp-handler keeps one stateless McpServer for the
   // lifetime of a createMcpHandler() call and never re-registers tools, so a
   // module-level handler would serve the tool list from the first request
   // that hit this warm instance.
-  const mcp = createMcpHandler(
+  return createMcpHandler(
     (server) => {
       registerCrmTools(server, req);
     },
@@ -79,11 +79,49 @@ function buildHandler(req: Request) {
       verboseLogs: process.env.MCP_VERBOSE === "1",
     }
   );
+}
 
-  return withMcpAuth(mcp, verifyToken, {
+function buildHandler(req: Request) {
+  return withMcpAuth(createCrmMcp(req), verifyToken, {
     required: true,
     requiredScopes: ["crm"],
     resourceMetadataPath: "/.well-known/oauth-protected-resource",
+  });
+}
+
+function sendsCredential(req: Request): boolean {
+  return Boolean(req.headers.get("authorization") || req.headers.get("cookie"));
+}
+
+/**
+ * Claude checks the connector URL before it attaches the static header.
+ * initialize, ping, notifications, and list methods must be HTTP 200 with no key.
+ * A 401 on that check starts OAuth discovery. These well-known paths are 404,
+ * and Claude then reports "Couldn't reach". Data methods stay closed.
+ */
+function isPublicHandshakeMethod(method: string): boolean {
+  return (
+    method === "initialize" ||
+    method === "ping" ||
+    method.startsWith("notifications/") ||
+    method.endsWith("/list")
+  );
+}
+
+async function allowsAnonymousHandshake(req: Request): Promise<boolean> {
+  if (req.method !== "POST") return true;
+  let body: unknown;
+  try {
+    body = await req.clone().json();
+  } catch {
+    return true;
+  }
+  const messages = Array.isArray(body) ? body : [body];
+  return messages.every((message) => {
+    if (!message || typeof message !== "object") return true;
+    const method = (message as { method?: unknown }).method;
+    if (typeof method !== "string") return true;
+    return isPublicHandshakeMethod(method);
   });
 }
 
@@ -92,13 +130,49 @@ function bearerToken(req: Request): string | undefined {
   return type?.toLowerCase() === "bearer" ? token : undefined;
 }
 
+/**
+ * mcp-handler appends resource_metadata to every 401. That URL tells Claude
+ * Duet to start OAuth against this host. Auth is a static Bearer key, so the
+ * challenge stays `Bearer` and the OAuth pointer is removed. Requests that
+ * already send `Authorization: Bearer oc_sk_…` never hit this branch.
+ */
+function withoutOAuthDiscovery(response: Response): Response {
+  const www = response.headers.get("www-authenticate");
+  if (!www?.includes("resource_metadata=")) return response;
+  const cleaned = www
+    .replace(/,?\s*resource_metadata="[^"]*"/g, "")
+    .replace(/,\s*,/g, ",")
+    .replace(/,\s*$/, "")
+    .trim();
+  const headers = new Headers(response.headers);
+  if (cleaned) headers.set("www-authenticate", cleaned);
+  else headers.delete("www-authenticate");
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
 async function handle(req: Request): Promise<Response> {
   const accept = req.headers.get("accept") ?? "";
   if (req.method === "GET" && accept.includes("text/event-stream")) {
     const auth = await verifyToken(req, bearerToken(req));
     if (auth) return toolsChangedStream(req.signal);
   }
-  return applyMcpCacheHeaders(await buildHandler(req)(req));
+
+  // No key, or a key that does not verify: let the connector check through.
+  // A valid Bearer key does not use this branch. tools/call falls through to
+  // withMcpAuth and still answers 401 without an OAuth pointer.
+  if (await allowsAnonymousHandshake(req)) {
+    const authed =
+      sendsCredential(req) && (await verifyToken(req, bearerToken(req)));
+    if (!authed) {
+      return applyMcpCacheHeaders(await createCrmMcp(req)(req));
+    }
+  }
+
+  return applyMcpCacheHeaders(withoutOAuthDiscovery(await buildHandler(req)(req)));
 }
 
 export { handle as GET, handle as POST, handle as DELETE };
