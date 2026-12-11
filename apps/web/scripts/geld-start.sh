@@ -87,15 +87,34 @@ fi
 HOST="$(printf '%s' "$HOST" | tr '[:upper:]' '[:lower:]')"
 echo "Datenbank: $HOST (Production, $GEFUNDEN) · Skript: $WEB/scripts/geld-start.ts"
 
-# Gepoolt: Schlüssel ohne UNPOOLED/NON_POOLING oder Host mit „-pooler“ (PgBouncer).
+# Gepoolt ist eine Adresse, deren Host „-pooler“ trägt (PgBouncer bei Neon). Der Name des
+# Schlüssels sagt darüber nichts: in Vercel liegt oft nur DATABASE_URL, und die kann direkt sein.
+# Zeigt sie auf den Pooler, nimmt das Skript die direkte Adresse desselben Rechners: bei Neon
+# ist das derselbe Host ohne „-pooler“. Ersetzt wird nur im Host, also hinter dem letzten „@“.
 GEPOOLT=""
-case "$GEFUNDEN" in
-  DATABASE_URL_UNPOOLED|POSTGRES_URL_NON_POOLING) ;;
-  *) GEPOOLT="j"; echo "Hinweis: nur die gepoolte Adresse gefunden ($GEFUNDEN)." ;;
-esac
 case "$HOST" in
-  *-pooler*) if [ -z "$GEPOOLT" ]; then echo "Hinweis: die Adresse ($GEFUNDEN) zeigt auf den Pooler."; fi; GEPOOLT="j" ;;
+  *-pooler.*)
+    KOPF="${URL%@*}"
+    ENDE="${URL##*@}"
+    case "$ENDE" in
+      *-pooler.*)
+        URL="$KOPF@${ENDE/-pooler./.}"
+        if NEUHOST="$(host_aus_url "$URL")" && [ -n "$NEUHOST" ]; then
+          NEUHOST="$(printf '%s' "$NEUHOST" | tr '[:upper:]' '[:lower:]')"
+          case "$NEUHOST" in
+            *-pooler*) GEPOOLT="j" ;;
+            *) echo "Hinweis: $GEFUNDEN zeigt auf den Pooler. Nehme die direkte Adresse: $NEUHOST"; HOST="$NEUHOST" ;;
+          esac
+        else
+          GEPOOLT="j"
+        fi
+        ;;
+      *) GEPOOLT="j" ;;
+    esac
+    ;;
+  *-pooler*) GEPOOLT="j" ;;
 esac
+if [ -n "$GEPOOLT" ]; then echo "Hinweis: nur eine gepoolte Adresse gefunden ($GEFUNDEN)."; fi
 
 # Schreibmodus wie im Skript: SCHREIBEN ohne Rand, Groß/klein egal, gleich „j“.
 SCHREIBMODUS=""
