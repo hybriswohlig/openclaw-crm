@@ -410,6 +410,9 @@ describe("ansichtBauen", () => {
     expect(a.kennzahlen.anfragen).toBe(3);
     expect(a.vorher.anfragen).toBe(2);
     expect(a.zeilen.map((z) => z.herkunft)).toEqual(["kleinanzeigen", "empfehlung"]);
+    expect(a.fluss.map((z) => z.herkunft)).toEqual(["kleinanzeigen", "empfehlung"]);
+    expect(ansichtBauen(antwort, null, "umsatz").zeilen.map((z) => z.herkunft)).toEqual(["empfehlung", "kleinanzeigen"]);
+    expect(ansichtBauen(antwort, null, "umsatz").fluss.map((z) => z.herkunft)).toEqual(["kleinanzeigen", "empfehlung"]);
     expect(a.summe).toEqual(a.kennzahlen);
     expect(a.werbekostenCent).toBe(12_345);
   });

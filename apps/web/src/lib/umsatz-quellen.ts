@@ -589,8 +589,10 @@ export interface UmsatzQuellenAnsicht {
   kennzahlen: Kennzahlen;
   vorher: Kennzahlen;
   vergleich: Vergleich;
-  /** Zeilen der Tabelle (und Bänder im Fluss-Bild); bei Filter nur die eine Herkunft. */
+  /** Zeilen der Tabelle, sortiert; bei Filter nur die eine Herkunft. */
   zeilen: HerkunftZeile[];
+  /** Dieselben Zeilen in fester Herkunft-Reihenfolge, für das Fluss-Bild. */
+  fluss: HerkunftZeile[];
   /** Summenzeile über die angezeigten Zeilen. */
   summe: Kennzahlen;
   werbekostenCent: number;
@@ -610,12 +612,14 @@ export function ansichtBauen(
   const davor = nachHerkunft(antwort.vorher, herkunft);
   const k = kennzahlen(jetzt);
   const v = kennzahlen(davor);
+  const fluss = jeHerkunft(jetzt, antwort.auftraege.length);
   return {
     herkunft,
     kennzahlen: k,
     vorher: v,
     vergleich: vergleich(k, v),
-    zeilen: zeilenSortieren(jeHerkunft(jetzt, antwort.auftraege.length), sortierung),
+    zeilen: zeilenSortieren(fluss, sortierung),
+    fluss,
     summe: k,
     werbekostenCent: antwort.werbekostenCent,
     vorherWerbekostenCent: antwort.vorherWerbekostenCent,
