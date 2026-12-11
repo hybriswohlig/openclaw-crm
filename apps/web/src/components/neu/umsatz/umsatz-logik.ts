@@ -128,15 +128,6 @@ export function tagKurzText(tag: string): string {
   return `${d}.${m}.`;
 }
 
-/**
- * Durchschnittlicher Auftragswert der gewonnenen Aufträge mit Betrag; null ohne solche.
- * Wunsch an die Logik: gehört eigentlich als Feld in `Kennzahlen`.
- */
-export function schnittJeAuftragCent(k: Pick<Kennzahlen, "auftraege" | "ohneBetrag" | "umsatzCent">): number | null {
-  const mitBetrag = k.auftraege - k.ohneBetrag;
-  return mitBetrag > 0 ? Math.round(k.umsatzCent / mitBetrag) : null;
-}
-
 // ── Vergleich zum Zeitraum davor ─────────────────────────────────────────────
 
 export interface VergleichAnzeige {

@@ -9,7 +9,6 @@ import {
   euro,
   flussGeometrie,
   prozentText,
-  schnittJeAuftragCent,
   trichterSchritte,
   zahl,
   type FlussKasten,
@@ -52,7 +51,7 @@ function Punkt({ herkunft }: { herkunft: HerkunftSchluessel }) {
 
 /** Umsatz mit Schnitt, Gewinn und Marge; im letzten Kasten und in der Liste. */
 function UmsatzWerte({ k }: { k: Kennzahlen }) {
-  const schnitt = schnittJeAuftragCent(k);
+  const schnitt = k.schnittJeAuftragCent;
   return (
     <>
       <b className="uq-kasten-zahl">{euro(k.umsatzCent)}</b>

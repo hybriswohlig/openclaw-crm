@@ -17,7 +17,6 @@ import {
   prozentText,
   quelleUmschalten,
   quoteTon,
-  schnittJeAuftragCent,
   trichterSchritte,
   vergleichAnzeige,
   vergleichBezug,
@@ -138,11 +137,6 @@ describe("trichterSchritte", () => {
 });
 
 describe("kleine Hilfen", () => {
-  it("Schnitt je Auftrag nur über Aufträge mit Betrag", () => {
-    expect(schnittJeAuftragCent({ auftraege: 4, ohneBetrag: 1, umsatzCent: 300000 })).toBe(100000);
-    expect(schnittJeAuftragCent({ auftraege: 1, ohneBetrag: 1, umsatzCent: 0 })).toBeNull();
-  });
-
   it("Balkenbreite", () => {
     expect(balkenBreite(25, 100)).toBe(25);
     expect(balkenBreite(5, 0)).toBe(0);
