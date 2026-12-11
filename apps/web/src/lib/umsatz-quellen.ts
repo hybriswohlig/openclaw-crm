@@ -443,7 +443,9 @@ export interface Kennzahlen {
   gewinnCent: number | null;
   /** Ganze Prozent Gewinn ÷ Auftragswert dieser Aufträge; null ohne Basis. */
   margeProzent: number | null;
-  /** Durchgeführte mit Betrag, aber ohne Personalkosten (zählen mit, Marke in der Oberfläche). */
+  /** Durchgeführte ohne Betrag: fehlen in Gewinn und Marge. */
+  durchgefuehrtOhneBetrag: number;
+  /** Durchgeführte ohne Personalkosten (`ohneLohn`), mit oder ohne Betrag; Marke in der Oberfläche. */
   kostenUnvollstaendig: number;
   /** Aufträge mit Sicherheit `vermutet`. */
   vermutet: number;
@@ -459,6 +461,14 @@ function stufenVon(a: Stufen): Stufen {
   return { durchgefuehrt, gewonnen, angebot, qualifiziert: a.qualifiziert || angebot };
 }
 
+/**
+ * Durchgeführt, aber ohne Personalkosten: eine Regel für die Marke „ohne Lohn“ je
+ * Zeile (Anzahl in `kennzahlen`) und je Auftrag in der Aufklappliste.
+ */
+export function ohneLohn(a: Pick<UqAuftragBasis, keyof Stufen | "kostenUnvollstaendig">): boolean {
+  return stufenVon(a).durchgefuehrt && a.kostenUnvollstaendig;
+}
+
 export function kennzahlen(auftraege: readonly UqAuftragBasis[]): Kennzahlen {
   const k: Kennzahlen = {
     anfragen: 0,
@@ -472,6 +482,7 @@ export function kennzahlen(auftraege: readonly UqAuftragBasis[]): Kennzahlen {
     durchgefuehrt: 0,
     durchgefuehrtMitBetrag: 0,
     durchgefuehrtUmsatzCent: 0,
+    durchgefuehrtOhneBetrag: 0,
     kostenCent: 0,
     gewinnCent: null,
     margeProzent: null,
@@ -492,11 +503,14 @@ export function kennzahlen(auftraege: readonly UqAuftragBasis[]): Kennzahlen {
     else k.umsatzCent += a.auftragCent;
     if (!s.durchgefuehrt) continue;
     k.durchgefuehrt += 1;
-    if (a.auftragCent == null) continue;
+    if (ohneLohn(a)) k.kostenUnvollstaendig += 1;
+    if (a.auftragCent == null) {
+      k.durchgefuehrtOhneBetrag += 1;
+      continue;
+    }
     k.durchgefuehrtMitBetrag += 1;
     k.durchgefuehrtUmsatzCent += a.auftragCent;
     k.kostenCent += a.kostenCent ?? 0;
-    if (a.kostenUnvollstaendig) k.kostenUnvollstaendig += 1;
   }
   k.abschlussquoteProzent = prozent(k.auftraege, k.anfragen);
   const mitBetrag = k.auftraege - k.ohneBetrag;

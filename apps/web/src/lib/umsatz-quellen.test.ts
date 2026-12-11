@@ -15,6 +15,7 @@ import {
   kennzahlen,
   mailDomain,
   nachHerkunft,
+  ohneLohn,
   stufenAbleiten,
   vergleich,
   webHerkunftAusLabel,
@@ -346,8 +347,8 @@ describe("kennzahlen", () => {
   it("leere Kohorte", () => {
     expect(kennzahlen([])).toEqual({
       anfragen: 0, qualifiziert: 0, angebote: 0, auftraege: 0, abschlussquoteProzent: null, umsatzCent: 0, ohneBetrag: 0,
-      schnittJeAuftragCent: null, durchgefuehrt: 0, durchgefuehrtMitBetrag: 0, durchgefuehrtUmsatzCent: 0, kostenCent: 0, gewinnCent: null, margeProzent: null,
-      kostenUnvollstaendig: 0, vermutet: 0, offen: 0,
+      schnittJeAuftragCent: null, durchgefuehrt: 0, durchgefuehrtMitBetrag: 0, durchgefuehrtUmsatzCent: 0, durchgefuehrtOhneBetrag: 0, kostenCent: 0, gewinnCent: null,
+      margeProzent: null, kostenUnvollstaendig: 0, vermutet: 0, offen: 0,
     });
   });
   it("Trichter, Umsatz, Gewinn und Marge", () => {
@@ -373,6 +374,7 @@ describe("kennzahlen", () => {
       durchgefuehrt: 3,
       durchgefuehrtMitBetrag: 2,
       durchgefuehrtUmsatzCent: 300_000,
+      durchgefuehrtOhneBetrag: 1,
       kostenCent: 180_000,
       gewinnCent: 120_000,
       margeProzent: 40,
@@ -393,8 +395,22 @@ describe("kennzahlen", () => {
     expect(kennzahlen([durch(null, 0)]).schnittJeAuftragCent).toBeNull();
     expect(kennzahlen([auftrag()]).schnittJeAuftragCent).toBeNull();
   });
-  it("nur Durchgeführte ohne Betrag: kein Gewinn", () => {
-    expect(kennzahlen([durch(null, 5_000)])).toMatchObject({ durchgefuehrt: 1, gewinnCent: null, margeProzent: null, ohneBetrag: 1 });
+  it("nur Durchgeführte ohne Betrag: kein Gewinn, Anzahl ohne Betrag", () => {
+    expect(kennzahlen([durch(null, 5_000)])).toMatchObject({
+      durchgefuehrt: 1, durchgefuehrtMitBetrag: 0, durchgefuehrtOhneBetrag: 1, gewinnCent: null, margeProzent: null, ohneBetrag: 1,
+    });
+  });
+  it("ohne Lohn: jeder durchgeführte Auftrag ohne Personalkosten, auch ohne Betrag", () => {
+    const liste = [
+      durch(100_000, 0, { kostenUnvollstaendig: true }),
+      durch(null, 0, { kostenUnvollstaendig: true }),
+      durch(50_000, 20_000),
+      // Nicht durchgeführt: das Flag allein zählt nicht.
+      auftrag({ qualifiziert: true, angebot: true, gewonnen: true, auftragCent: 10_000, kostenUnvollstaendig: true }),
+    ];
+    expect(liste.map(ohneLohn)).toEqual([true, true, false, false]);
+    expect(kennzahlen(liste).kostenUnvollstaendig).toBe(liste.filter(ohneLohn).length);
+    expect(kennzahlen(liste).kostenUnvollstaendig).toBe(2);
   });
   it("Trichter bleibt monoton bei widersprüchlichen Flags", () => {
     const k = kennzahlen([auftrag({ durchgefuehrt: true, auftragCent: 100 }), auftrag({ gewonnen: true })]);
