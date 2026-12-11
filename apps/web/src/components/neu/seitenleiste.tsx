@@ -40,6 +40,7 @@ const ICON_PFADE: Record<NavEintrag["icon"], React.ReactNode> = {
       <rect x="14" y="14" width="7" height="7" rx="1.5" />
     </>
   ),
+  umsatz: <path d="M3 5h18l-7 8v6l-4 2v-8z" />,
   kunden: (
     <>
       <circle cx="9" cy="8" r="3.5" />

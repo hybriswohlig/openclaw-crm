@@ -4,6 +4,7 @@ import {
   FLUSS,
   HERKUNFT_FARBE,
   REGEL_TEXT,
+  VERGLEICH_HINWEIS,
   WEB_HINWEIS,
   adresseBauen,
   adresseLesen,
@@ -19,6 +20,7 @@ import {
   schnittJeAuftragCent,
   trichterSchritte,
   vergleichAnzeige,
+  vergleichBezug,
   type FlussZeile,
 } from "./umsatz-logik";
 import { FIXTURE_EINE, FIXTURE_LEER, FIXTURE_VIELE } from "./umsatz.fixture";
@@ -71,7 +73,7 @@ describe("Text", () => {
   });
 
   it("keine Gedankenstriche und keine englischen Wörter in festen Texten", () => {
-    for (const t of [REGEL_TEXT, WEB_HINWEIS, ...marken({ vermutet: 3, kostenUnvollstaendig: 1 }).flatMap((m) => [m.kurz, m.erklaerung])]) {
+    for (const t of [REGEL_TEXT, VERGLEICH_HINWEIS, WEB_HINWEIS, ...marken({ vermutet: 3, kostenUnvollstaendig: 1 }).flatMap((m) => [m.kurz, m.erklaerung])]) {
       expect(t).not.toMatch(/[–—]/);
       expect(t).not.toMatch(/\b(Conversion|Leads?|Revenue|Profit)\b/i);
     }
@@ -107,6 +109,12 @@ describe("vergleichAnzeige", () => {
 
   it("liest den Vergleich vor ohne Vorzeichen", () => {
     expect(vergleichAnzeige(wert({ richtung: "runter", aenderungProzent: -5 })).vorlesen).toBe("5 % weniger als im Zeitraum davor");
+    expect(vergleichAnzeige(wert({ richtung: "hoch", aenderungProzent: 5 }), "jahr").vorlesen).toBe("5 % mehr als im Vorjahr");
+  });
+
+  it("Dieses Jahr vergleicht mit dem Vorjahr, alle anderen mit dem Zeitraum davor", () => {
+    expect(vergleichBezug("jahr").zum).toBe("zum Vorjahr");
+    for (const z of ["30t", "90t", "12m"] as const) expect(vergleichBezug(z).zum).toBe("zum Zeitraum davor");
   });
 });
 

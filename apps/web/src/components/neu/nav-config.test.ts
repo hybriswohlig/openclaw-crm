@@ -25,6 +25,7 @@ describe("seitentitel", () => {
     expect(seitentitel("/app/einstellungen")).toBe("Einstellungen");
     expect(seitentitel("/app/anrufe")).toBe("Anrufe");
     expect(seitentitel("/app/kasse")).toBe("Geld");
+    expect(seitentitel("/app/umsatz")).toBe("Umsatz");
   });
 
   it("kennt die Mehr-Seite aus dem Handy-Dock", () => {
@@ -46,6 +47,7 @@ describe("NAV", () => {
     expect(NAV[1].titel).toBe("Mehr");
     expect(NAV[1].eintraege.map((e) => e.href)).toEqual([
       "/app/uebersicht",
+      "/app/umsatz",
       "/app/kunden",
       "/app/anrufe",
       "/app/mitarbeiter",

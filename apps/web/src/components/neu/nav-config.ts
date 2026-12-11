@@ -13,6 +13,7 @@ export interface NavEintrag {
     | "inbox"
     | "kasse"
     | "uebersicht"
+    | "umsatz"
     | "kunden"
     | "anrufe"
     | "mitarbeiter"
@@ -34,6 +35,9 @@ export const NAV: ReadonlyArray<{ titel: "Arbeit" | "Mehr"; eintraege: readonly 
     titel: "Mehr",
     eintraege: [
       { href: "/app/uebersicht", label: "Übersicht", icon: "uebersicht" },
+      // Nur Admins: wie die Übersicht steht der Eintrag für alle da, die Seite selbst
+      // zeigt Nicht-Admins „Diese Seite sehen nur Admins.“ (API 403).
+      { href: "/app/umsatz", label: "Umsatz", icon: "umsatz" },
       { href: "/app/kunden", label: "Kunden", icon: "kunden" },
       { href: "/app/anrufe", label: "Anrufe", icon: "anrufe" },
       { href: "/app/mitarbeiter", label: "Mitarbeiter", icon: "mitarbeiter" },

@@ -150,11 +150,20 @@ export interface VergleichAnzeige {
 
 const PFEIL: Record<Richtung, VergleichAnzeige["pfeil"]> = { hoch: "↑", runter: "↓", gleich: "→" };
 
+/**
+ * Wogegen verglichen wird: „Dieses Jahr“ gegen dieselbe Spanne im Vorjahr
+ * (`zeitraumGrenzen`), alle anderen gegen die gleich lange Spanne direkt davor.
+ */
+export function vergleichBezug(z: Zeitraum): { zum: string; im: string } {
+  return z === "jahr" ? { zum: "zum Vorjahr", im: "im Vorjahr" } : { zum: "zum Zeitraum davor", im: "im Zeitraum davor" };
+}
+
 /** Text zum Vergleichswert aus `vergleich()`; rechnet nichts neu. */
-export function vergleichAnzeige(v: VergleichWert): VergleichAnzeige {
-  if (v.richtung == null) return { text: "kein Vergleich", richtung: null, pfeil: "", vorlesen: "kein Vergleich zum Zeitraum davor" };
+export function vergleichAnzeige(v: VergleichWert, zeitraum: Zeitraum = ZEITRAUM_STANDARD): VergleichAnzeige {
+  const { zum, im } = vergleichBezug(zeitraum);
+  if (v.richtung == null) return { text: "kein Vergleich", richtung: null, pfeil: "", vorlesen: `kein Vergleich ${zum}` };
   const pfeil = PFEIL[v.richtung];
-  if (v.richtung === "gleich") return { text: "gleich", richtung: "gleich", pfeil, vorlesen: "gleich wie im Zeitraum davor" };
+  if (v.richtung === "gleich") return { text: "gleich", richtung: "gleich", pfeil, vorlesen: `gleich wie ${im}` };
   const vorz = v.richtung === "hoch" ? "+" : "−";
   let text: string;
   if (v.art === "punkte") {
@@ -166,7 +175,7 @@ export function vergleichAnzeige(v: VergleichWert): VergleichAnzeige {
     text = `${vorz}${zahl(Math.abs(v.aenderungProzent))} %`;
   }
   const wort = v.richtung === "hoch" ? "mehr" : "weniger";
-  const vorlesen = text === "neu" ? "neu, im Zeitraum davor keine" : `${text.replace(/^[+−]/, "")} ${wort} als im Zeitraum davor`;
+  const vorlesen = text === "neu" ? `neu, ${im} keine` : `${text.replace(/^[+−]/, "")} ${wort} als ${im}`;
   return { text, richtung: v.richtung, pfeil, vorlesen };
 }
 
@@ -247,6 +256,9 @@ export function marken(k: Pick<Kennzahlen, "vermutet" | "kostenUnvollstaendig">)
 }
 
 export const WEB_HINWEIS = "Die Website-Statistik war gerade nicht erreichbar. Google Suche und Google Maps können deshalb fehlen.";
+
+export const VERGLEICH_HINWEIS =
+  "Der Vergleich ist bei Aufträgen, Umsatz und Gewinn nur ein Anhaltspunkt: Ältere Anfragen hatten länger Zeit, zu Aufträgen zu werden.";
 
 export const REGEL_TEXT =
   "Gezählt werden alle Anfragen, die im Zeitraum angelegt wurden, auch wenn Angebot oder Auftrag erst später kamen. " +
