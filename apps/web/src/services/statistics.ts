@@ -21,6 +21,7 @@ import { tasks } from "@/db/schema/tasks";
 import { inboxConversations, channelAccounts, inboxContacts } from "@/db/schema/inbox";
 import { bucketNonLeadsByMonth, isLeadKunde, type NonLeadMonthBucket } from "@/lib/kontaktart";
 import { loadNonLeadDealIds } from "@/services/kontaktart";
+import { personalkostenFilter } from "@/services/auftragskosten";
 
 // ─── Period helpers ──────────────────────────────────────────────────────────
 
@@ -1073,7 +1074,8 @@ export async function getCompanyComparison(
       and(
         eq(employeeLedger.workspaceId, workspaceId),
         gte(employeeLedger.date, sixMonthsAgoIso),
-        eq(employeeLedger.kind, "earning")
+        // Gleiche Regel wie die Marge im Auftrag (services/auftragskosten.ts).
+        personalkostenFilter()
       )
     );
 

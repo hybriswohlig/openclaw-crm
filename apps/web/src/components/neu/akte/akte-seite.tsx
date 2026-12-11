@@ -17,6 +17,7 @@ import { DokumentDialog } from "./dokument-dialog";
 import { GespraechPanel, type GespraechPanelGriff } from "./gespraech-panel";
 import { aenderungLaden } from "@/components/neu/kalkulation/angebot-aendern";
 import type { AenderungsDaten } from "@/components/neu/kalkulation/angebot-aendern-logik";
+import { KostenPanel } from "./kosten-panel";
 import { KundeBereich } from "./kunde-bereich";
 import { TerminDialog } from "@/components/neu/termin/termin-dialog";
 import { VorlageDialog } from "./vorlage-dialog";
@@ -175,6 +176,16 @@ export function AkteSeite({ dealId }: { dealId: string }) {
   /** Vorlagen nur über direkt verknüpfte WABA-Gespräche (Entscheidung 10). */
   const wabaKanaele = gespraech.kanaele.filter((k) => k.istWaba && k.direkt);
   const vorlageOeffnen = wabaKanaele.length > 0 ? () => setDialog({ art: "vorlage" }) : undefined;
+  /**
+   * Kosten laden neu, wenn Stufe (Lohnlauf bei „Durchgeführt“), Zahlungen (Erlös)
+   * oder das bestätigte Team (Personen im Lohn) sich ändern.
+   */
+  const kostenStand = [
+    akte.kopf.stufe.id ?? "",
+    akte.zahlung.restCent ?? "",
+    ...akte.zahlung.zahlungen.map((z) => z.id),
+    `team:${akte.kopf.team.map((t) => t.name).join(",")}`,
+  ].join("|");
 
   return (
     <div className="akte">
@@ -193,6 +204,17 @@ export function AkteSeite({ dealId }: { dealId: string }) {
         kvAktionen={<KvDanachKnoepfe dealId={dealId} klasse="akte-kv-danach-knopf" gruppeKlasse="akte-kv-danach" />}
       />
       <ZahlungenPanel dealId={dealId} zahlung={akte.zahlung} portalZiel={portalZiel} onNeuLaden={neuLadenStill} />
+      <KostenPanel
+        dealId={dealId}
+        dealName={akte.kopf.name}
+        firmaId={akte.firma.id}
+        stand={kostenStand}
+        erwartet={akte.kopf.team.length > 0}
+        // Ab Geplant (Stufen, in denen auch eine Rechnung geht) auch leer, für die erste Ausgabe.
+        auftrag={akte.dock.rechnungErlaubt}
+        portalZiel={portalZiel}
+        onNeuLaden={neuLadenStill}
+      />
       <KundeBereich dealId={dealId} offen={angabenOffen} onGespeichert={neuLadenStill} />
       <div className="akte-koerper">
         <section className="akte-gespraech" data-slot="gespraech" aria-label="Gespräch">
@@ -235,7 +257,7 @@ export function AkteSeite({ dealId }: { dealId: string }) {
       </div>
 
       {dialog?.art === "zahlung" ? (
-        <ZahlungDialog dealId={dealId} zahlung={akte.zahlung} portalZiel={portalZiel} onSchliessen={schliessen} onNeuLaden={neuLadenStill} />
+        <ZahlungDialog dealId={dealId} zahlung={akte.zahlung} firmaId={akte.firma.id} portalZiel={portalZiel} onSchliessen={schliessen} onNeuLaden={neuLadenStill} />
       ) : null}
       {dialog?.art === "bewertung" ? (
         <BewertungDialog dealId={dealId} portalZiel={portalZiel} onSchliessen={schliessen} onNeuLaden={neuLadenStill} />

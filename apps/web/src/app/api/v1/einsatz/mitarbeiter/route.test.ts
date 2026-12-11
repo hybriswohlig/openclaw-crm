@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   abwesenheitAnlegen: vi.fn(),
   abwesenheitLoeschen: vi.fn(),
   ladeAbwesenheitenPerson: vi.fn(),
+  listEmployeeSaldos: vi.fn(),
 }));
 
 vi.mock("@/lib/api-utils", async (importOriginal) => {
@@ -19,6 +20,12 @@ vi.mock("@/lib/api-utils", async (importOriginal) => {
   return { ...actual, getAuthContext: mocks.getAuthContext };
 });
 vi.mock("@/services/einsatz-personen", () => ({
+  StammdatenAbgelehnt: class StammdatenAbgelehnt extends Error {
+    constructor(readonly feld: string) {
+      super(feld);
+    }
+  },
+  istTelefonDoppelt: () => false,
   ladePersonen: mocks.ladePersonen,
   personAnlegen: mocks.personAnlegen,
   personAendern: mocks.personAendern,
@@ -27,6 +34,7 @@ vi.mock("@/services/einsatz-personen", () => ({
   abwesenheitLoeschen: mocks.abwesenheitLoeschen,
   ladeAbwesenheitenPerson: mocks.ladeAbwesenheitenPerson,
 }));
+vi.mock("@/services/employees", () => ({ listEmployeeSaldos: mocks.listEmployeeSaldos }));
 
 import { GET, POST } from "./route";
 import { PATCH } from "./[employeeId]/route";
@@ -77,6 +85,7 @@ beforeEach(() => {
   mocks.abwesenheitAnlegen.mockResolvedValue({ id: "ab1", employeeId: "e1", von: "2026-12-01", bis: "2026-12-02", art: "urlaub", notiz: null });
   mocks.abwesenheitLoeschen.mockResolvedValue(true);
   mocks.ladeAbwesenheitenPerson.mockResolvedValue([]);
+  mocks.listEmployeeSaldos.mockResolvedValue(new Map([["e1", 120.29]]));
 });
 
 describe("Einsatz-Routen: nur Menschen", () => {
@@ -102,7 +111,34 @@ describe("Einsatz-Routen: nur Menschen", () => {
   });
 });
 
+describe("Einsatz-Routen: kein MCP-Werkzeug", () => {
+  it("Sitzung mit Header x-crm-mcp-tool → 403 NUR_MENSCH, nichts gelesen", async () => {
+    const mitMcp = (url: string, method: string) => new NextRequest(url, { method, headers: { "x-crm-mcp-tool": "crm_api" } });
+    const antworten = await Promise.all([
+      GET(mitMcp("http://localhost/api/v1/einsatz/mitarbeiter", "GET")),
+      absenzenGet(mitMcp("http://localhost/api/v1/einsatz/mitarbeiter/e1/abwesenheiten", "GET"), pPerson()),
+    ]);
+    for (const res of antworten) {
+      expect(res.status).toBe(403);
+      expect((await res.json()).error.code).toBe("NUR_MENSCH");
+    }
+    expect(mocks.ladePersonen).not.toHaveBeenCalled();
+    expect(mocks.ladeAbwesenheitenPerson).not.toHaveBeenCalled();
+    // Ohne den Header geht es wie bisher.
+    expect((await GET(mitarbeiter("GET"))).status).toBe(200);
+  });
+});
+
 describe("POST/PATCH Mitarbeiter", () => {
+  it("Pauschale leeren bei gespeicherter Lohnart Pauschale → 400 STAMMDATEN_UNGUELTIG / PAUSCHALE_UNGUELTIG", async () => {
+    const { StammdatenAbgelehnt } = (await import("@/services/einsatz-personen")) as unknown as { StammdatenAbgelehnt: new (f: string) => Error };
+    mocks.personAendern.mockRejectedValueOnce(new StammdatenAbgelehnt("PAUSCHALE_UNGUELTIG"));
+    const res = await PATCH(eine("PATCH", { pauschaleCent: null }), pPerson());
+    expect(res.status).toBe(400);
+    expect((await res.json()).error).toMatchObject({ code: "STAMMDATEN_UNGUELTIG", feld: "PAUSCHALE_UNGUELTIG" });
+    expect(mocks.personAendern).toHaveBeenCalledWith("ws_1", "e1", { pauschaleCent: null });
+  });
+
   it("PLZ 7017 → 400 STAMMDATEN_UNGUELTIG", async () => {
     const res = await POST(mitarbeiter("POST", { name: "Ada", plz: "7017" }));
     expect(res.status).toBe(400);
@@ -146,6 +182,38 @@ describe("POST/PATCH Mitarbeiter", () => {
     expect(res.status).toBe(200);
     const data = (await res.json()).data as EinsatzPerson[];
     expect(data.some((p) => p.aktiv === false)).toBe(true);
+  });
+
+  it("GET liefert den Gesamtsaldo je Person in Cent, ohne Buchung 0", async () => {
+    const res = await GET(mitarbeiter("GET"));
+    const data = (await res.json()).data as EinsatzPerson[];
+    expect(data.map((p) => [p.id, p.saldoCent])).toEqual([
+      ["e1", 12029],
+      ["e2", 0],
+    ]);
+    expect(mocks.listEmployeeSaldos).toHaveBeenCalledWith("ws_1");
+  });
+
+  it("Pauschale ohne Betrag → 400 PAUSCHALE_UNGUELTIG, nichts angelegt", async () => {
+    const res = await POST(mitarbeiter("POST", { name: "Ada", lohnart: "pauschale" }));
+    expect(res.status).toBe(400);
+    expect((await res.json()).error).toMatchObject({ code: "STAMMDATEN_UNGUELTIG", feld: "PAUSCHALE_UNGUELTIG" });
+    expect(mocks.personAnlegen).not.toHaveBeenCalled();
+  });
+
+  it("Lohnart unbekannt → 400 LOHNART_UNGUELTIG; Pauschale als Text → 400", async () => {
+    const art = await PATCH(eine("PATCH", { lohnart: "monat" }), pPerson());
+    expect(art.status).toBe(400);
+    expect((await art.json()).error.feld).toBe("LOHNART_UNGUELTIG");
+    const text = await PATCH(eine("PATCH", { lohnart: "pauschale", pauschaleCent: "120" }), pPerson());
+    expect(text.status).toBe(400);
+    expect(mocks.personAendern).not.toHaveBeenCalled();
+  });
+
+  it("Lohnart Pauschale mit Betrag wird gespeichert", async () => {
+    const res = await PATCH(eine("PATCH", { lohnart: "pauschale", pauschaleCent: 12000 }), pPerson());
+    expect(res.status).toBe(200);
+    expect(mocks.personAendern).toHaveBeenCalledWith("ws_1", "e1", { lohnart: "pauschale", pauschaleCent: 12000 });
   });
 });
 

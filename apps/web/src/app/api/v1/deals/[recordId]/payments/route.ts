@@ -10,6 +10,7 @@ import {
 } from "@/services/financial";
 import { maybeNotifyDepositReceived } from "@/services/customer-portal-notifications";
 import { nachZahlung } from "@/services/nach-zahlung";
+import { GELDORT_FELD_FEHLER, geldortFehlerAntwort, idFeld } from "@/lib/geldort-feld";
 
 const INCOME_TREATMENTS = ["betriebseinnahme", "nicht_steuerbar"] as const;
 type IncomeTreatment = (typeof INCOME_TREATMENTS)[number];
@@ -55,6 +56,8 @@ export async function POST(
   }
   const art = zahlungsartAus(paymentMethod);
   if (art === "ungueltig") return badRequest(ZAHLUNGSART_FEHLER);
+  const geldort = idFeld(body.geldortId);
+  if (!geldort.ok) return badRequest(GELDORT_FELD_FEHLER);
 
   // Snapshot the deal's operating company at booking time (Phase 0 Punkt 5).
   const operatingCompanyId = await resolveDealOperatingCompany(
@@ -62,18 +65,26 @@ export async function POST(
     recordId
   );
 
-  const row = await createPayment(ctx.workspaceId, recordId, {
-    date,
-    amount: String(amount),
-    payer,
-    paymentMethod: art,
-    reference,
-    notes,
-    operatingCompanyId,
-    taxTreatment: (taxTreatment as IncomeTreatment) ?? "betriebseinnahme",
-    quelle: "hand",
-    createdBy: ctx.userId,
-  });
+  let row;
+  try {
+    row = await createPayment(ctx.workspaceId, recordId, {
+      date,
+      amount: String(amount),
+      payer,
+      paymentMethod: art,
+      reference,
+      notes,
+      operatingCompanyId,
+      taxTreatment: (taxTreatment as IncomeTreatment) ?? "betriebseinnahme",
+      quelle: "hand",
+      createdBy: ctx.userId,
+      ...(geldort.wert !== undefined && { geldortId: geldort.wert }),
+    });
+  } catch (err) {
+    const antwort = geldortFehlerAntwort(err);
+    if (antwort) return antwort;
+    throw err;
+  }
 
   // Fire-and-forget: notify the customer once the deposit is fully covered.
   void maybeNotifyDepositReceived({

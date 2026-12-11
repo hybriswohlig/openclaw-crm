@@ -1,10 +1,12 @@
 /**
  * Gemeinsamer Vorlauf aller Einsatz-Routen (Plan 12): Anmeldung, nur Menschen
- * (jeder API-Schlüssel 403 `NUR_MENSCH`, auch lesend; kein MCP-Werkzeug) und
- * Fehlerantworten mit Code aus dem Vertrag.
+ * (jeder API-Schlüssel 403 `NUR_MENSCH`, auch lesend; kein MCP-Werkzeug, auch
+ * nicht mit Sitzung: Header `x-crm-mcp-tool` → 403) und Fehlerantworten mit
+ * Code aus dem Vertrag.
  */
 import { NextResponse, type NextRequest } from "next/server";
 import { getAuthContext, unauthorized, type AuthContext } from "@/lib/api-utils";
+import { MCP_WERKZEUG_HEADER } from "@/lib/dunkel-abschaltung";
 import { EINSATZ_FEHLER_TEXT, type EinsatzFehlerCode, type TeamWunsch } from "@/lib/einsatz";
 
 export type EinsatzVorlauf = { antwort: NextResponse; ctx?: undefined } | { antwort: null; ctx: AuthContext };
@@ -13,6 +15,8 @@ export async function einsatzVorlauf(req: NextRequest): Promise<EinsatzVorlauf> 
   const ctx = await getAuthContext(req);
   if (!ctx) return { antwort: unauthorized(req) };
   if (ctx.authMethod === "api_key") return { antwort: einsatzFehler("NUR_MENSCH", 403) };
+  // Bürodaten (Konto, Salden, Wohnorte) nie über das MCP-Werkzeug, auch nicht mit Sitzungs-Cookie.
+  if (req.headers.get(MCP_WERKZEUG_HEADER)) return { antwort: einsatzFehler("NUR_MENSCH", 403) };
   return { antwort: null, ctx };
 }
 

@@ -372,6 +372,89 @@
   opacity: 0.5;
 }
 
+/* ── Geld: Geldorte und Spritgeld ────────────────────── */
+
+[data-neu] .einst-orte {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+[data-neu] .einst-ort {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--hair);
+}
+
+[data-neu] .einst-ort:first-child {
+  padding-top: 0;
+}
+
+[data-neu] .einst-ort[aria-busy="true"] {
+  opacity: 0.7;
+}
+
+[data-neu] .einst-ort-kopf {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+}
+
+[data-neu] .einst-ort-text {
+  display: flex;
+  flex: 1 1 220px;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+[data-neu] .einst-ort-name {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+[data-neu] .einst-ort[data-aus] .einst-ort-name,
+[data-neu] .einst-ort[data-aus] .einst-satz {
+  color: var(--ink-3);
+}
+
+[data-neu] .einst-ort-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border-radius: 14px;
+  background: var(--fill-2);
+}
+
+[data-neu] .einst-ort-raster {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 14px;
+}
+
+[data-neu] .einst-ort-fuss {
+  justify-content: flex-end;
+}
+
+[data-neu] .einst-auswahl {
+  width: 100%;
+  text-align: left;
+}
+
+[data-neu] .einst-auswahl:focus-visible {
+  outline: 2px solid var(--blue-ink);
+  outline-offset: 2px;
+}
+
 /* ── Rechner und Zugänge ─────────────────────────────── */
 
 [data-neu] .einst-rechner-tarife {
@@ -560,5 +643,13 @@
 
   [data-neu] .einst-firmenwahl {
     flex: 1 1 100%;
+  }
+
+  [data-neu] .einst-ort-raster {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  [data-neu] .einst-ort-form {
+    padding: 10px;
   }
 }

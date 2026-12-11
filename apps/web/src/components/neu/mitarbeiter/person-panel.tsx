@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useEffect, useId, useState } from "react";
 import { toast } from "sonner";
 import { GlassButton } from "@/components/glassyui/glass-button";
+import { GlassSegmentedControl, GlassSegmentedControlItem } from "@/components/glassyui/glass-segmented-control";
 import { GlassSwitch } from "@/components/glassyui/glass-switch";
 import { tagKurz } from "@/lib/anzeige";
 import {
@@ -16,6 +17,7 @@ import {
   type EinsatzPerson,
   type Fuehrerschein,
   type KapazitaetTag,
+  type Lohnart,
   type StammdatenEingabe,
   type StammdatenFehler,
 } from "@/lib/einsatz";
@@ -24,6 +26,8 @@ import { CREW_LOCALES, type CrewLocale } from "@/lib/crew/contract";
 import { CREW_LOCALE_TEXT } from "@/lib/crew/telefon";
 import { AbwesenheitListe } from "./abwesenheit-liste";
 import { CrewLinkKarte } from "./crew-link-karte";
+import { euroFeldCent, euroFeldText } from "./geld-feld";
+import { KontoPanel } from "./konto-panel";
 import { abwesenheitenLaden, personAendern, personAnlegen } from "./mitarbeiter-api";
 
 const FEHLER_TEXT: Record<StammdatenFehler, string> = {
@@ -36,6 +40,8 @@ const FEHLER_TEXT: Record<StammdatenFehler, string> = {
   SPRACHE_UNGUELTIG: "Diese Sprache gibt es nicht.",
   STRASSE_LANG: "Straße ist zu lang (höchstens 120 Zeichen).",
   FUEHRERSCHEIN_UNGUELTIG: "Diese Führerscheinklasse gibt es nicht.",
+  LOHNART_UNGUELTIG: "Lohn: nach Stunden oder Pauschale.",
+  PAUSCHALE_UNGUELTIG: "Pauschale zwischen 1 und 2000 Euro je Auftrag.",
 };
 
 const FUEHRERSCHEIN_TEXT: Record<Fuehrerschein, string> = {
@@ -58,16 +64,12 @@ interface Form {
   eigenerPkw: boolean;
   satzFahrt: string;
   satzArbeit: string;
+  lohnart: Lohnart;
+  pauschale: string;
   telefon: string;
   sprache: CrewLocale;
   fotoEinwilligung: boolean;
 }
-
-const euroFeld = (cent: number) => (cent / 100).toLocaleString("de-DE", { maximumFractionDigits: 2 });
-const centAus = (t: string): number => {
-  const n = Number(t.trim().replace(",", "."));
-  return Number.isFinite(n) ? Math.round(n * 100) : Number.NaN;
-};
 
 function formAus(p: EinsatzPerson | null): Form {
   return {
@@ -78,8 +80,10 @@ function formAus(p: EinsatzPerson | null): Form {
     fuehrerschein: p?.fuehrerschein ?? "",
     kannSprinter: p?.kannSprinter ?? false,
     eigenerPkw: p?.eigenerPkw ?? false,
-    satzFahrt: euroFeld(p?.satzFahrtCent ?? SATZ_FAHRT_CENT_VORGABE),
-    satzArbeit: euroFeld(p?.satzArbeitCent ?? SATZ_ARBEIT_CENT_VORGABE),
+    satzFahrt: euroFeldText(p?.satzFahrtCent ?? SATZ_FAHRT_CENT_VORGABE),
+    satzArbeit: euroFeldText(p?.satzArbeitCent ?? SATZ_ARBEIT_CENT_VORGABE),
+    lohnart: p?.lohnart ?? "stunden",
+    pauschale: p?.pauschaleCent ? euroFeldText(p.pauschaleCent) : "",
     telefon: p?.telefon ?? "",
     sprache: p?.sprache ?? "de",
     fotoEinwilligung: !!p?.fotoEinwilligungAm,
@@ -95,8 +99,11 @@ function eingabeAus(f: Form): StammdatenEingabe {
     fuehrerschein: f.fuehrerschein === "" ? null : f.fuehrerschein,
     kannSprinter: f.kannSprinter,
     eigenerPkw: f.eigenerPkw,
-    satzFahrtCent: centAus(f.satzFahrt),
-    satzArbeitCent: centAus(f.satzArbeit),
+    satzFahrtCent: euroFeldCent(f.satzFahrt),
+    satzArbeitCent: euroFeldCent(f.satzArbeit),
+    lohnart: f.lohnart,
+    // Nach Stunden bleibt die gemerkte Pauschale in der Datenbank stehen.
+    ...(f.lohnart === "pauschale" ? { pauschaleCent: f.pauschale.trim() === "" ? null : euroFeldCent(f.pauschale) } : {}),
     telefon: f.telefon.trim() === "" ? null : f.telefon.trim(),
     sprache: f.sprache,
     fotoEinwilligung: f.fotoEinwilligung,
@@ -113,11 +120,14 @@ export function PersonPanel({
   kapazitaet,
   onGespeichert,
   onAbbrechen,
+  onKontoGeaendert,
 }: {
   person: EinsatzPerson | null;
   kapazitaet: KapazitaetTag[];
   onGespeichert: (p: EinsatzPerson) => void;
   onAbbrechen?: () => void;
+  /** Nach einer Auszahlung aus dem Konto: Saldo in der Liste neu laden. */
+  onKontoGeaendert?: () => void;
 }) {
   const id = useId();
   const [form, setForm] = useState<Form>(() => formAus(person));
@@ -263,6 +273,27 @@ export function PersonPanel({
             <span id={`${id}-foto`}>Foto im Portal erlaubt (schriftlich)</span>
           </span>
         </div>
+        <div className="ma-feld ma-feld-breit">
+          <span id={`${id}-lohnart`}>Lohn</span>
+          <GlassSegmentedControl
+            className="ma-lohnart"
+            value={form.lohnart}
+            onValueChange={(v) => setForm((f) => ({ ...f, lohnart: v === "pauschale" ? "pauschale" : "stunden" }))}
+            aria-labelledby={`${id}-lohnart`}
+          >
+            <GlassSegmentedControlItem value="stunden">nach Stunden</GlassSegmentedControlItem>
+            <GlassSegmentedControlItem value="pauschale">Pauschale</GlassSegmentedControlItem>
+          </GlassSegmentedControl>
+        </div>
+        {form.lohnart === "pauschale" ? (
+          <>
+            <label className="ma-feld">
+              <span>Pauschale, € je Auftrag</span>
+              <input type="text" inputMode="decimal" autoComplete="off" placeholder="z. B. 120" {...feld("pauschale")} />
+            </label>
+            <p className="ma-hinweis ma-feld-pauschale">Gilt je Auftrag, egal wie lange. Die Sätze bleiben für Aufträge mit Stundenlohn.</p>
+          </>
+        ) : null}
         <label className="ma-feld">
           <span>Satz Arbeit, € je Stunde</span>
           <input type="text" inputMode="decimal" {...feld("satzArbeit")} />
@@ -287,6 +318,7 @@ export function PersonPanel({
 
       {!neu ? (
         <>
+          <KontoPanel personId={person.id} personName={person.name} onGeaendert={onKontoGeaendert} />
           <CrewLinkKarte person={person} />
           <Streifen personId={person.id} kapazitaet={kapazitaet} />
           {abwesenheiten === null ? (
@@ -327,7 +359,7 @@ export function PersonPanel({
             )}
           </div>
           <p className="ma-hinweis ma-alt">
-            Login, Saldo und Buchungsverlauf: <Link href={mitAlt("/employees")}>in der alten Oberfläche</Link>.
+            Login: <Link href={mitAlt("/employees")}>in der alten Oberfläche</Link>.
           </p>
         </>
       ) : null}

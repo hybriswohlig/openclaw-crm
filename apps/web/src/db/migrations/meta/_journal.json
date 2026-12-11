@@ -446,8 +446,15 @@
     {
       "idx": 73,
       "version": "7",
-      "when": 1796860800000,
-      "tag": "0073_notes_quelle",
+      "when": 1797033600000,
+      "tag": "0073_geld_lohn",
+      "breakpoints": true
+    },
+    {
+      "idx": 74,
+      "version": "7",
+      "when": 1797120000000,
+      "tag": "0074_notes_quelle",
       "breakpoints": true
     }
   ]

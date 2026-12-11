@@ -10,12 +10,14 @@ import { kuerzelAus } from "@/lib/akte";
 import {
   hourlyRateAusCent,
   istFuehrerschein,
+  istLohnart,
   SATZ_ARBEIT_CENT_VORGABE,
   SATZ_FAHRT_CENT_VORGABE,
   type Abwesenheit,
   type AbwesenheitArt,
   type EinsatzPerson,
   type StammdatenEingabe,
+  type StammdatenFehler,
 } from "@/lib/einsatz";
 import type { CrewLocale } from "@/lib/crew/contract";
 import { istCrewLocale, telefonE164 } from "@/lib/crew/telefon";
@@ -26,7 +28,7 @@ type PersonZeile = Pick<
   typeof employees.$inferSelect,
   "id" | "name" | "active" | "homePlz" | "homeTown" | "canDriveSprinter" | "ownCar" | "rateDriveCents" | "rateWorkCents"
 > &
-  Partial<Pick<typeof employees.$inferSelect, "phone" | "locale" | "photoConsentAt" | "homeStreet" | "licenseClass">>;
+  Partial<Pick<typeof employees.$inferSelect, "phone" | "locale" | "photoConsentAt" | "homeStreet" | "licenseClass" | "lohnart" | "pauschaleCents">>;
 
 export function personAus(z: PersonZeile): EinsatzPerson {
   const name = z.name?.trim() || "Ohne Namen";
@@ -46,6 +48,8 @@ export function personAus(z: PersonZeile): EinsatzPerson {
     telefon: z.phone ?? null,
     sprache: z.locale ?? "de",
     fotoEinwilligungAm: z.photoConsentAt ? z.photoConsentAt.toISOString() : null,
+    lohnart: z.lohnart === "pauschale" ? "pauschale" : "stunden",
+    pauschaleCent: z.pauschaleCents ?? null,
   };
 }
 
@@ -64,6 +68,8 @@ export const PERSON_SPALTEN = {
   phone: employees.phone,
   locale: employees.locale,
   photoConsentAt: employees.photoConsentAt,
+  lohnart: employees.lohnart,
+  pauschaleCents: employees.pauschaleCents,
 } as const;
 
 /** Alle Personen des Workspace (auch inaktive), nach Name. */
@@ -157,19 +163,34 @@ export async function personAnlegen(ws: string, e: StammdatenEingabe, ex: DbExec
       ...telefonFelder(e.telefon),
       ...(e.sprache !== undefined && istCrewLocale(e.sprache) ? { locale: e.sprache } : {}),
       ...(e.fotoEinwilligung === true ? { photoConsentAt: new Date() } : {}),
+      ...(istLohnart(e.lohnart) ? { lohnart: e.lohnart } : {}),
+      ...(e.pauschaleCent !== undefined ? { pauschaleCents: e.pauschaleCent } : {}),
     })
     .returning();
   return personAus(row);
 }
 
 /** Nur gesetzte Felder. `satzArbeitCent` schreibt auch `hourly_rate`. null, wenn die Id nicht im Workspace liegt. */
+/** Änderung passt nicht zum gespeicherten Stand der Person (Route: 400 STAMMDATEN_UNGUELTIG mit `feld`). */
+export class StammdatenAbgelehnt extends Error {
+  constructor(readonly feld: StammdatenFehler) {
+    super(feld);
+    this.name = "StammdatenAbgelehnt";
+  }
+}
+
 export async function personAendern(ws: string, id: string, e: StammdatenEingabe, ex: DbExecutor = db): Promise<EinsatzPerson | null> {
   const [aktuell] = await ex
-    .select({ active: employees.active, photoConsentAt: employees.photoConsentAt })
+    .select({ active: employees.active, photoConsentAt: employees.photoConsentAt, lohnart: employees.lohnart })
     .from(employees)
     .where(and(eq(employees.id, id), eq(employees.workspaceId, ws)))
     .limit(1);
   if (!aktuell) return null;
+  // Pauschale leeren, während die gespeicherte Lohnart Pauschale bleibt: der Lohnlauf fände
+  // keinen Satz. `pruefeStammdaten` sieht nur die Anfrage, darum hier gegen den Bestand.
+  if (e.pauschaleCent === null && e.lohnart !== "stunden" && (e.lohnart ?? aktuell.lohnart) === "pauschale") {
+    throw new StammdatenAbgelehnt("PAUSCHALE_UNGUELTIG");
+  }
 
   const set: {
     updatedAt: Date;
@@ -189,6 +210,8 @@ export async function personAendern(ws: string, id: string, e: StammdatenEingabe
     phoneCanonical?: string | null;
     locale?: CrewLocale;
     photoConsentAt?: Date | null;
+    lohnart?: "stunden" | "pauschale";
+    pauschaleCents?: number | null;
   } = { updatedAt: new Date() };
   if (e.name !== undefined) set.name = e.name.trim();
   if (e.plz !== undefined) set.homePlz = wohnfeld(e.plz);
@@ -206,6 +229,9 @@ export async function personAendern(ws: string, id: string, e: StammdatenEingabe
   if (e.sprache !== undefined && istCrewLocale(e.sprache)) set.locale = e.sprache;
   if (e.fotoEinwilligung === true && !aktuell.photoConsentAt) set.photoConsentAt = new Date();
   if (e.fotoEinwilligung === false) set.photoConsentAt = null;
+  if (istLohnart(e.lohnart)) set.lohnart = e.lohnart;
+  // Wechsel auf Stunden lässt die Pauschale stehen: beim Zurückwechseln ist sie noch da.
+  if (e.pauschaleCent !== undefined) set.pauschaleCents = e.pauschaleCent;
   if (e.aktiv === false) {
     set.active = false;
     if (aktuell.active) set.deactivatedAt = new Date();

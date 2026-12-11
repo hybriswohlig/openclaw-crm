@@ -151,6 +151,8 @@ describe.skipIf(!url)("Zahlungen: Storno, Korrektur, Bar, Alarm, bezahlt_am (DB,
   });
 
   it("Bar erhalten nur für Kassieren des Teams und nur einmal", async () => {
+    // Bar kassiert liegt am Geldort der Person; ohne Barkasse der Firma lehnt „Bar erhalten“ ab (409).
+    await sql`insert into geldorte (id, workspace_id, operating_company_id, art, name) values (${randomUUID()}, ${ws}, ${firma}, 'bar', 'Barkasse')`;
     const bar = await zahlung(deal, "450.00", { quelle: "mitarbeiter", employeeId: mitarbeiter, paymentMethod: "cash" });
     const hand = await zahlung(deal, "10.00");
     expect(await fin.barErhalten(ws, deal, [bar.id, hand.id], "u1")).toBe(1);

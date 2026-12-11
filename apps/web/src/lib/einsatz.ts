@@ -39,6 +39,13 @@ export const SATZ_ARBEIT_CENT_VORGABE = 2000;
 /** Grenzen für Sätze je Stunde (1 € bis 200 €). */
 export const SATZ_CENT_MIN = 100;
 export const SATZ_CENT_MAX = 20000;
+/** Lohnart je Person (`employees.lohnart`): nach Stunden (Sätze) oder Pauschale je Auftrag. */
+export const LOHNARTEN = ["stunden", "pauschale"] as const;
+export type Lohnart = (typeof LOHNARTEN)[number];
+export const istLohnart = (x: unknown): x is Lohnart => typeof x === "string" && (LOHNARTEN as readonly string[]).includes(x);
+/** Grenzen der Pauschale je Auftrag (1 € bis 2000 €). */
+export const PAUSCHALE_CENT_MIN = 100;
+export const PAUSCHALE_CENT_MAX = 200000;
 
 /** `employees.hourly_rate` (numeric(10,2), Text) ist die Ableitung aus `rate_work_cents` (E8). */
 export function hourlyRateAusCent(cent: number): string {
@@ -74,6 +81,12 @@ export interface EinsatzPerson {
   sprache?: CrewLocale;
   /** ISO-Zeit der schriftlichen Foto-Einwilligung, null = nur Initialen. */
   fotoEinwilligungAm?: string | null;
+  /** Lohn nach Stunden (Vorgabe) oder als Pauschale je Auftrag. */
+  lohnart?: Lohnart;
+  /** Pauschale je Auftrag in Cent; bleibt gemerkt, auch wenn die Lohnart Stunden ist. */
+  pauschaleCent?: number | null;
+  /** Saldo über alle Firmen in Cent (was wir der Person schulden); nur in der Liste `GET /api/v1/einsatz/mitarbeiter`. */
+  saldoCent?: number;
 }
 
 /** Eingabe für Anlegen und Ändern (`PATCH`: alle Felder optional). */
@@ -99,6 +112,10 @@ export interface StammdatenEingabe {
   sprache?: string;
   /** true setzt die Einwilligung (bleibt mit erstem Datum), false löscht sie. */
   fotoEinwilligung?: boolean;
+  /** `stunden` oder `pauschale`; bei `pauschale` muss `pauschaleCent` mitkommen. */
+  lohnart?: string;
+  /** Pauschale je Auftrag in Cent; null löscht. */
+  pauschaleCent?: number | null;
 }
 
 export type StammdatenFehler =
@@ -110,7 +127,9 @@ export type StammdatenFehler =
   | "TELEFON_UNGUELTIG"
   | "SPRACHE_UNGUELTIG"
   | "STRASSE_LANG"
-  | "FUEHRERSCHEIN_UNGUELTIG";
+  | "FUEHRERSCHEIN_UNGUELTIG"
+  | "LOHNART_UNGUELTIG"
+  | "PAUSCHALE_UNGUELTIG";
 
 /** Deutsche PLZ, fünf Ziffern (auch mit führender 0). */
 export const PLZ_MUSTER = /^\d{5}$/;
@@ -133,6 +152,13 @@ export function pruefeStammdaten(e: StammdatenEingabe, neu: boolean): Stammdaten
   if (e.sprache !== undefined && !istCrewLocale(e.sprache)) return "SPRACHE_UNGUELTIG";
   if (e.strasse !== undefined && e.strasse !== null && e.strasse.trim().length > 120) return "STRASSE_LANG";
   if (e.fuehrerschein !== undefined && e.fuehrerschein !== null && !istFuehrerschein(e.fuehrerschein)) return "FUEHRERSCHEIN_UNGUELTIG";
+  if (e.lohnart !== undefined && !istLohnart(e.lohnart)) return "LOHNART_UNGUELTIG";
+  if (e.pauschaleCent !== undefined && e.pauschaleCent !== null) {
+    const p = e.pauschaleCent;
+    if (!Number.isInteger(p) || p < PAUSCHALE_CENT_MIN || p > PAUSCHALE_CENT_MAX) return "PAUSCHALE_UNGUELTIG";
+  }
+  // Pauschale ohne Betrag gäbe beim Lohnlauf nur „Kein Satz“: gleich hier ablehnen.
+  if (e.lohnart === "pauschale" && (e.pauschaleCent === undefined || e.pauschaleCent === null)) return "PAUSCHALE_UNGUELTIG";
   return null;
 }
 

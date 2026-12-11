@@ -189,6 +189,8 @@ export const payments = pgTable(
     }),
     stornoGrund: text("storno_grund"),
     createdBy: text("created_by"),
+    /** Geldort, auf dem die Zahlung eingegangen ist (Migration 0073; FK im SQL). */
+    geldortId: text("geldort_id"),
     createdAt: timestamp("created_at").notNull().defaultNow(),
     updatedAt: timestamp("updated_at").notNull().defaultNow(),
   },
@@ -274,6 +276,10 @@ export const expenses = pgTable(
       () => records.id,
       { onDelete: "set null" }
     ),
+    /** Geldort, aus dem bezahlt wurde (Migration 0073; FK im SQL). */
+    geldortId: text("geldort_id"),
+    /** Wer die Ausgabe aus eigener Tasche bezahlt hat (Migration 0073; FK im SQL). */
+    bezahltVonEmployeeId: text("bezahlt_von_employee_id"),
     createdAt: timestamp("created_at").notNull().defaultNow(),
     updatedAt: timestamp("updated_at").notNull().defaultNow(),
   },

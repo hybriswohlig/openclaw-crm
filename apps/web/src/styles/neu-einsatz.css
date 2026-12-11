@@ -1855,3 +1855,357 @@
   justify-content: flex-end;
   gap: 8px;
 }
+
+/* ─── Mitarbeiter: Saldo, Lohnart, Konto, „Zu prüfen“ (Lohn P1a) ───────── */
+
+[data-neu] .ma-saldo {
+  flex: none;
+  font-size: 13px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  color: var(--ink);
+}
+
+[data-neu] .ma-saldo[data-vorzeichen="-1"] {
+  color: var(--rose-ink);
+}
+
+[data-neu] .ma-feld .ma-lohnart {
+  align-self: flex-start;
+}
+
+[data-neu] .ma-feld-pauschale {
+  align-self: end;
+  padding-bottom: 6px;
+}
+
+/* Konto */
+
+[data-neu] .ma-konto-salden {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+[data-neu] .ma-konto-saldo {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 10px 12px;
+  border-radius: 14px;
+  background: var(--fill-3);
+  box-shadow: inset 0 0 0 1px var(--rim);
+  min-width: 0;
+}
+
+[data-neu] .ma-konto-saldo small {
+  font-size: 12px;
+  color: var(--ink-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+[data-neu] .ma-konto-saldo b {
+  font-size: 18px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}
+
+[data-neu] .ma-konto-saldo[data-gesamt] b {
+  font-size: 22px;
+}
+
+[data-neu] .ma-konto-saldo span {
+  font-size: 12px;
+  color: var(--ink-2);
+}
+
+[data-neu] .ma-konto-saldo[data-vorzeichen="1"] span {
+  color: var(--gold-ink);
+}
+
+[data-neu] .ma-konto-saldo[data-vorzeichen="-1"] b,
+[data-neu] .ma-konto-saldo[data-vorzeichen="-1"] span {
+  color: var(--rose-ink);
+}
+
+[data-neu] .ma-konto-liste {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+[data-neu] .ma-konto-liste[aria-busy="true"] {
+  opacity: 0.6;
+  transition: opacity 0.2s;
+}
+
+[data-neu] .ma-konto-zeile {
+  display: grid;
+  grid-template-columns: 64px minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 2px 12px;
+  padding: 8px 12px;
+  border-radius: 12px;
+  background: var(--fill-3);
+  box-shadow: inset 0 0 0 1px var(--rim);
+  font-size: 13px;
+  color: var(--ink);
+}
+
+[data-neu] .ma-konto-tag {
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+[data-neu] .ma-konto-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+[data-neu] .ma-konto-haupt {
+  overflow-wrap: anywhere;
+}
+
+[data-neu] .ma-konto-art {
+  font-weight: 600;
+}
+
+[data-neu] .ma-konto-haupt a {
+  color: var(--blue-ink);
+}
+
+[data-neu] .ma-konto-haupt a:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+[data-neu] .ma-konto-text small {
+  font-size: 12px;
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
+
+[data-neu] .ma-konto-marke {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink-2);
+  background: var(--hair);
+  text-decoration: none;
+  vertical-align: 1px;
+}
+
+[data-neu] .ma-konto-rechts {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 1px;
+}
+
+[data-neu] .ma-konto-betrag {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+[data-neu] .ma-konto-betrag[data-richtung="plus"] {
+  color: var(--jade-ink);
+}
+
+[data-neu] .ma-konto-offen {
+  font-size: 11.5px;
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+
+[data-neu] .ma-konto-offen[data-offen] {
+  color: var(--gold-ink);
+}
+
+/* Stornierte Zeile: durchgestrichen. Gegenzeile: grau. */
+[data-neu] .ma-konto-zeile[data-storniert] .ma-konto-art,
+[data-neu] .ma-konto-zeile[data-storniert] .ma-konto-betrag {
+  text-decoration: line-through;
+  text-decoration-thickness: 1.5px;
+}
+
+[data-neu] .ma-konto-zeile[data-storniert] .ma-konto-betrag,
+[data-neu] .ma-konto-zeile[data-storniert] .ma-konto-art {
+  color: var(--ink-2);
+}
+
+[data-neu] .ma-konto-zeile[data-gegen] {
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--hair);
+  color: var(--ink-2);
+}
+
+[data-neu] .ma-konto-zeile[data-gegen] .ma-konto-betrag {
+  color: var(--ink-2);
+}
+
+[data-neu] .ma-konto-mehr {
+  margin-top: 8px;
+}
+
+[data-neu] .ma-konto-storno {
+  margin-top: 2px;
+  padding: 2px 0;
+  font-size: 12px;
+}
+
+[data-neu] .ma-konto-leer {
+  padding: 12px;
+  border-radius: 12px;
+  background: var(--fill-3);
+  box-shadow: inset 0 0 0 1px var(--rim);
+}
+
+[data-neu] .ma-konto-hinweis {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+
+[data-neu] .ma-konto-hinweis .ma-fehler {
+  margin: 0;
+}
+
+[data-neu] .ma-konto-skelett {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+[data-neu] .ma-konto-skelett-saldo {
+  display: block;
+  height: 70px;
+  max-width: 220px;
+  margin-bottom: 6px;
+  border-radius: 14px;
+}
+
+[data-neu] .ma-konto-skelett-zeile {
+  display: block;
+  height: 44px;
+  border-radius: 12px;
+}
+
+/* Zu prüfen */
+
+[data-neu] .ma-pruef {
+  padding: 16px;
+}
+
+[data-neu] .ma-pruef .ma-abschnitt-kopf {
+  flex-wrap: wrap;
+}
+
+[data-neu] .ma-pruef-zahl {
+  display: inline-block;
+  min-width: 22px;
+  margin-left: 4px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-weight: 600;
+  text-align: center;
+  color: var(--gold-ink);
+  background: color-mix(in srgb, var(--gold) 16%, transparent);
+  vertical-align: 2px;
+}
+
+[data-neu] .ma-pruef-liste {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+[data-neu] .ma-pruef-zeile {
+  display: grid;
+  grid-template-columns: minmax(120px, 0.8fr) minmax(0, 1.2fr) minmax(0, 1.4fr);
+  align-items: center;
+  gap: 2px 12px;
+  padding: 8px 12px;
+  border-radius: 12px;
+  background: var(--fill-3);
+  box-shadow: inset 0 0 0 1px var(--rim);
+  font-size: 13px;
+}
+
+[data-neu] .ma-pruef-person {
+  font-weight: 600;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+[data-neu] .ma-pruef-auftrag {
+  color: var(--blue-ink);
+  overflow-wrap: anywhere;
+}
+
+[data-neu] .ma-pruef-auftrag:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+[data-neu] .ma-pruef-grund {
+  color: var(--gold-ink);
+}
+
+[data-neu] .ma-pruef-zeile[data-grund="STORNIERT"] .ma-pruef-grund {
+  color: var(--ink-2);
+}
+
+@media (max-width: 640px) {
+  [data-neu] .ma-feld-pauschale {
+    padding-bottom: 0;
+  }
+
+  [data-neu] .ma-konto-zeile {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      "text rechts"
+      "tag rechts";
+  }
+
+  [data-neu] .ma-konto-text {
+    grid-area: text;
+  }
+
+  [data-neu] .ma-konto-tag {
+    grid-area: tag;
+    font-size: 12px;
+  }
+
+  [data-neu] .ma-konto-rechts {
+    grid-area: rechts;
+  }
+
+  [data-neu] .ma-pruef-zeile {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  [data-neu] .ma-pruef-grund {
+    font-size: 12px;
+  }
+}

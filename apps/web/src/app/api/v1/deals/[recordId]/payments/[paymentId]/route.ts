@@ -6,6 +6,7 @@ import { GeldFehler } from "@/lib/geld";
 import { updatePayment, deletePayment } from "@/services/financial";
 import { maybeNotifyDepositReceived } from "@/services/customer-portal-notifications";
 import { nachZahlung } from "@/services/nach-zahlung";
+import { GELDORT_FELD_FEHLER, geldortFehlerAntwort, idFeld } from "@/lib/geldort-feld";
 
 const INCOME_TREATMENTS = ["betriebseinnahme", "nicht_steuerbar"] as const;
 type IncomeTreatment = (typeof INCOME_TREATMENTS)[number];
@@ -32,6 +33,8 @@ function geldAntwort(err: unknown) {
   if (err instanceof GeldFehler) {
     return NextResponse.json({ error: { code: err.code, message: err.message } }, { status: err.status });
   }
+  const geldort = geldortFehlerAntwort(err);
+  if (geldort) return geldort;
   throw err;
 }
 
@@ -66,6 +69,8 @@ export async function PUT(req: NextRequest, p: Params) {
     art = zahlungsartAus(paymentMethod);
     if (art === "ungueltig") return badRequest(ZAHLUNGSART_FEHLER);
   }
+  const geldort = idFeld(body.geldortId);
+  if (!geldort.ok) return badRequest(GELDORT_FELD_FEHLER);
 
   try {
     const row = await updatePayment(
@@ -79,6 +84,7 @@ export async function PUT(req: NextRequest, p: Params) {
         ...(reference !== undefined && { reference }),
         ...(notes !== undefined && { notes }),
         ...(taxTreatment != null && { taxTreatment: taxTreatment as IncomeTreatment }),
+        ...(geldort.wert !== undefined && { geldortId: geldort.wert }),
       },
       { dealRecordId: recordId, userId: ctx.userId }
     );

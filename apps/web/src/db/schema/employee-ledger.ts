@@ -1,3 +1,4 @@
+import { sql } from "drizzle-orm";
 import {
   pgTable,
   pgEnum,
@@ -7,6 +8,8 @@ import {
   timestamp,
   boolean,
   index,
+  jsonb,
+  uniqueIndex,
 } from "drizzle-orm/pg-core";
 import { workspaces } from "./workspace";
 import { employees } from "./employees";
@@ -86,6 +89,20 @@ export const employeeLedger = pgTable(
     dueDate: date("due_date"),
     /** Beleg / Rechnung als base64 data URL (z.B. Sprit-Quittung). */
     receiptFile: text("receipt_file"),
+    /** Herkunft (Migration 0073); der Code prüft die Werte, Altzeilen bleiben null. */
+    quelle: text("quelle").$type<"lohn" | "spritgeld" | "auslage" | "auszahlung" | "vorschuss" | "korrektur" | "uebertrag">(),
+    /** Rechenbasis der Zeile (z.B. Minuten und Sätze bei Lohn). */
+    basis: jsonb("basis"),
+    /** Gegenbuchung: diese Zeile wurde durch die genannte Zeile storniert. */
+    storniertVonId: text("storniert_von_id"),
+    /** Neue Zeile ersetzt die genannte (Neuberechnung). */
+    ersetztId: text("ersetzt_id"),
+    expenseId: text("expense_id"),
+    /** Geldort, aus dem ausgezahlt oder in den kassiert wurde (FK im SQL, hier nur Spalte). */
+    geldortId: text("geldort_id"),
+    pruefen: text("pruefen"),
+    sammelId: text("sammel_id"),
+    erhaltenUeberEmployeeId: text("erhalten_ueber_employee_id"),
     createdAt: timestamp("created_at").notNull().defaultNow(),
     updatedAt: timestamp("updated_at").notNull().defaultNow(),
   },
@@ -99,5 +116,15 @@ export const employeeLedger = pgTable(
     ),
     index("employee_ledger_kind_idx").on(table.kind),
     index("employee_ledger_date_idx").on(table.date),
+    // Migration 0073: je Person und Auftrag höchstens eine aktive Lohn- bzw. Spritgeldzeile.
+    uniqueIndex("employee_ledger_lohn_uq")
+      .on(table.employeeId, table.dealRecordId)
+      .where(sql`${table.quelle} = 'lohn' AND ${table.storniertVonId} IS NULL`),
+    uniqueIndex("employee_ledger_spritgeld_uq")
+      .on(table.employeeId, table.dealRecordId)
+      .where(sql`${table.quelle} = 'spritgeld' AND ${table.storniertVonId} IS NULL`),
+    index("employee_ledger_sammel_idx")
+      .on(table.sammelId)
+      .where(sql`${table.sammelId} IS NOT NULL`),
   ]
 );

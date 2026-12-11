@@ -1,5 +1,6 @@
 import { NextRequest } from "next/server";
-import { getAuthContext, unauthorized, badRequest, success } from "@/lib/api-utils";
+import { getAuthContext, unauthorized, badRequest, forbidden, isReadOnlyApiKey, success } from "@/lib/api-utils";
+import { dealImWorkspace, dealNichtGefunden } from "@/lib/kalkulation-versionen-antwort";
 import {
   listExpenses,
   createExpense,
@@ -7,6 +8,8 @@ import {
   type ExpenseCategory,
 } from "@/services/financial";
 import { EXPENSE_CATEGORIES } from "@/lib/expense-categories";
+import { GELDORT_FELD_FEHLER, geldortFehlerAntwort, idFeld } from "@/lib/geldort-feld";
+import { mitarbeiterImWorkspace } from "@/services/einsatz-personen";
 
 const CATEGORY_VALUES = EXPENSE_CATEGORIES.map((c) => c.value);
 type Category = ExpenseCategory;
@@ -32,6 +35,7 @@ export async function GET(
   if (!ctx) return unauthorized(req);
 
   const { recordId } = await params;
+  if (!(await dealImWorkspace(ctx.workspaceId, recordId))) return dealNichtGefunden();
   const data = await listExpenses(recordId);
   return success(data);
 }
@@ -43,7 +47,9 @@ export async function POST(
   const ctx = await getAuthContext(req);
   if (!ctx) return unauthorized(req);
 
+  if (isReadOnlyApiKey(ctx)) return forbidden("Nur-Lese-Schlüssel darf keine Ausgabe erfassen.");
   const { recordId } = await params;
+  if (!(await dealImWorkspace(ctx.workspaceId, recordId))) return dealNichtGefunden();
   const body = await req.json();
   const {
     date,
@@ -64,6 +70,13 @@ export async function POST(
   if (!isValidAmount(amount)) return badRequest("Betrag muss größer 0 sein");
   if (category && !CATEGORY_VALUES.includes(category)) {
     return badRequest(`category must be one of: ${CATEGORY_VALUES.join(", ")}`);
+  }
+  const geldort = idFeld(body.geldortId);
+  if (!geldort.ok) return badRequest(GELDORT_FELD_FEHLER);
+  const privat = idFeld(body.bezahltVonEmployeeId);
+  if (!privat.ok) return badRequest("bezahltVonEmployeeId muss eine Personen-id oder null sein.");
+  if (privat.wert && !(await mitarbeiterImWorkspace(ctx.workspaceId, privat.wert))) {
+    return badRequest("Die Person gibt es nicht.");
   }
 
   // --- Steuerliche Behandlung ------------------------------------------
@@ -103,18 +116,27 @@ export async function POST(
     recordId
   );
 
-  const row = await createExpense(ctx.workspaceId, recordId, {
-    date,
-    amount: String(amount),
-    category: effectiveCategory,
-    description,
-    recipient,
-    paymentMethod,
-    receiptFile,
-    ...(resolvedTreatment !== undefined && { taxTreatment: resolvedTreatment }),
-    ...(resolvedPercent !== undefined && { deductiblePercent: resolvedPercent }),
-    payingOperatingCompanyId: payingOperatingCompanyId ?? null,
-    operatingCompanyId,
-  });
+  let row;
+  try {
+    row = await createExpense(ctx.workspaceId, recordId, {
+      date,
+      amount: String(amount),
+      category: effectiveCategory,
+      description,
+      recipient,
+      paymentMethod,
+      receiptFile,
+      ...(resolvedTreatment !== undefined && { taxTreatment: resolvedTreatment }),
+      ...(resolvedPercent !== undefined && { deductiblePercent: resolvedPercent }),
+      payingOperatingCompanyId: payingOperatingCompanyId ?? null,
+      operatingCompanyId,
+      ...(geldort.wert !== undefined && { geldortId: geldort.wert }),
+      ...(privat.wert !== undefined && { bezahltVonEmployeeId: privat.wert }),
+    });
+  } catch (err) {
+    const antwort = geldortFehlerAntwort(err);
+    if (antwort) return antwort;
+    throw err;
+  }
   return success(row, 201);
 }

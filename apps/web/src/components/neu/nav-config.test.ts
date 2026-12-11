@@ -24,6 +24,7 @@ describe("seitentitel", () => {
     expect(seitentitel("/app/leads/abc")).toBe("Leads");
     expect(seitentitel("/app/einstellungen")).toBe("Einstellungen");
     expect(seitentitel("/app/anrufe")).toBe("Anrufe");
+    expect(seitentitel("/app/kasse")).toBe("Geld");
   });
 
   it("kennt die Mehr-Seite aus dem Handy-Dock", () => {
@@ -38,7 +39,7 @@ describe("seitentitel", () => {
 describe("NAV", () => {
   it("führt Arbeit mit den fünf Kernbereichen in fester Reihenfolge", () => {
     expect(NAV[0].titel).toBe("Arbeit");
-    expect(NAV[0].eintraege.map((e) => e.label)).toEqual(["Heute", "Leads", "Plan", "Inbox", "Kasse"]);
+    expect(NAV[0].eintraege.map((e) => e.label)).toEqual(["Heute", "Leads", "Plan", "Inbox", "Geld"]);
   });
 
   it("führt unter Mehr die übrigen Bereiche unter /app", () => {

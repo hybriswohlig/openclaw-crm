@@ -3,7 +3,7 @@
 import "@/styles/neu-kasse.css";
 
 import Link from "next/link";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { toast } from "sonner";
 import { GlassPanel } from "@/components/glassyui/glass-panel";
 import { apiAufruf, jsonAufruf } from "@/components/neu/akte/api";
@@ -35,19 +35,25 @@ export function Tagesabschluss({
   const portalZiel = usePortalZiel();
   const [offen, setOffen] = useState<Offen | null>(null);
   const [laeuft, setLaeuft] = useState<string | null>(null);
+  // Gegen Doppelklick: der Zustand kommt erst mit dem nächsten Rendern an.
+  const sperre = useRef(false);
 
   if (karten.length === 0) return null;
 
   async function barErhalten(karte: TagesabschlussKarte, schritt: TagesabschlussSchritt) {
-    if (!schritt.paymentIds?.length) return;
+    if (!schritt.paymentIds?.length || sperre.current) return;
+    sperre.current = true;
     setLaeuft(`${karte.dealId}:bar`);
     const r = await apiAufruf<{ anzahl: number }>(
       `/api/v1/deals/${karte.dealId}/payments/bar-erhalten`,
       jsonAufruf("POST", { paymentIds: schritt.paymentIds })
     );
+    sperre.current = false;
     setLaeuft(null);
     if (!r.ok) {
-      toast.error("Bar erhalten konnte nicht gespeichert werden.", { description: r.message });
+      // 409 sagt, was fehlt (etwa „Für diese Firma gibt es noch keine Barkasse …“): den Text selbst zeigen.
+      if (r.status === 409) toast.error(r.message);
+      else toast.error("Bar erhalten konnte nicht gespeichert werden.", { description: r.message });
       return;
     }
     toast.success(`${karte.name}: Bargeld erhalten.`);

@@ -23,6 +23,7 @@ import {
   ladeAbwesenheitenPerson,
   personAendern,
   personAnlegen,
+  StammdatenAbgelehnt,
 } from "./einsatz-personen";
 import { assignEmployeeToDeal, createEmployee, deleteEmployee, getEmployee, listEmployees, updateEmployee } from "./employees";
 
@@ -67,6 +68,20 @@ describe.skipIf(!url)("Einsatz-Personen auf Postgres", () => {
     const [row] = await sql`select hourly_rate::text as h, rate_work_cents from employees where id = ${person.id}`;
     expect(row!.h).toBe("22.50");
     expect(row!.rate_work_cents).toBe(2250);
+  });
+
+  it("Pauschale leeren bei gespeicherter Lohnart Pauschale: PAUSCHALE_UNGUELTIG; mit Wechsel auf Stunden erlaubt", async () => {
+    const person = await personAnlegen(ws, { name: "Paula", lohnart: "pauschale", pauschaleCent: 12000 });
+    const fehler = await personAendern(ws, person.id, { pauschaleCent: null }).catch((e: unknown) => e);
+    expect(fehler).toBeInstanceOf(StammdatenAbgelehnt);
+    expect(fehler).toMatchObject({ feld: "PAUSCHALE_UNGUELTIG" });
+    const [row] = await sql`select lohnart, pauschale_cents from employees where id = ${person.id}`;
+    expect(row).toMatchObject({ lohnart: "pauschale", pauschale_cents: 12000 });
+
+    // Wechsel auf Stunden und Pauschale leeren in einer Anfrage: geht.
+    expect(await personAendern(ws, person.id, { lohnart: "stunden", pauschaleCent: null })).toMatchObject({ lohnart: "stunden", pauschaleCent: null });
+    // Bei Lohnart Stunden darf die Pauschale leer sein.
+    expect(await personAendern(ws, person.id, { pauschaleCent: null })).toMatchObject({ lohnart: "stunden" });
   });
 
   it("updateEmployee „18,5“ und createEmployee „25“ halten den CHECK", async () => {

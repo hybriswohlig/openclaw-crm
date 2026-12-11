@@ -87,6 +87,7 @@ export function ZahlungAusAkte({
     <ZahlungDialog
       dealId={dealId}
       zahlung={akte.zahlung}
+      firmaId={akte.firma.id}
       portalZiel={portalZiel}
       onSchliessen={() => schliessen.current(ende.current)}
       onNeuLaden={async () => {

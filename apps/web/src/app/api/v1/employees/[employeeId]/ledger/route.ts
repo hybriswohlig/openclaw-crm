@@ -1,6 +1,6 @@
 import { NextRequest } from "next/server";
-import { getAuthContext, unauthorized, badRequest, notFound, success } from "@/lib/api-utils";
-import { createEmployeeLedgerEntry } from "@/services/financial";
+import { getAuthContext, unauthorized, badRequest, conflict, notFound, success } from "@/lib/api-utils";
+import { AlteLohnerfassungGesperrt, createEmployeeLedgerEntry } from "@/services/financial";
 import { getEmployee } from "@/services/employees";
 
 const VALID_KINDS = ["earning", "reimbursement", "payment", "in_kind"] as const;
@@ -15,6 +15,7 @@ const isValidDate = (v: unknown) =>
 /**
  * Create a ledger entry for an employee (earning / reimbursement / payment).
  * Used by the Mitarbeiter overview to record free payments and manual credits.
+ * Nach dem Start der neuen Lohnlogik: Lohn und Auszahlung → 409 (neue Oberfläche).
  */
 export async function POST(
   req: NextRequest,
@@ -25,7 +26,7 @@ export async function POST(
 
   const { employeeId } = await params;
   const emp = await getEmployee(ctx.workspaceId, employeeId);
-  if (!emp) return notFound("Employee not found");
+  if (!emp) return notFound("Diese Person gibt es nicht.");
 
   const body = await req.json();
   const {
@@ -43,30 +44,36 @@ export async function POST(
     receiptFile,
   } = body;
 
-  if (!date || !amount) return badRequest("date and amount are required");
+  if (!date || !amount) return badRequest("Datum und Betrag fehlen.");
   if (!isValidDate(date)) return badRequest("Ungültiges Datum (JJJJ-MM-TT erwartet)");
   if (!isValidAmount(amount)) return badRequest("Betrag muss größer 0 sein");
   if (!kind || !VALID_KINDS.includes(kind)) {
-    return badRequest(`kind must be one of: ${VALID_KINDS.join(", ")}`);
+    return badRequest("Diese Art gibt es nicht.");
   }
   if (paymentMethod && !VALID_METHODS.includes(paymentMethod)) {
-    return badRequest(`paymentMethod must be one of: ${VALID_METHODS.join(", ")}`);
+    return badRequest("Diese Zahlungsart gibt es nicht.");
   }
 
-  const row = await createEmployeeLedgerEntry(ctx.workspaceId, {
-    employeeId,
-    date,
-    kind,
-    amount: String(amount),
-    operatingCompanyId: operatingCompanyId ?? null,
-    payingOperatingCompanyId: payingOperatingCompanyId ?? null,
-    dealRecordId: dealRecordId ?? null,
-    paymentMethod: (paymentMethod as PaymentMethod | undefined) ?? null,
-    description: description ?? null,
-    notes: notes ?? null,
-    isTaxDeductible: typeof isTaxDeductible === "boolean" ? isTaxDeductible : undefined,
-    dueDate: dueDate ?? null,
-    receiptFile: receiptFile ?? null,
-  });
+  let row;
+  try {
+    row = await createEmployeeLedgerEntry(ctx.workspaceId, {
+      employeeId,
+      date,
+      kind,
+      amount: String(amount),
+      operatingCompanyId: operatingCompanyId ?? null,
+      payingOperatingCompanyId: payingOperatingCompanyId ?? null,
+      dealRecordId: dealRecordId ?? null,
+      paymentMethod: (paymentMethod as PaymentMethod | undefined) ?? null,
+      description: description ?? null,
+      notes: notes ?? null,
+      isTaxDeductible: typeof isTaxDeductible === "boolean" ? isTaxDeductible : undefined,
+      dueDate: dueDate ?? null,
+      receiptFile: receiptFile ?? null,
+    });
+  } catch (err) {
+    if (err instanceof AlteLohnerfassungGesperrt) return conflict(err.message);
+    throw err;
+  }
   return success(row, 201);
 }

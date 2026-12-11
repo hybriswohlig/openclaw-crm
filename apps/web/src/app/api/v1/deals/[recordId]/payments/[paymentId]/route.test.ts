@@ -27,6 +27,7 @@ vi.mock("@/services/financial", () => ({
 
 import { DELETE, PUT } from "./route";
 import { GeldFehler } from "@/lib/geld";
+import { GeldortBuchungFehler } from "@/lib/geldorte";
 
 const WORKSPACE_ID = "ws-1";
 const DEAL_ID = "deal-1";
@@ -101,5 +102,48 @@ describe("PUT /api/v1/deals/[recordId]/payments/[paymentId]", () => {
     mocks.getAuthContext.mockResolvedValue({ userId: "u", workspaceId: WORKSPACE_ID, workspaceRole: "admin", authMethod: "api_key" });
     expect((await PUT(req("PUT", { notes: "x" }), params)).status).toBe(403);
     expect((await DELETE(req("DELETE"), params)).status).toBe(403);
+  });
+});
+
+describe("PUT payments: Geldort", () => {
+  it("reicht geldortId durch; ohne Feld nicht", async () => {
+    await PUT(req("PUT", { notes: "x" }), params);
+    expect(mocks.updatePayment.mock.calls[0][2]).not.toHaveProperty("geldortId");
+    await PUT(req("PUT", { geldortId: "g-1" }), params);
+    expect(mocks.updatePayment.mock.calls[1][2]).toEqual({ geldortId: "g-1" });
+    await PUT(req("PUT", { geldortId: null }), params);
+    expect(mocks.updatePayment.mock.calls[2][2]).toEqual({ geldortId: null });
+  });
+
+  it("falscher Typ 400, abgegebenes Bargeld 409", async () => {
+    expect((await PUT(req("PUT", { geldortId: ["g"] }), params)).status).toBe(400);
+    mocks.updatePayment.mockRejectedValueOnce(new GeldortBuchungFehler("ABGEGEBEN"));
+    const r = await PUT(req("PUT", { geldortId: "g-2" }), params);
+    expect(r.status).toBe(409);
+    expect((await r.json()).error.code).toBe("ABGEGEBEN");
+  });
+
+  it("DELETE einer abgegebenen Barzahlung → 409 ABGEGEBEN mit demselben Text wie PUT", async () => {
+    mocks.updatePayment.mockRejectedValueOnce(new GeldortBuchungFehler("ABGEGEBEN"));
+    const put = await (await PUT(req("PUT", { geldortId: "g-2" }), params)).json();
+    mocks.deletePayment.mockRejectedValueOnce(new GeldortBuchungFehler("ABGEGEBEN"));
+    const r = await DELETE(req("DELETE"), params);
+    expect(r.status).toBe(409);
+    const del = await r.json();
+    expect(del.error).toEqual({
+      code: "ABGEGEBEN",
+      message: "Das Bargeld dieser Zahlung ist schon abgegeben. Storniere zuerst die Abgabe.",
+    });
+    expect(del.error).toEqual(put.error);
+  });
+
+  it("stornierte Zahlung: Geldort ändern 409 mit Text", async () => {
+    mocks.updatePayment.mockRejectedValueOnce(new GeldortBuchungFehler("STORNIERT"));
+    const r = await PUT(req("PUT", { geldortId: "g-2" }), params);
+    expect(r.status).toBe(409);
+    expect((await r.json()).error).toEqual({
+      code: "STORNIERT",
+      message: "Diese Zahlung ist storniert. Der Geldort lässt sich nicht mehr ändern.",
+    });
   });
 });

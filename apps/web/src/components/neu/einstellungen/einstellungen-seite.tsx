@@ -13,6 +13,7 @@ import type { EinstellungenAntwort } from "@/lib/einstellungen-uebersicht";
 import { ankerId, firmaKurz } from "./einstellungen-logik";
 import { FirmaKarte } from "./firma-karte";
 import { FuerMich } from "./fuer-mich";
+import { GeldEinstellungen } from "./geldorte";
 import { RechnerAbschnitt } from "./rechner-abschnitt";
 import { SchluesselListe } from "./schluessel-liste";
 import { ALTE_SEITEN, TEXT } from "./texte";
@@ -28,7 +29,8 @@ function firmaAusAnker(antwort: EinstellungenAntwort): string | null {
 
 /**
  * /app/einstellungen (Plan 13, Entscheidungen 3 bis 11): „Für mich“,
- * „Firmen“ (Segment, eine Karte je Firma), „Rechner“ (nur lesen), „Zugänge“
+ * „Firmen“ (Segment, eine Karte je Firma), „Geld“ (Geldorte und Spritgeld,
+ * lädt selbst), „Rechner“ (nur lesen), „Zugänge“
  * (nur lesen), unten die alten Seiten. Ohne Admin-Rolle nur „Für mich“.
  * Geschrieben wird über die vorhandenen Routen; nach jedem Speichern lädt die
  * Seite `GET /api/v1/einstellungen` neu.
@@ -133,6 +135,7 @@ export function EinstellungenSeite({ rechnerUrl }: { rechnerUrl: string | null }
             </section>
           ) : null}
 
+          {a.admin ? <GeldEinstellungen portalZiel={portalZiel} /> : null}
           {a.admin ? <RechnerAbschnitt firmen={firmen} rechnerUrl={rechnerUrl} /> : null}
           {a.admin && a.apiSchluessel ? <SchluesselListe schluessel={a.apiSchluessel} jetzt={new Date()} /> : null}
 
