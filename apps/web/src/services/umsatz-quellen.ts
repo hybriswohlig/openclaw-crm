@@ -5,10 +5,13 @@
  * Übersicht), damit Stufe, Firma, Quelle und `auftragCent` genau wie in der
  * Übersicht gelesen werden. Dazu kommen feste Sammelabfragen nur für die
  * Kohorte (Zeitraum und Vorzeitraum), nie eine Abfrage je Deal:
- *   - Signale: moving_lead_payload.source, Stufenverlauf, gesendete
- *     Kalkulationsversion, erste eingehende Mail, Kanal der ersten Unterhaltung
- *   - Ausgaben je durchgeführtem Auftrag, Personalkosten je Auftrag
- *     (`personalkostenJeAuftrag`, dieselbe Regel wie `getProfitSummary`)
+ *   - Signale: moving_lead_payload.source, Stufenverlauf, Kalkulationsversion
+ *     (vorhanden / gesendet), erste eingehende Mail, Kanal der ersten
+ *     Unterhaltung (Unterhaltungen mit Status spam zählen nicht)
+ *   - Ausgaben je durchgeführtem Auftrag OHNE Kategorie advertising (Werbung
+ *     steht nur in der Zeile Werbekosten; bewusst anders als `getProfitSummary`),
+ *     Personalkosten je Auftrag (`personalkostenJeAuftrag`, dieselbe Regel wie
+ *     `getProfitSummary`)
  *   - Werbekosten (Kategorie `advertising`) beider Zeiträume
  *   - Website-Zuordnung (`attributeDeals`, PostHog) nur für Aufträge, deren
  *     Herkunft sonst website/direkt/unbekannt wäre; mit Zeitlimit, Fehler
@@ -19,7 +22,10 @@
  * gebuchten Beträge wie in `getProfitSummary`. Nichts wird herausgerechnet.
  *
  * 60 Sekunden je Workspace, Zeitraum und Firma; gleichzeitige Aufrufe teilen
- * sich ein Promise, Fehler werden nicht gemerkt (wie die Übersicht).
+ * sich ein Promise, Fehler werden nicht gemerkt (wie die Übersicht). Darunter
+ * ein kurzer Zwischenspeicher je Workspace für die Grunddaten (`ladeLeadsRoh`
+ * und Nicht-Leads), damit die zwölf Schlüssel (4 Zeiträume × 3 Firmen) das
+ * Board nicht je einzeln laden.
  */
 import { sql } from "drizzle-orm";
 import { db } from "@/db";
@@ -54,14 +60,46 @@ import { attributeDeals } from "@/services/website-insights";
 
 /** So lange gilt eine Antwort je Workspace, Zeitraum und Firma. */
 export const UMSATZ_QUELLEN_CACHE_MS = 60_000;
+/** So lange gelten die Grunddaten (Board und Nicht-Leads) je Workspace. */
+export const GRUNDDATEN_CACHE_MS = 30_000;
 /** Höchstens so lange wartet die Seite auf die Website-Zuordnung. */
 export const WEB_ZEITLIMIT_MS = 8_000;
 
 const cache = new Map<string, { bis: number; wert: Promise<UmsatzQuellenAntwort> }>();
 
+interface Grunddaten {
+  geladen: Awaited<ReturnType<typeof ladeLeadsRoh>>;
+  nonLead: Set<string>;
+}
+/** Schlüssel ist allein die Workspace-ID; jeder Eintrag trägt sie zusätzlich und wird beim Lesen geprüft. */
+const grundCache = new Map<string, { ws: string; bis: number; wert: Promise<Grunddaten> }>();
+
 /** Nur für Tests. */
 export function umsatzQuellenCacheLeeren(): void {
   cache.clear();
+  grundCache.clear();
+}
+
+/** Abgelaufene Einträge entfernen, damit beide Zwischenspeicher nicht wachsen. */
+function aufraeumen(t: number): void {
+  for (const [k, e] of cache) if (e.bis <= t) cache.delete(k);
+  for (const [k, e] of grundCache) if (e.bis <= t) grundCache.delete(k);
+}
+
+/**
+ * Board-Rohdaten und Nicht-Lead-IDs eines Workspace, kurz zwischengespeichert.
+ * Unabhängig von Zeitraum und Firma (beides filtert erst `umsatzQuellenLesen`).
+ */
+function grunddatenLaden(ws: string, jetzt: Date): Promise<Grunddaten> {
+  const t = jetzt.getTime();
+  const treffer = grundCache.get(ws);
+  if (treffer && treffer.ws === ws && treffer.bis > t) return treffer.wert;
+  const wert = Promise.all([ladeLeadsRoh(ws, jetzt), loadNonLeadDealIds(ws)]).then(([geladen, nonLead]) => ({ geladen, nonLead }));
+  grundCache.set(ws, { ws, bis: t + GRUNDDATEN_CACHE_MS, wert });
+  wert.catch(() => {
+    if (grundCache.get(ws)?.wert === wert) grundCache.delete(ws);
+  });
+  return wert;
 }
 
 function idListe(ids: readonly string[]) {
@@ -77,6 +115,8 @@ const KANAL_TYPEN = new Set<KanalTyp>(["email", "whatsapp", "sms"]);
 interface Signale {
   payloadSource: string | null;
   verlaufStufen: string[];
+  /** Irgendeine Kalkulationsversion (jeder Status). */
+  versionVorhanden: boolean;
   versionGesendet: boolean;
   ersteMailAbsender: string | null;
   ersteKanal: KanalTyp | null;
@@ -93,6 +133,10 @@ async function signaleLesen(ws: string, ids: readonly string[]): Promise<Map<str
     SELECT r.id AS deal_id,
            pl.source AS payload_source,
            ver.stufen AS verlauf_stufen,
+           EXISTS (
+             SELECT 1 FROM deal_calculation_versions cv
+             WHERE cv.workspace_id = ${ws} AND cv.deal_record_id = r.id
+           ) AS version_vorhanden,
            EXISTS (
              SELECT 1 FROM deal_calculation_versions cv
              WHERE cv.workspace_id = ${ws} AND cv.deal_record_id = r.id AND cv.sent_at IS NOT NULL
@@ -120,7 +164,7 @@ async function signaleLesen(ws: string, ids: readonly string[]): Promise<Map<str
       FROM inbox_messages m
       INNER JOIN inbox_conversations ic ON ic.id = m.conversation_id AND ic.workspace_id = ${ws}
       INNER JOIN channel_accounts ca ON ca.id = ic.channel_account_id AND ca.workspace_id = ${ws}
-      WHERE ic.deal_record_id = r.id AND m.workspace_id = ${ws}
+      WHERE ic.deal_record_id = r.id AND m.workspace_id = ${ws} AND ic.status <> 'spam'
         AND m.direction = 'inbound' AND ca.channel_type = 'email'
       ORDER BY coalesce(m.sent_at, m.created_at), m.id
       LIMIT 1
@@ -129,7 +173,7 @@ async function signaleLesen(ws: string, ids: readonly string[]): Promise<Map<str
       SELECT ca.channel_type::text AS kanal
       FROM inbox_conversations ic
       INNER JOIN channel_accounts ca ON ca.id = ic.channel_account_id AND ca.workspace_id = ${ws}
-      WHERE ic.workspace_id = ${ws} AND ic.deal_record_id = r.id
+      WHERE ic.workspace_id = ${ws} AND ic.deal_record_id = r.id AND ic.status <> 'spam'
       ORDER BY ic.created_at, ic.id
       LIMIT 1
     ) conv ON true
@@ -139,6 +183,7 @@ async function signaleLesen(ws: string, ids: readonly string[]): Promise<Map<str
     deal_id: string;
     payload_source: string | null;
     verlauf_stufen: unknown;
+    version_vorhanden: unknown;
     version_gesendet: unknown;
     erste_mail: string | null;
     erste_kanal: string | null;
@@ -147,6 +192,7 @@ async function signaleLesen(ws: string, ids: readonly string[]): Promise<Map<str
     aus.set(z.deal_id, {
       payloadSource: z.payload_source ?? null,
       verlaufStufen: Array.isArray(stufen) ? stufen.filter((s): s is string => typeof s === "string") : [],
+      versionVorhanden: wahr(z.version_vorhanden),
       versionGesendet: wahr(z.version_gesendet),
       ersteMailAbsender: z.erste_mail ?? null,
       ersteKanal: z.erste_kanal && KANAL_TYPEN.has(z.erste_kanal as KanalTyp) ? (z.erste_kanal as KanalTyp) : null,
@@ -161,7 +207,11 @@ const zuCent = (v: unknown): number => {
   return Number.isFinite(n) ? n : 0;
 };
 
-/** Ausgaben je Auftrag in Cent wie `getProfitSummary` (alle Kategorien), nur dieser Workspace. */
+/**
+ * Ausgaben je Auftrag in Cent, nur dieser Workspace, OHNE Kategorie
+ * `advertising`. Bewusste Abweichung von `getProfitSummary` (alle Kategorien):
+ * Werbung steht hier nur in der Zeile Werbekosten und nie in Gewinn oder Marge.
+ */
 async function ausgabenJeAuftrag(ws: string, ids: readonly string[]): Promise<Map<string, number>> {
   const aus = new Map<string, number>();
   if (ids.length === 0) return aus;
@@ -169,6 +219,7 @@ async function ausgabenJeAuftrag(ws: string, ids: readonly string[]): Promise<Ma
     SELECT e.deal_record_id AS deal_id, sum(e.amount)::text AS summe
     FROM expenses e
     WHERE e.workspace_id = ${ws} AND e.deal_record_id IN (${idListe(ids)})
+      AND e.category IS DISTINCT FROM 'advertising'
     GROUP BY e.deal_record_id
   `);
   for (const z of zeilen<{ deal_id: string; summe: unknown }>(res)) aus.set(z.deal_id, zuCent(z.summe));
@@ -217,12 +268,21 @@ async function werbekostenLesen(
   return { jetzt, vorher };
 }
 
-/** Wartet höchstens `ms`; danach Fehler. Das Original läuft weiter, sein Fehler wird geschluckt. */
-function mitZeitlimit<T>(p: Promise<T>, ms: number): Promise<T> {
+/**
+ * Startet `start(signal)` und wartet höchstens `ms`; danach Fehler und
+ * `abort()` auf das Signal, damit laufende Abfragen (PostHog-fetch) abbrechen.
+ * Ein später Fehler des Originals wird geschluckt.
+ */
+function mitZeitlimit<T>(start: (signal: AbortSignal) => Promise<T>, ms: number): Promise<T> {
+  const ctrl = new AbortController();
+  const p = start(ctrl.signal);
   p.catch(() => {});
   let t: ReturnType<typeof setTimeout> | undefined;
   const zeit = new Promise<never>((_, reject) => {
-    t = setTimeout(() => reject(new Error(`Zeitlimit ${ms} ms`)), ms);
+    t = setTimeout(() => {
+      reject(new Error(`Zeitlimit ${ms} ms`));
+      ctrl.abort(new Error(`Zeitlimit ${ms} ms`));
+    }, ms);
   });
   return Promise.race([p, zeit]).finally(() => clearTimeout(t));
 }
@@ -231,7 +291,7 @@ function mitZeitlimit<T>(p: Promise<T>, ms: number): Promise<T> {
  * Website-Herkunft für die übergebenen Deals über `attributeDeals`
  * (von Hand verknüpfter Besuch, sonst Anfrage-Nr. in eingehenden Nachrichten).
  * Ohne PostHog-Schlüssel, bei Fehler oder nach `zeitlimitMs`: leere Map und
- * `nicht_verfuegbar`. Wirft nie.
+ * `nicht_verfuegbar`; nach dem Zeitlimit wird die Anfrage abgebrochen. Wirft nie.
  */
 export async function webHerkunftLaden(
   ws: string,
@@ -242,7 +302,7 @@ export async function webHerkunftLaden(
   if (!isPosthogConfigured()) return { stand: "nicht_verfuegbar", herkunft };
   if (dealIds.length === 0) return { stand: "ok", herkunft };
   try {
-    const treffer = await mitZeitlimit(attributeDeals(ws, [...dealIds]), zeitlimitMs);
+    const treffer = await mitZeitlimit((signal) => attributeDeals(ws, [...dealIds], { signal }), zeitlimitMs);
     for (const [dealId, a] of treffer) herkunft.set(dealId, webHerkunftAusLabel(a.quelle));
     return { stand: "ok", herkunft };
   } catch (err) {
@@ -267,11 +327,7 @@ async function umsatzQuellenLesen(
   jetzt: Date,
 ): Promise<UmsatzQuellenAntwort> {
   const grenzen = zeitraumGrenzen(zeitraum, berlinDateString(jetzt));
-  const [geladen, nonLead, werbung] = await Promise.all([
-    ladeLeadsRoh(ws, jetzt),
-    loadNonLeadDealIds(ws),
-    werbekostenLesen(ws, grenzen, firma),
-  ]);
+  const [{ geladen, nonLead }, werbung] = await Promise.all([grunddatenLaden(ws, jetzt), werbekostenLesen(ws, grenzen, firma)]);
   const stufen = new Map(geladen.stufen.map((s) => [s.id, s]));
   const quellenTitel = new Map(geladen.stamm.quellen.map((q) => [q.id, q.label]));
 
@@ -321,7 +377,9 @@ async function umsatzQuellenLesen(
     });
     const st = stufenAbleiten({
       kategorie: v.stufe?.kategorie ?? null,
-      hatKalkulation: r.rechner != null || r.versionen.gesperrt != null || r.versionen.entwurf != null,
+      // Nur eine Kalkulationsversion zählt (eine Person hat die Kalkulation geöffnet
+      // oder ein Angebot gemacht), nicht der Maschinen-Zwischenspeicher deal_calculations.
+      hatKalkulation: v.signale?.versionVorhanden ?? false,
       hatBesichtigung: r.besichtigungAm != null,
       hatAngebot: r.angebot != null || (v.signale?.versionGesendet ?? false) || r.dokumente.kvErstesAm != null,
       verlaufAngebot,
@@ -381,6 +439,7 @@ export function ladeUmsatzQuellen(
   const t = jetzt.getTime();
   const treffer = cache.get(schluessel);
   if (treffer && treffer.bis > t) return treffer.wert;
+  aufraeumen(t);
   const wert = umsatzQuellenLesen(ws, zeitraum, firma, jetzt);
   cache.set(schluessel, { bis: t + UMSATZ_QUELLEN_CACHE_MS, wert });
   wert.catch(() => {

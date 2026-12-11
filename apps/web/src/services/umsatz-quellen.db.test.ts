@@ -9,10 +9,13 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
  */
 const url = process.env.UMSATZ_QUELLEN_TEST_DATABASE_URL;
 
+type AttributeDealsOpts = { signal?: AbortSignal };
 const held = vi.hoisted(() => ({
   client: null as { end: (opts?: { timeout?: number }) => Promise<void> } | null,
   posthog: true,
-  attributeDeals: null as null | ((ws: string, ids: string[]) => Promise<Map<string, { quelle: string }>>),
+  attributeDeals: null as null | ((ws: string, ids: string[], opts?: { signal?: AbortSignal }) => Promise<Map<string, { quelle: string }>>),
+  /** Workspaces, für die `ladeLeadsRoh` wirklich gelaufen ist. */
+  boardGeladen: [] as string[],
 }));
 
 vi.mock("@/db", async () => {
@@ -24,9 +27,21 @@ vi.mock("@/db", async () => {
   return { db: drizzle(client, { schema }) };
 });
 
-const attributeDeals = vi.fn((ws: string, ids: string[]) => held.attributeDeals!(ws, ids));
+const attributeDeals = vi.fn((ws: string, ids: string[], opts?: AttributeDealsOpts) => held.attributeDeals!(ws, ids, opts));
 vi.mock("@/services/website-analytics", () => ({ isPosthogConfigured: () => held.posthog }));
-vi.mock("@/services/website-insights", () => ({ attributeDeals: (ws: string, ids: string[]) => attributeDeals(ws, ids) }));
+vi.mock("@/services/website-insights", () => ({
+  attributeDeals: (ws: string, ids: string[], opts?: AttributeDealsOpts) => attributeDeals(ws, ids, opts),
+}));
+vi.mock("@/services/leads-board", async (importOriginal) => {
+  const echt = await importOriginal<typeof import("@/services/leads-board")>();
+  return {
+    ...echt,
+    ladeLeadsRoh: (ws: string, jetzt: Date) => {
+      held.boardGeladen.push(ws);
+      return echt.ladeLeadsRoh(ws, jetzt);
+    },
+  };
+});
 
 import { kennzahlen } from "@/lib/umsatz-quellen";
 import { getProfitSummary } from "./financial";
@@ -178,7 +193,8 @@ describe.skipIf(!url)("ladeUmsatzQuellen gegen Postgres", { timeout: 30_000 }, (
     const c5 = await unterhaltung(d.ohnePersonal, kanal.wa, "2026-11-25T09:00:00Z");
     await nachricht(c5, "inbound", "+491701234", "2026-11-25T09:00:00Z");
 
-    // 6. Website-Formular mit Kalkulation; Web: google_organisch → google_suche.
+    // 6. Website-Formular, nur Maschinen-Zwischenspeicher deal_calculations (zählt nicht als qualifiziert);
+    //    Web: google_organisch → google_suche.
     await deal(d.formular, { name: "Formular", stage: S.kontakt, at: "2026-12-05T10:00:00Z", firma: ocA, quelle: Q.formular });
     await sql`insert into deal_calculations (deal_record_id, workspace_id, input_hash, request) values (${d.formular}, ${ws}, 'h', ${sql.json({})})`;
 
@@ -194,7 +210,12 @@ describe.skipIf(!url)("ladeUmsatzQuellen gegen Postgres", { timeout: 30_000 }, (
     `;
 
     // 9. Berliner Tag: 11.11. 23:30 UTC = 12.11. 00:30 Berlin → gehört in den Zeitraum.
+    //    Kalkulationsversion im Entwurf → qualifiziert (jemand hat die Kalkulation geöffnet).
     await deal(d.grenze, { name: "Grenze", stage: S.neu, at: "2026-11-11T23:30:00Z", firma: ocA });
+    await sql`
+      insert into deal_calculation_versions (id, workspace_id, deal_record_id, version, reference_date, status)
+      values (${randomUUID()}, ${ws}, ${d.grenze}, 1, '2026-11-12', 'entwurf')
+    `;
     // 10. Besichtigung → qualifiziert.
     await deal(d.besichtigt, { name: "Besichtigt", stage: S.kontakt, at: "2026-12-08T10:00:00Z", firma: ocB, quelle: Q.klein });
     await sql`insert into record_values (id, record_id, attribute_id, date_value) values (${randomUUID()}, ${d.besichtigt}, ${A.besichtigung}, '2026-12-12')`;
@@ -230,7 +251,6 @@ describe.skipIf(!url)("ladeUmsatzQuellen gegen Postgres", { timeout: 30_000 }, (
       await sql`delete from workspaces where id in (${ws}, ${wsFremd})`;
       await sql.end({ timeout: 5 });
     }
-    await clientSchliessen();
   });
 
   beforeEach(() => {
@@ -316,14 +336,16 @@ describe.skipIf(!url)("ladeUmsatzQuellen gegen Postgres", { timeout: 30_000 }, (
       herkunft: "empfehlung", sicherheit: "belegt", gewonnen: true, durchgefuehrt: true,
       auftragCent: 100_000, kostenCent: 33_000, kostenUnvollstaendig: false,
     });
+    // Am Auftrag gebuchte Werbung (30 €) zählt NICHT in die Auftragskosten: nur 50 €.
     expect(by.get(d.ohnePersonal)).toMatchObject({
       herkunft: "google_ads", sicherheit: "belegt", kanal: "whatsapp", durchgefuehrt: true,
-      auftragCent: 50_000, kostenCent: 8_000, kostenUnvollstaendig: true, firmaId: ocB,
+      auftragCent: 50_000, kostenCent: 5_000, kostenUnvollstaendig: true, firmaId: ocB,
     });
-    expect(by.get(d.formular)).toMatchObject({ herkunft: "google_suche", sicherheit: "belegt", kanal: "formular", qualifiziert: true, angebot: false });
+    // deal_calculations allein macht nicht qualifiziert.
+    expect(by.get(d.formular)).toMatchObject({ herkunft: "google_suche", sicherheit: "belegt", kanal: "formular", qualifiziert: false, angebot: false });
     expect(by.get(d.direkt)).toMatchObject({ herkunft: "direkt", sicherheit: "offen", kanal: "telefon", ...nein });
     expect(by.get(d.unbekannt)).toMatchObject({ herkunft: "unbekannt", sicherheit: "offen", qualifiziert: true, angebot: true, gewonnen: false });
-    expect(by.get(d.grenze)).toMatchObject({ angelegtTag: "2026-11-12", herkunft: "unbekannt" });
+    expect(by.get(d.grenze)).toMatchObject({ angelegtTag: "2026-11-12", herkunft: "unbekannt", qualifiziert: true, angebot: false });
     expect(by.get(d.besichtigt)).toMatchObject({ herkunft: "kleinanzeigen", qualifiziert: true, angebot: false });
     expect(a.vorher[0]).toMatchObject({ herkunft: "kleinanzeigen", gewonnen: true, durchgefuehrt: false, auftragCent: 80_000, kostenCent: null });
     expect(a.vorher[0]).not.toHaveProperty("name");
@@ -331,19 +353,20 @@ describe.skipIf(!url)("ladeUmsatzQuellen gegen Postgres", { timeout: 30_000 }, (
     // Neueste zuerst.
     expect(a.auftraege[0].id).toBe(d.besichtigt);
 
-    // Kosten wie getProfitSummary.
+    // Kosten wie getProfitSummary, solange am Auftrag keine Werbung gebucht ist.
     const profit = await getProfitSummary(d.durchKosten);
     expect(Math.round(profit.costs.total * 100)).toBe(33_000);
-    // Am Auftrag gebuchte Werbung (30 €) zählt wie in getProfitSummary zu den Auftragskosten (50 € + 30 €).
+    // Bewusste Abweichung: getProfitSummary rechnet die Werbung am Auftrag (30 €) mit, wir nicht.
     const profit5 = await getProfitSummary(d.ohnePersonal);
     expect(Math.round(profit5.costs.total * 100)).toBe(8_000);
+    expect(by.get(d.ohnePersonal)!.kostenCent).toBe(Math.round(profit5.costs.total * 100) - 3_000);
 
     // Werbekosten: 120 + 30 im Zeitraum, 50 davor.
     expect(a.werbekostenCent).toBe(15_000);
     expect(a.vorherWerbekostenCent).toBe(5_000);
 
     const k = kennzahlen(a.auftraege);
-    expect(k).toMatchObject({ anfragen: 10, qualifiziert: 7, angebote: 5, auftraege: 2, umsatzCent: 150_000, gewinnCent: 109_000, margeProzent: 73, kostenUnvollstaendig: 1, vermutet: 1 });
+    expect(k).toMatchObject({ anfragen: 10, qualifiziert: 7, angebote: 5, auftraege: 2, umsatzCent: 150_000, schnittJeAuftragCent: 75_000, gewinnCent: 112_000, margeProzent: 75, kostenUnvollstaendig: 1, vermutet: 1 });
   });
 
   it("fragt die Website-Zuordnung nur für Aufträge, deren Herkunft sonst website, direkt oder unbekannt wäre", async () => {
@@ -387,13 +410,31 @@ describe.skipIf(!url)("ladeUmsatzQuellen gegen Postgres", { timeout: 30_000 }, (
     expect(a.auftraege).toHaveLength(10);
   });
 
-  it("Zeitlimit der Website-Zuordnung", async () => {
-    held.attributeDeals = () => new Promise(() => {});
+  it("Zeitlimit der Website-Zuordnung bricht die Anfrage über das Signal ab", async () => {
+    let signal: AbortSignal | undefined;
+    held.attributeDeals = (_ws, _ids, opts) => {
+      signal = opts?.signal;
+      return new Promise(() => {});
+    };
     const fehler = vi.spyOn(console, "error").mockImplementation(() => {});
     const r = await webHerkunftLaden(ws, [d.formular], 50);
     fehler.mockRestore();
     expect(r.stand).toBe("nicht_verfuegbar");
     expect(r.herkunft.size).toBe(0);
+    expect(signal).toBeInstanceOf(AbortSignal);
+    expect(signal!.aborted).toBe(true);
+  });
+
+  it("ohne Zeitlimit bleibt das Signal unberührt", async () => {
+    let signal: AbortSignal | undefined;
+    held.attributeDeals = async (_ws, _ids, opts) => {
+      signal = opts?.signal;
+      return new Map([[d.formular, { quelle: "google_ads" }]]);
+    };
+    const r = await webHerkunftLaden(ws, [d.formular], 5_000);
+    expect(r.stand).toBe("ok");
+    expect(r.herkunft.get(d.formular)).toBe("google_ads");
+    expect(signal!.aborted).toBe(false);
   });
 
   it("60 Sekunden Cache je Workspace, Zeitraum und Firma", async () => {
@@ -414,5 +455,303 @@ describe.skipIf(!url)("ladeUmsatzQuellen gegen Postgres", { timeout: 30_000 }, (
     expect(ids.has(d.vorher)).toBe(true);
     expect(ids.has(d.alt)).toBe(false);
     expect(a.vorher.map((x) => x.id)).toEqual([d.alt]);
+  });
+});
+
+/**
+ * Fehlerfälle aus der Prüfung (Fixwelle 1): Gegenzeilen beim Lohn, Vervielfachung
+ * durch Joins, Workspace-Grenzen, fremde Status-Attribute, Spam, Zwischenspeicher.
+ * Eigene Workspaces, damit die Zahlen oben unberührt bleiben.
+ */
+describe.skipIf(!url)("ladeUmsatzQuellen: Fehlerfälle", { timeout: 30_000 }, () => {
+  let sql: postgres.Sql | undefined;
+  const ws = randomUUID();
+  const wsX = randomUUID();
+  const O = { deals: randomUUID(), oc: randomUUID(), xDeals: randomUUID() };
+  const A = { name: randomUUID(), stage: randomUUID(), firma: randomUUID(), zahlung: randomUUID(), xStage: randomUUID() };
+  const S = { neu: randomUUID(), angebot: randomUUID(), durch: randomUUID(), bezahlt: randomUUID(), zahlungAngebot: randomUUID(), xNeu: randomUUID() };
+  const ocA = randomUUID();
+  const ocB = randomUUID();
+  const kanal = { mail: randomUUID(), wa: randomUUID(), xMail: randomUUID() };
+  const kontakt = randomUUID();
+  const kontaktX = randomUUID();
+  const ma = randomUUID();
+  const maX = randomUUID();
+  const d = {
+    lohnStorno: randomUUID(),
+    lohnKorrigiert: randomUUID(),
+    fanout: randomUUID(),
+    scope: randomUUID(),
+    scopeDurch: randomUUID(),
+    fremdAttr: randomUUID(),
+    spam: randomUUID(),
+    x: randomUUID(),
+  };
+
+  beforeAll(async () => {
+    sql = postgres(url!, { max: 1, onnotice: () => {} });
+    await sql`insert into workspaces (id, name, slug) values (${ws}, 'UQ Fälle', ${`uqf2-${ws}`}), (${wsX}, 'UQ Fremd', ${`uqx-${wsX}`})`;
+    await sql`
+      insert into objects (id, workspace_id, slug, singular_name, plural_name) values
+        (${O.deals}, ${ws}, 'deals', 'Deal', 'Deals'),
+        (${O.oc}, ${ws}, 'operating_companies', 'Firma', 'Firmen'),
+        (${O.xDeals}, ${wsX}, 'deals', 'Deal', 'Deals')
+    `;
+    await sql`
+      insert into attributes (id, object_id, slug, title, type) values
+        (${A.name}, ${O.deals}, 'name', 'Name', 'text'),
+        (${A.stage}, ${O.deals}, 'stage', 'Stufe', 'status'),
+        (${A.firma}, ${O.deals}, 'operating_company', 'Firma', 'record_reference'),
+        (${A.zahlung}, ${O.deals}, 'zahlungsstand', 'Zahlungsstand', 'status'),
+        (${A.xStage}, ${O.xDeals}, 'stage', 'Stufe', 'status')
+    `;
+    await sql`
+      insert into statuses (id, attribute_id, title, stage_category, sort_order) values
+        (${S.neu}, ${A.stage}, 'Neue Anfrage', 'open_new', 0),
+        (${S.angebot}, ${A.stage}, 'Angebot', 'quoted', 1),
+        (${S.durch}, ${A.stage}, 'Durchgeführt', 'done_unpaid', 2),
+        (${S.bezahlt}, ${A.stage}, 'Bezahlt', 'paid', 3),
+        (${S.zahlungAngebot}, ${A.zahlung}, 'Angebot', 'quoted', 0),
+        (${S.xNeu}, ${A.xStage}, 'Neue Anfrage', 'open_new', 0)
+    `;
+    await sql`insert into records (id, object_id) values (${ocA}, ${O.oc}), (${ocB}, ${O.oc})`;
+    await sql`
+      insert into channel_accounts (id, workspace_id, channel_type, name, address) values
+        (${kanal.mail}, ${ws}, 'email', 'Mail', 'info@faelle.de'),
+        (${kanal.wa}, ${ws}, 'whatsapp', 'WA', '+493333'),
+        (${kanal.xMail}, ${wsX}, 'email', 'Fremd', 'x@fremd.de')
+    `;
+    await sql`insert into inbox_contacts (id, workspace_id) values (${kontakt}, ${ws}), (${kontaktX}, ${wsX})`;
+    await sql`insert into employees (id, workspace_id, name, hourly_rate) values (${ma}, ${ws}, 'Bea', '20.00'), (${maX}, ${wsX}, 'Xaver', '20.00')`;
+
+    // (a) Lohn mit Storno: Zeile + Gegenzeile (gleiche Art, negativ, quelle korrektur) = 0 → Kosten unvollständig.
+    await deal(d.lohnStorno, { name: "LohnStorno", stage: S.durch, at: "2026-12-01T10:00:00Z", firma: ocA, festpreis: "1000.00" });
+    const alt1 = await lohn(ws, ma, d.lohnStorno, "earning", "200.00", { quelle: "lohn" });
+    await storno(alt1, d.lohnStorno, "earning", "-200.00");
+    // (a) Korrigierter Lohn: alt 200, Gegenzeile −200, neu 250 → 250 einmal.
+    await deal(d.lohnKorrigiert, { name: "LohnKorr", stage: S.durch, at: "2026-12-02T10:00:00Z", firma: ocA, festpreis: "1000.00" });
+    const alt2 = await lohn(ws, ma, d.lohnKorrigiert, "earning", "200.00", { quelle: "lohn" });
+    await storno(alt2, d.lohnKorrigiert, "earning", "-200.00");
+    await lohn(ws, ma, d.lohnKorrigiert, "earning", "250.00", { quelle: "lohn", ersetztId: alt2 });
+
+    // (b) Vervielfachung: drei Unterhaltungen, mehrere Nachrichten, Versionen, Ausgaben, Lohnzeilen, Stufenwechsel.
+    await deal(d.fanout, { name: "Fanout", stage: S.bezahlt, at: "2026-12-03T10:00:00Z", firma: ocB, festpreis: "2000.00" });
+    //   Unterhaltung 0 (zuerst angelegt, E-Mail): nur ausgehend, sehr früh, von einer Portal-Domain → zählt nicht.
+    const c0 = await unterhaltung(ws, d.fanout, kanal.mail, "2026-12-03T08:00:00Z");
+    await nachricht(ws, c0, "outbound", "x@mail.kleinanzeigen.de", "2026-12-03T08:00:00Z");
+    //   Unterhaltung 1 (früher angelegt): eingehende Mail erst später, von gmail.
+    const c1 = await unterhaltung(ws, d.fanout, kanal.mail, "2026-12-03T09:00:00Z");
+    await nachricht(ws, c1, "inbound", "kunde@gmail.com", "2026-12-03T12:00:00Z");
+    await nachricht(ws, c1, "inbound", "kunde@gmail.com", "2026-12-03T13:00:00Z");
+    //   Unterhaltung 2 (später angelegt): die früheste eingehende Mail, von Check24.
+    const c2 = await unterhaltung(ws, d.fanout, kanal.mail, "2026-12-03T09:30:00Z");
+    await nachricht(ws, c2, "inbound", "Check24 <auftrag@check24.de>", "2026-12-03T10:30:00Z");
+    await nachricht(ws, c2, "inbound", "auftrag@check24.de", "2026-12-03T14:00:00Z");
+    await version(ws, d.fanout, 1, "gesperrt", "2026-12-04T10:00:00Z");
+    await version(ws, d.fanout, 2, "gesperrt", null);
+    await version(ws, d.fanout, 3, "entwurf", null);
+    await ausgabe(ws, d.fanout, "100.00", "fuel");
+    await ausgabe(ws, d.fanout, "50.00", "truck_rental");
+    await ausgabe(ws, d.fanout, "40.00", "advertising");
+    await lohn(ws, ma, d.fanout, "earning", "300.00");
+    await lohn(ws, ma, d.fanout, "reimbursement", "20.00");
+    await stufenwechsel(ws, d.fanout, S.neu, S.angebot);
+    await stufenwechsel(ws, d.fanout, S.angebot, S.durch);
+    await stufenwechsel(ws, d.fanout, S.durch, S.bezahlt);
+
+    // (c) Workspace-Grenze: Zeilen eines fremden Workspace zeigen auf unsere Deal-IDs.
+    await deal(d.scope, { name: "Scope", stage: S.neu, at: "2026-12-04T10:00:00Z", firma: ocA });
+    await stufenwechsel(wsX, d.scope, S.neu, S.angebot);
+    await version(wsX, d.scope, 1, "gesperrt", "2026-12-05T10:00:00Z");
+    const cx = await unterhaltung(wsX, d.scope, kanal.xMail, "2026-12-04T09:00:00Z", { kontakt: kontaktX, kontaktart: "bewerber" });
+    await nachricht(wsX, cx, "inbound", "auftrag@check24.de", "2026-12-04T09:00:00Z");
+    await deal(d.scopeDurch, { name: "ScopeDurch", stage: S.durch, at: "2026-12-04T11:00:00Z", firma: ocA, festpreis: "1000.00" });
+    await lohn(ws, ma, d.scopeDurch, "earning", "100.00");
+    await lohn(wsX, maX, d.scopeDurch, "earning", "999.00");
+    await ausgabe(wsX, d.scopeDurch, "999.00", "fuel");
+
+    // (d) Stufenwechsel auf einen Status eines ANDEREN Status-Attributs (Kategorie quoted) macht kein Angebot.
+    await deal(d.fremdAttr, { name: "FremdAttr", stage: S.neu, at: "2026-12-05T10:00:00Z", firma: ocB });
+    await stufenwechsel(ws, d.fremdAttr, null, S.zahlungAngebot, "zahlungsstand");
+
+    // (e) Spam: früheste Unterhaltung WhatsApp (spam), dann E-Mail von Check24 (spam), dann echte E-Mail von gmail.
+    await deal(d.spam, { name: "Spam", stage: S.neu, at: "2026-12-06T10:00:00Z", firma: ocA });
+    await unterhaltung(ws, d.spam, kanal.wa, "2026-12-06T08:00:00Z", { status: "spam" });
+    const cs = await unterhaltung(ws, d.spam, kanal.mail, "2026-12-06T08:30:00Z", { status: "spam" });
+    await nachricht(ws, cs, "inbound", "auftrag@check24.de", "2026-12-06T08:30:00Z");
+    const ce = await unterhaltung(ws, d.spam, kanal.mail, "2026-12-06T09:00:00Z");
+    await nachricht(ws, ce, "inbound", "kunde@gmail.com", "2026-12-06T09:00:00Z");
+
+    // (f) Fremder Workspace mit eigenem Deal, für den Zwischenspeicher.
+    await sql`insert into records (id, object_id, created_at) values (${d.x}, ${O.xDeals}, '2026-12-04T10:00:00Z')`;
+    await sql`insert into record_values (id, record_id, attribute_id, text_value) values (${randomUUID()}, ${d.x}, ${A.xStage}, ${S.xNeu})`;
+  }, 60_000);
+
+  afterAll(async () => {
+    if (sql) {
+      await sql`delete from workspaces where id in (${ws}, ${wsX})`;
+      await sql.end({ timeout: 5 });
+    }
+  });
+
+  beforeEach(() => {
+    umsatzQuellenCacheLeeren();
+    attributeDeals.mockClear();
+    held.boardGeladen = [];
+    held.posthog = true;
+    held.attributeDeals = async () => new Map();
+  });
+
+  async function deal(id: string, o: { name: string; stage: string; at: string; firma: string; festpreis?: string }) {
+    await sql!`insert into records (id, object_id, created_at) values (${id}, ${O.deals}, ${o.at}::text::timestamp)`;
+    await sql!`insert into record_values (id, record_id, attribute_id, text_value) values (${randomUUID()}, ${id}, ${A.name}, ${o.name})`;
+    await sql!`insert into record_values (id, record_id, attribute_id, text_value) values (${randomUUID()}, ${id}, ${A.stage}, ${o.stage})`;
+    await sql!`insert into record_values (id, record_id, attribute_id, referenced_record_id) values (${randomUUID()}, ${id}, ${A.firma}, ${o.firma})`;
+    if (o.festpreis) {
+      await sql!`insert into quotations (id, deal_record_id, fixed_price, is_variable) values (${randomUUID()}, ${id}, ${o.festpreis}, false)`;
+    }
+  }
+
+  async function unterhaltung(
+    w: string,
+    dealId: string,
+    kanalId: string,
+    at: string,
+    o: { status?: "open" | "spam"; kontakt?: string; kontaktart?: string } = {},
+  ): Promise<string> {
+    const id = randomUUID();
+    await sql!`
+      insert into inbox_conversations (id, workspace_id, channel_account_id, contact_id, deal_record_id, created_at, status, kontaktart)
+      values (${id}, ${w}, ${kanalId}, ${o.kontakt ?? kontakt}, ${dealId}, ${at}::text::timestamp, ${o.status ?? "open"}, ${o.kontaktart ?? "lead_kunde"})
+    `;
+    return id;
+  }
+
+  async function nachricht(w: string, conv: string, direction: "inbound" | "outbound", from: string, at: string) {
+    await sql!`
+      insert into inbox_messages (id, workspace_id, conversation_id, direction, from_address, sent_at, body)
+      values (${randomUUID()}, ${w}, ${conv}, ${direction}, ${from}, ${at}::text::timestamp, 'Hallo')
+    `;
+  }
+
+  async function version(w: string, dealId: string, nr: number, status: "entwurf" | "gesperrt", sentAt: string | null) {
+    await sql!`
+      insert into deal_calculation_versions (id, workspace_id, deal_record_id, version, reference_date, status, sent_at)
+      values (${randomUUID()}, ${w}, ${dealId}, ${nr}, '2026-12-01', ${status}, ${sentAt}::text::timestamp)
+    `;
+  }
+
+  async function ausgabe(w: string, dealId: string, amount: string, category: string) {
+    await sql!`insert into expenses (id, workspace_id, deal_record_id, date, amount, category) values (${randomUUID()}, ${w}, ${dealId}, '2026-12-05', ${amount}, ${category})`;
+  }
+
+  async function lohn(
+    w: string,
+    mitarbeiter: string,
+    dealId: string,
+    kind: string,
+    amount: string,
+    o: { quelle?: string; ersetztId?: string } = {},
+  ): Promise<string> {
+    const id = randomUUID();
+    await sql!`
+      insert into employee_ledger (id, workspace_id, employee_id, date, kind, amount, deal_record_id, quelle, ersetzt_id)
+      values (${id}, ${w}, ${mitarbeiter}, '2026-12-05', ${kind}, ${amount}, ${dealId}, ${o.quelle ?? null}, ${o.ersetztId ?? null})
+    `;
+    return id;
+  }
+
+  /** Gegenzeile wie `lohn.ts`: gleiche Art, negativer Betrag, quelle korrektur; die alte Zeile bekommt storniert_von_id. */
+  async function storno(altId: string, dealId: string, kind: string, amount: string) {
+    const gegen = await lohn(ws, ma, dealId, kind, amount, { quelle: "korrektur", ersetztId: altId });
+    await sql!`update employee_ledger set storniert_von_id = ${gegen} where id = ${altId}`;
+  }
+
+  async function stufenwechsel(w: string, dealId: string, von: string | null, nach: string, slug = "stage") {
+    await sql!`
+      insert into activity_events (id, workspace_id, record_id, object_slug, event_type, payload)
+      values (${randomUUID()}, ${w}, ${dealId}, 'deals', 'deal.stage_changed', ${sql!.json({ attributeSlug: slug, fromStatusId: von, toStatusId: nach })})
+    `;
+  }
+
+  const laden = async () => {
+    const a = await ladeUmsatzQuellen(ws, "30t", null, JETZT);
+    return { a, by: new Map(a.auftraege.map((x) => [x.id, x])) };
+  };
+
+  it("(a) Lohn: Storno-Paar hebt sich auf (Kosten unvollständig), korrigierter Lohn zählt einmal", async () => {
+    const { by } = await laden();
+    expect(by.get(d.lohnStorno)).toMatchObject({ durchgefuehrt: true, auftragCent: 100_000, kostenCent: 0, kostenUnvollstaendig: true });
+    expect(by.get(d.lohnKorrigiert)).toMatchObject({ durchgefuehrt: true, auftragCent: 100_000, kostenCent: 25_000, kostenUnvollstaendig: false });
+    // Gleich getProfitSummary (keine Werbung am Auftrag).
+    expect(Math.round((await getProfitSummary(d.lohnStorno)).costs.total * 100)).toBe(0);
+    expect(Math.round((await getProfitSummary(d.lohnKorrigiert)).costs.total * 100)).toBe(25_000);
+  });
+
+  it("(b) mehrere Unterhaltungen, Nachrichten, Versionen, Ausgaben, Lohnzeilen und Stufenwechsel vervielfachen nichts", async () => {
+    const { a, by } = await laden();
+    expect(a.auftraege.filter((x) => x.id === d.fanout)).toHaveLength(1);
+    // Früheste eingehende Mail über alle Unterhaltungen (Unterhaltung 2), ausgehende zählt nicht;
+    // Kanal aus der zuerst angelegten Unterhaltung (E-Mail).
+    expect(by.get(d.fanout)).toMatchObject({
+      herkunft: "check24", sicherheit: "vermutet", kanal: "mail",
+      qualifiziert: true, angebot: true, gewonnen: true, durchgefuehrt: true,
+      auftragCent: 200_000,
+      // Ausgaben 100 + 50 (Werbung 40 nicht), Lohn 300 + Auslage 20.
+      kostenCent: 47_000, kostenUnvollstaendig: false,
+    });
+    const profit = await getProfitSummary(d.fanout);
+    expect(Math.round(profit.costs.total * 100)).toBe(47_000 + 4_000);
+    const k = kennzahlen(a.auftraege.filter((x) => x.id === d.fanout));
+    expect(k).toMatchObject({ anfragen: 1, qualifiziert: 1, angebote: 1, auftraege: 1, umsatzCent: 200_000, kostenCent: 47_000, gewinnCent: 153_000 });
+  });
+
+  it("(c) Zeilen eines fremden Workspace mit unseren Deal-IDs wirken nicht", async () => {
+    const { by } = await laden();
+    // Fremde Kontaktart (bewerber) schließt nicht aus; fremder Verlauf, fremde Version, fremde Mail zählen nicht.
+    expect(by.get(d.scope)).toMatchObject({
+      herkunft: "unbekannt", sicherheit: "offen", kanal: null,
+      qualifiziert: false, angebot: false, gewonnen: false,
+    });
+    // Fremde Ausgabe und fremder Lohn (je 999 €) zählen nicht.
+    expect(by.get(d.scopeDurch)).toMatchObject({ durchgefuehrt: true, kostenCent: 10_000, kostenUnvollstaendig: false });
+  });
+
+  it("(d) Stufenwechsel auf einen Status eines anderen Status-Attributs macht kein Angebot", async () => {
+    const { by } = await laden();
+    expect(by.get(d.fremdAttr)).toMatchObject({ qualifiziert: false, angebot: false, gewonnen: false });
+  });
+
+  it("(e) Spam-Unterhaltungen bestimmen weder Herkunft noch Kanal", async () => {
+    const { by } = await laden();
+    expect(by.get(d.spam)).toMatchObject({ herkunft: "unbekannt", sicherheit: "offen", kanal: "mail" });
+  });
+
+  it("(f) Zwischenspeicher: ein Board-Laden je Workspace, Firmen und Workspaces bleiben getrennt", async () => {
+    const alle = await ladeUmsatzQuellen(ws, "30t", null, JETZT);
+    const nurA = await ladeUmsatzQuellen(ws, "30t", ocA, JETZT);
+    const nurB = await ladeUmsatzQuellen(ws, "90t", ocB, new Date(JETZT.getTime() + 5_000));
+    const ids = (x: { auftraege: { id: string }[] }) => new Set(x.auftraege.map((y) => y.id));
+    expect(ids(alle)).toEqual(new Set([d.lohnStorno, d.lohnKorrigiert, d.fanout, d.scope, d.scopeDurch, d.fremdAttr, d.spam]));
+    expect(ids(nurA)).toEqual(new Set([d.lohnStorno, d.lohnKorrigiert, d.scope, d.scopeDurch, d.spam]));
+    expect(ids(nurB)).toEqual(new Set([d.fanout, d.fremdAttr]));
+    expect(nurA.auftraege.every((x) => x.firmaId === ocA)).toBe(true);
+    expect(nurB.auftraege.every((x) => x.firmaId === ocB)).toBe(true);
+    // Drei Schlüssel, ein Board-Laden.
+    expect(held.boardGeladen).toEqual([ws]);
+
+    // Anderer Workspace im selben Zeitfenster: eigenes Laden, nur eigene Deals, keine Firmen von ws.
+    const fremd = await ladeUmsatzQuellen(wsX, "30t", null, JETZT);
+    expect(fremd.auftraege.map((x) => x.id)).toEqual([d.x]);
+    expect(fremd.firmen).toEqual([]);
+    expect(held.boardGeladen).toEqual([ws, wsX]);
+    // Und zurück: ws kommt weiter aus dem eigenen Eintrag.
+    const wieder = await ladeUmsatzQuellen(ws, "12m", null, JETZT);
+    expect(ids(wieder).has(d.x)).toBe(false);
+    expect(held.boardGeladen).toEqual([ws, wsX]);
+
+    // Nach Ablauf der Grunddaten wird das Board neu geladen.
+    await ladeUmsatzQuellen(ws, "jahr", null, new Date(JETZT.getTime() + 31_000));
+    expect(held.boardGeladen).toEqual([ws, wsX, ws]);
   });
 });
