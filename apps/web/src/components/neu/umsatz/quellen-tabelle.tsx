@@ -8,6 +8,7 @@ import {
   KANAL_LABEL,
   SICHERHEIT_LABEL,
   auftraegeDerHerkunft,
+  ohneLohn,
   type HerkunftSchluessel,
   type HerkunftZeile,
   type Kennzahlen,
@@ -16,7 +17,7 @@ import {
 } from "@/lib/umsatz-quellen";
 import {
   HERKUNFT_FARBE,
-  balkenBreite,
+  anteilBalken,
   euro,
   marken,
   prozentText,
@@ -32,8 +33,12 @@ interface Tipp {
   y: number;
 }
 
-function MarkeChip({ m, onTipp }: { m: Marke; onTipp: (t: Tipp | null) => void }) {
-  const id = useId();
+/**
+ * Marke in der Zeilenüberschrift. Die Erklärung steht nicht im `<th>` (sonst würde sie
+ * Teil des Zeilennamens), sondern versteckt unter der Tabelle; `beschreibungId` zeigt
+ * dorthin. Escape schließt den schwebenden Hinweis (siehe `QuellenTabelle`).
+ */
+function MarkeChip({ m, beschreibungId, onTipp }: { m: Marke; beschreibungId: string; onTipp: (t: Tipp | null) => void }) {
   const zeigen = (el: HTMLElement) => {
     const r = el.getBoundingClientRect();
     onTipp({ text: m.erklaerung, x: r.left + r.width / 2, y: r.bottom + 6 });
@@ -42,17 +47,15 @@ function MarkeChip({ m, onTipp }: { m: Marke; onTipp: (t: Tipp | null) => void }
     <span
       className="uq-marke"
       data-art={m.art}
+      role="note"
       tabIndex={0}
-      aria-describedby={id}
+      aria-describedby={beschreibungId}
       onMouseEnter={(e) => zeigen(e.currentTarget)}
       onMouseLeave={() => onTipp(null)}
       onFocus={(e) => zeigen(e.currentTarget)}
       onBlur={() => onTipp(null)}
     >
       {m.kurz}
-      <span id={id} className="uq-nur-vorlesen">
-        {m.erklaerung}
-      </span>
     </span>
   );
 }
@@ -98,11 +101,11 @@ function Auftraege({ liste, zeileMarken }: { liste: UqAuftrag[]; zeileMarken: Ma
               {a.stufe ?? "Ohne Stufe"} · angelegt {tagKurzText(a.angelegtTag)}
               {a.kanal ? ` · ${KANAL_LABEL[a.kanal]}` : ""}
             </span>
-            <span className="uq-auftrag-betrag">{a.auftragCent == null ? "kein Betrag" : euro(a.auftragCent)}</span>
+            <span className="uq-auftrag-betrag">{a.auftragCent == null ? "ohne Betrag" : euro(a.auftragCent)}</span>
             <span className="uq-sicherheit" data-sicherheit={a.sicherheit}>
               {SICHERHEIT_LABEL[a.sicherheit]}
             </span>
-            {a.kostenUnvollstaendig ? (
+            {ohneLohn(a) ? (
               <span className="uq-marke" data-art="kosten">
                 ohne Lohn
               </span>
@@ -136,7 +139,7 @@ export function QuellenTabelle({ zeilen, summe, quoteAlle, auftraege, quelle, on
   const basisId = useId();
   const [offen, setOffen] = useState<ReadonlySet<HerkunftSchluessel>>(new Set());
   const [tipp, setTipp] = useState<Tipp | null>(null);
-  const maxAnteil = Math.max(0, ...zeilen.map((z) => z.anteilProzent));
+  const balken = anteilBalken(zeilen);
 
   // Eine gewählte Herkunft zeigt gleich ihre Aufträge.
   useEffect(() => {
@@ -144,12 +147,22 @@ export function QuellenTabelle({ zeilen, summe, quoteAlle, auftraege, quelle, on
   }, [quelle]);
 
   // Der Hinweis steht fest im Fenster; beim Scrollen passt seine Lage nicht mehr.
+  // Escape schließt ihn, auch wenn er nur über der Maus steht.
   useEffect(() => {
     if (!tipp) return;
     const weg = () => setTipp(null);
+    const taste = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setTipp(null);
+    };
     window.addEventListener("scroll", weg, true);
-    return () => window.removeEventListener("scroll", weg, true);
+    window.addEventListener("keydown", taste);
+    return () => {
+      window.removeEventListener("scroll", weg, true);
+      window.removeEventListener("keydown", taste);
+    };
   }, [tipp]);
+
+  const markeId = (h: HerkunftSchluessel, m: Marke) => `${basisId}-${h}-${m.art}`;
 
   function umschalten(h: HerkunftSchluessel) {
     setOffen((s) => {
@@ -215,14 +228,14 @@ export function QuellenTabelle({ zeilen, summe, quoteAlle, auftraege, quelle, on
                           <span className="uq-quelle-name">{z.label}</span>
                         </button>
                         {zm.map((m) => (
-                          <MarkeChip key={m.art} m={m} onTipp={setTipp} />
+                          <MarkeChip key={m.art} m={m} beschreibungId={markeId(z.herkunft, m)} onTipp={setTipp} />
                         ))}
                       </span>
                     </th>
                     <td className="uq-t-anfragen">
                       <span className="uq-anteil">
                         <span className="uq-anteil-balken" aria-hidden="true">
-                          <span style={{ width: `${balkenBreite(z.anteilProzent, maxAnteil)}%`, background: HERKUNFT_FARBE[z.herkunft] }} />
+                          <span style={{ width: `${balken.get(z.herkunft) ?? 0}%`, background: HERKUNFT_FARBE[z.herkunft] }} />
                         </span>
                         <span className="uq-anteil-zahl">{zahl(z.anfragen)}</span>
                         <span className="uq-anteil-prozent">{prozentText(z.anteilProzent)}</span>
@@ -269,6 +282,15 @@ export function QuellenTabelle({ zeilen, summe, quoteAlle, auftraege, quelle, on
               </tfoot>
             ) : null}
           </table>
+        </div>
+        <div hidden>
+          {zeilen.flatMap((z) =>
+            marken(z).map((m) => (
+              <span key={markeId(z.herkunft, m)} id={markeId(z.herkunft, m)}>
+                {m.erklaerung}
+              </span>
+            )),
+          )}
         </div>
       </GlassPanel>
       {tipp ? (

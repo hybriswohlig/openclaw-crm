@@ -240,10 +240,64 @@ export function marken(k: Pick<Kennzahlen, "vermutet" | "kostenUnvollstaendig">)
     out.push({
       art: "kosten",
       kurz: `${zahl(n)} ohne Lohn`,
-      erklaerung: `Bei ${n === 1 ? "1 durchgeführten Auftrag" : `${zahl(n)} durchgeführten Aufträgen`} sind keine Personalkosten gebucht. Gewinn und Marge sind dort zu hoch.`,
+      erklaerung: `Bei ${n === 1 ? "1 durchgeführten Auftrag" : `${zahl(n)} durchgeführten Aufträgen`} sind keine Personalkosten gebucht. Gewinn und Marge sind dadurch zu hoch.`,
     });
   }
   return out;
+}
+
+// ── Kacheln ─────────────────────────────────────────────────────────────────
+
+/** „dazu 3 Aufträge ohne Betrag“, „dazu 1 Auftrag ohne Betrag“; ohne solche null. */
+export function ohneBetragText(n: number): string | null {
+  return n > 0 ? `dazu ${auftraegeText(n)} ohne Betrag` : null;
+}
+
+/** Vorwert unter der Kachel: „davor: 12“, bei „Dieses Jahr“ „Vorjahr: 12“. */
+export function davorText(zeitraum: Zeitraum, wert: string): string {
+  return `${zeitraum === "jahr" ? "Vorjahr" : "davor"}: ${wert}`;
+}
+
+/**
+ * Zeile unter dem Gewinn: ohne durchgeführten Auftrag „noch kein Auftrag durchgeführt“;
+ * sind die durchgeführten alle ohne Betrag, deren Anzahl; sonst Marge mit Vergleich,
+ * „Marge 23 % (+2 Punkte)“.
+ */
+export function gewinnZeile(
+  k: Pick<Kennzahlen, "durchgefuehrt" | "durchgefuehrtMitBetrag" | "durchgefuehrtOhneBetrag" | "margeProzent">,
+  marge: VergleichWert,
+  zeitraum: Zeitraum = ZEITRAUM_STANDARD,
+): string {
+  if (k.durchgefuehrt === 0) return "noch kein Auftrag durchgeführt";
+  if (k.durchgefuehrtMitBetrag === 0) {
+    const n = k.durchgefuehrtOhneBetrag;
+    return n === 1 ? "1 durchgeführter Auftrag noch ohne Betrag" : `${zahl(n)} durchgeführte Aufträge noch ohne Betrag`;
+  }
+  return `Marge ${prozentText(k.margeProzent)} (${vergleichAnzeige(marge, zeitraum).text})`;
+}
+
+// ── Fehler beim Laden ───────────────────────────────────────────────────────
+
+/**
+ * Meldung, wenn die API nicht antwortet: nie der rohe Text des Servers. `erneut`:
+ * ob „Erneut versuchen“ etwas bringen kann (bei fehlendem Recht oder abgelaufener
+ * Anmeldung nicht).
+ */
+export function ladeFehler(status: number): { text: string; erneut: boolean } {
+  if (status === 403) return { text: "Diese Seite sehen nur Admins.", erneut: false };
+  if (status === 401) return { text: "Du bist nicht mehr angemeldet. Lade die Seite neu.", erneut: false };
+  return { text: "Umsatz und Quellen konnten nicht geladen werden.", erneut: true };
+}
+
+/** Gewählte Herkunft ohne Anfrage im Zeitraum. */
+export function quelleLeerText(h: HerkunftSchluessel): string {
+  return `Für „${HERKUNFT_LABEL[h]}“ gibt es im Zeitraum keine Anfrage.`;
+}
+
+/** Balkenbreite (0 bis 100) je Herkunft: Anteil an den Anfragen gegen den größten Anteil der Zeilen. */
+export function anteilBalken(zeilen: readonly Pick<HerkunftZeile, "herkunft" | "anteilProzent">[]): Map<HerkunftSchluessel, number> {
+  const max = Math.max(0, ...zeilen.map((z) => z.anteilProzent));
+  return new Map(zeilen.map((z) => [z.herkunft, balkenBreite(z.anteilProzent, max)]));
 }
 
 export const WEB_HINWEIS = "Die Website-Statistik war gerade nicht erreichbar. Google Suche und Google Maps können deshalb fehlen.";

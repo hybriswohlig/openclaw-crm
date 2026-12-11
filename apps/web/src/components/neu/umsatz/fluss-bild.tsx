@@ -80,9 +80,11 @@ function Kasten({ kasten, schritt, k }: { kasten: FlussKasten; schritt: Trichter
       {schritt ? (
         <>
           <b className="uq-kasten-zahl">{zahl(schritt.zahl)}</b>
-          <span className="uq-kasten-zeile">
-            {prozentText(schritt.anteilProzent)} {schritt.bezug}
-          </span>
+          {schritt.anteilProzent != null ? (
+            <span className="uq-kasten-zeile">
+              {prozentText(schritt.anteilProzent)} {schritt.bezug}
+            </span>
+          ) : null}
         </>
       ) : (
         <UmsatzWerte k={k} />

@@ -29,6 +29,8 @@ import {
   adresseBauen,
   adresseLesen,
   apiAdresse,
+  ladeFehler,
+  quelleLeerText,
   quelleUmschalten,
   tagText,
   type UqAdresse,
@@ -143,26 +145,20 @@ export function UmsatzInhalt({
       <GlassPanel variant="panel" className="uq-block">
         <div className="uq-block-kopf">
           <h2>Umsatztrichter nach Quelle</h2>
-          {quelle ? (
-            <GlassButton size="sm" onClick={() => onQuelle(null)}>
-              Alle Quellen
-            </GlassButton>
-          ) : !leer ? (
-            <span className="uq-block-hilfe">Klick auf eine Quelle filtert die Seite</span>
-          ) : null}
+          {!quelle && !leer ? <span className="uq-block-hilfe">Klick auf eine Quelle filtert die Seite</span> : null}
         </div>
         {leer ? (
           <p className="uq-leer">Im Zeitraum wurde keine Anfrage angelegt.</p>
         ) : (
           <>
-            {quelleFehlt ? <p className="uq-leer">Aus {HERKUNFT_LABEL[quelle]} gab es im Zeitraum keine Anfrage.</p> : null}
+            {quelleFehlt ? <p className="uq-leer">{quelleLeerText(quelle)}</p> : null}
             <FlussBild zeilen={alle.fluss} kennzahlen={ansicht.kennzahlen} quelle={quelle} onQuelle={waehlen} />
           </>
         )}
         <p className="uq-regel">{REGEL_TEXT}</p>
       </GlassPanel>
 
-      {!leer ? (
+      {!leer && !quelleFehlt ? (
         <QuellenTabelle
           zeilen={ansicht.zeilen}
           summe={ansicht.summe}
@@ -182,7 +178,7 @@ export function UmsatzInhalt({
 
 type Zustand =
   | { art: "laden" }
-  | { art: "fehler"; meldung: string }
+  | { art: "fehler"; meldung: string; erneut: boolean }
   | { art: "fertig"; antwort: UmsatzQuellenAntwort; laedt: boolean };
 
 /**
@@ -211,7 +207,8 @@ export function UmsatzSeite() {
       // Firma aus einem alten Link gibt es nicht (mehr): alle Firmen.
       setAdresse((x) => ({ ...x, firma: null }));
     } else {
-      setZustand({ art: "fehler", meldung: r.status === 403 ? "Diese Seite sehen nur Admins." : r.message });
+      const f = ladeFehler(r.status);
+      setZustand({ art: "fehler", meldung: f.text, erneut: f.erneut });
     }
   }, []);
 
@@ -246,10 +243,12 @@ export function UmsatzSeite() {
 
       {zustand.art === "fehler" ? (
         <div className="uq-hinweis" role="alert">
-          <p>Umsatz und Quellen konnten nicht geladen werden. {zustand.meldung}</p>
-          <GlassButton size="sm" onClick={() => void laden(adresse)}>
-            Erneut versuchen
-          </GlassButton>
+          <p>{zustand.meldung}</p>
+          {zustand.erneut ? (
+            <GlassButton size="sm" onClick={() => void laden(adresse)}>
+              Erneut versuchen
+            </GlassButton>
+          ) : null}
         </div>
       ) : null}
 

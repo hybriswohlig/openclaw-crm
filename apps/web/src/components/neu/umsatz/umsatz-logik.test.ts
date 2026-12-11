@@ -8,13 +8,19 @@ import {
   WEB_HINWEIS,
   adresseBauen,
   adresseLesen,
+  anteilBalken,
   apiAdresse,
   balkenBreite,
   bandPfad,
+  davorText,
   euro,
   flussGeometrie,
+  gewinnZeile,
+  ladeFehler,
   marken,
+  ohneBetragText,
   prozentText,
+  quelleLeerText,
   quelleUmschalten,
   quoteTon,
   trichterSchritte,
@@ -72,7 +78,18 @@ describe("Text", () => {
   });
 
   it("keine Gedankenstriche und keine englischen Wörter in festen Texten", () => {
-    for (const t of [REGEL_TEXT, VERGLEICH_HINWEIS, WEB_HINWEIS, ...marken({ vermutet: 3, kostenUnvollstaendig: 1 }).flatMap((m) => [m.kurz, m.erklaerung])]) {
+    const feste = [
+      REGEL_TEXT,
+      VERGLEICH_HINWEIS,
+      WEB_HINWEIS,
+      ...marken({ vermutet: 3, kostenUnvollstaendig: 1 }).flatMap((m) => [m.kurz, m.erklaerung]),
+      ...[401, 403, 500, 0].map((s) => ladeFehler(s).text),
+      quelleLeerText("check24"),
+      ohneBetragText(2) ?? "",
+      gewinnZeile({ durchgefuehrt: 0, durchgefuehrtMitBetrag: 0, durchgefuehrtOhneBetrag: 0, margeProzent: null }, wert({})),
+      gewinnZeile({ durchgefuehrt: 2, durchgefuehrtMitBetrag: 0, durchgefuehrtOhneBetrag: 2, margeProzent: null }, wert({})),
+    ];
+    for (const t of feste) {
       expect(t).not.toMatch(/[–—]/);
       expect(t).not.toMatch(/\b(Conversion|Leads?|Revenue|Profit)\b/i);
     }
@@ -158,6 +175,82 @@ describe("kleine Hilfen", () => {
       ["kosten", "1 ohne Lohn"],
     ]);
     expect(m[1].erklaerung).toContain("1 durchgeführten Auftrag ");
+    expect(m[1].erklaerung).toContain("Gewinn und Marge sind dadurch zu hoch.");
+  });
+
+  it("Balken je Herkunft gegen den größten Anteil", () => {
+    const b = anteilBalken([
+      { herkunft: "google_maps", anteilProzent: 40 },
+      { herkunft: "check24", anteilProzent: 10 },
+      { herkunft: "tiktok", anteilProzent: 0 },
+    ]);
+    expect([...b]).toEqual([
+      ["google_maps", 100],
+      ["check24", 25],
+      ["tiktok", 0],
+    ]);
+    expect(anteilBalken([]).size).toBe(0);
+    expect(anteilBalken([{ herkunft: "website", anteilProzent: 0 }]).get("website")).toBe(0);
+  });
+});
+
+describe("Kacheln", () => {
+  it("ohne Betrag: Einzahl und Mehrzahl, nichts bei 0", () => {
+    expect(ohneBetragText(3)).toBe("dazu 3 Aufträge ohne Betrag");
+    expect(ohneBetragText(1)).toBe("dazu 1 Auftrag ohne Betrag");
+    expect(ohneBetragText(0)).toBeNull();
+  });
+
+  it("Vorwert mit Doppelpunkt, bei Dieses Jahr gegen das Vorjahr", () => {
+    expect(davorText("90t", "12")).toBe("davor: 12");
+    expect(davorText("jahr", "12")).toBe("Vorjahr: 12");
+  });
+
+  it("Gewinn: kein durchgeführter Auftrag, alle ohne Betrag, oder Marge mit Vergleich", () => {
+    const basis = { durchgefuehrt: 0, durchgefuehrtMitBetrag: 0, durchgefuehrtOhneBetrag: 0, margeProzent: null };
+    expect(gewinnZeile(basis, wert({}))).toBe("noch kein Auftrag durchgeführt");
+    expect(gewinnZeile({ ...basis, durchgefuehrt: 3, durchgefuehrtOhneBetrag: 3 }, wert({}))).toBe("3 durchgeführte Aufträge noch ohne Betrag");
+    expect(gewinnZeile({ ...basis, durchgefuehrt: 1, durchgefuehrtOhneBetrag: 1 }, wert({}))).toBe("1 durchgeführter Auftrag noch ohne Betrag");
+    const mit = { durchgefuehrt: 4, durchgefuehrtMitBetrag: 3, durchgefuehrtOhneBetrag: 1, margeProzent: 23 };
+    const punkte = (d: number) => wert({ art: "punkte", differenz: d, aenderungProzent: null, richtung: d > 0 ? "hoch" : d < 0 ? "runter" : "gleich" });
+    expect(gewinnZeile(mit, punkte(2))).toBe(`Marge ${prozentText(23)} (+2 Punkte)`);
+    expect(gewinnZeile(mit, punkte(0))).toBe(`Marge ${prozentText(23)} (gleich)`);
+    expect(gewinnZeile(mit, wert({ vorher: null, richtung: null, differenz: null, aenderungProzent: null, art: "punkte" }))).toBe(
+      `Marge ${prozentText(23)} (kein Vergleich)`,
+    );
+  });
+
+  it("Gewinn aus echten Kennzahlen: durchgeführt, aber ohne Betrag", () => {
+    const k = ansichtBauen(
+      {
+        auftraege: FIXTURE_EINE.auftraege.map((a) => (a.durchgefuehrt ? { ...a, auftragCent: null } : a)),
+        vorher: [],
+        werbekostenCent: 0,
+        vorherWerbekostenCent: 0,
+      },
+      null,
+    ).kennzahlen;
+    expect(k.durchgefuehrt).toBeGreaterThan(0);
+    expect(k.margeProzent).toBeNull();
+    expect(gewinnZeile(k, wert({}))).toMatch(/noch ohne Betrag$/);
+  });
+});
+
+describe("Fehler und leere Quelle", () => {
+  it("403 und 401 ohne Erneut-Knopf, sonst eigener Text mit Knopf", () => {
+    expect(ladeFehler(403)).toEqual({ text: "Diese Seite sehen nur Admins.", erneut: false });
+    expect(ladeFehler(401)).toEqual({ text: "Du bist nicht mehr angemeldet. Lade die Seite neu.", erneut: false });
+    for (const s of [0, 400, 404, 500, 503]) expect(ladeFehler(s)).toEqual({ text: "Umsatz und Quellen konnten nicht geladen werden.", erneut: true });
+  });
+
+  it("gewählte Herkunft ohne Anfrage, mit deutschen Anführungszeichen", () => {
+    expect(quelleLeerText("check24")).toBe("Für „Check24“ gibt es im Zeitraum keine Anfrage.");
+  });
+
+  it("gefiltert auf eine Herkunft ohne Anfrage: Kästen ohne Anteil", () => {
+    const a = ansichtBauen(FIXTURE_EINE, "tiktok");
+    expect(a.zeilen).toEqual([]);
+    expect(trichterSchritte(a.kennzahlen).every((s) => s.anteilProzent == null)).toBe(true);
   });
 });
 

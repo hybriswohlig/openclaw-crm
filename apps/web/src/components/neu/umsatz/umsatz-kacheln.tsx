@@ -1,7 +1,10 @@
 import type { UmsatzQuellenAnsicht, VergleichWert, Zeitraum } from "@/lib/umsatz-quellen";
 import {
   VERGLEICH_HINWEIS,
+  davorText,
   euro,
+  gewinnZeile,
+  ohneBetragText,
   prozentText,
   vergleichAnzeige,
   vergleichBezug,
@@ -17,9 +20,7 @@ function Vergleich({ v, davor, zeitraum }: { v: VergleichWert; davor: string; ze
         <span aria-hidden="true">{a.text}</span>
         <span className="uq-nur-vorlesen">{a.vorlesen}</span>
       </span>
-      <span className="uq-kachel-davor">
-        {zeitraum === "jahr" ? "Vorjahr" : "davor"} {davor}
-      </span>
+      <span className="uq-kachel-davor">{davorText(zeitraum, davor)}</span>
     </span>
   );
 }
@@ -80,16 +81,14 @@ export function UmsatzKacheln({ ansicht, zeitraum }: { ansicht: UmsatzQuellenAns
         <Kachel titel="Abschlussquote" wert={prozentText(k.abschlussquoteProzent)}>
           <Vergleich v={c.abschlussquoteProzent} davor={prozentText(v.abschlussquoteProzent)} zeitraum={zeitraum} />
         </Kachel>
-        <Kachel titel="Umsatz" wert={euro(k.umsatzCent)} zeilen={[k.ohneBetrag > 0 ? `+${zahl(k.ohneBetrag)} ohne Betrag` : null]}>
+        <Kachel titel="Umsatz" wert={euro(k.umsatzCent)} zeilen={[ohneBetragText(k.ohneBetrag)]}>
           <Vergleich v={c.umsatzCent} davor={euro(v.umsatzCent)} zeitraum={zeitraum} />
         </Kachel>
         <Kachel
           titel="Gewinn"
           wert={k.gewinnCent == null ? "–" : euro(k.gewinnCent)}
           negativ={k.gewinnCent != null && k.gewinnCent < 0}
-          zeilen={[
-            k.margeProzent == null ? "noch kein Auftrag durchgeführt" : `Marge ${prozentText(k.margeProzent)}, ${vergleichAnzeige(c.margeProzent, zeitraum).text}`,
-          ]}
+          zeilen={[gewinnZeile(k, c.margeProzent, zeitraum)]}
         >
           <Vergleich v={c.gewinnCent} davor={v.gewinnCent == null ? "–" : euro(v.gewinnCent)} zeitraum={zeitraum} />
         </Kachel>
