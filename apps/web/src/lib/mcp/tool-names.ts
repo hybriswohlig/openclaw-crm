@@ -118,6 +118,7 @@ export const CRM_TOOL_NAMES = [
   // ── AI agent ──────────────────────────────────────────────────────
   "crm_list_agent_drafts",
   "crm_get_agent_settings",
+  "crm_update_agent_settings",
   "crm_create_agent_draft",
   "crm_update_agent_draft",
   "crm_send_conversation_message",
@@ -402,7 +403,6 @@ export const LEGACY_DESCRIPTION_DRIFT = [
   "crm_list_members",
   "crm_list_notifications",
   "crm_list_operating_companies",
-  "crm_list_agent_drafts",
   "crm_get_agent_settings",
   "crm_api",
 ] as const;

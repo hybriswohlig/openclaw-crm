@@ -68,6 +68,8 @@ export type ActivityEventType =
   | "person.merge"
   | "person.unmerge"
   | "agent.action"
+  /** Daily KI follow-up switch only. payload { followupEnabled, previous }. */
+  | "agent.followup_enabled"
   | "portal.notification_sent"
   | "portal.notification_skipped"
   // Projekte & Operative Aufgaben (spec §10.1, plus project.member_role_changed

@@ -157,13 +157,15 @@ describe("MCP description parity", () => {
     );
   });
 
-  it("keeps the legacy description-drift list frozen at its 35 entries", () => {
+  it("keeps the legacy description-drift list frozen at its 34 entries", () => {
     // Same rule as WEB_ONLY_TOOL_NAMES: shrink it by rewriting the stdio
     // description to match, never grow it to silence a new mismatch.
     // Dropped from 42 to 40 by I8, then to 35 when Kontaktart made
     // crm_get_record, crm_create_record, crm_update_record,
     // crm_list_conversations and crm_update_conversation_status identical.
-    expect(LEGACY_DESCRIPTION_DRIFT).toHaveLength(35);
+    // crm_list_agent_drafts left the list when both registries got the
+    // workspace-wide list description.
+    expect(LEGACY_DESCRIPTION_DRIFT).toHaveLength(34);
   });
 
   it("fails when an exempted description pair has quietly started to agree (I8)", () => {
@@ -451,6 +453,39 @@ describe("calculation tools", () => {
     expect(CRM_TOOL_NAMES).toContain("crm_update_deal_quotation");
     expect(TOOLS_AT_GUARD_CREATION as readonly string[]).toContain("crm_update_deal_quotation");
     expect(MCP_MUTATING_TOOL_NAMES.has("crm_update_deal_quotation")).toBe(true);
+  });
+
+  it("lists workspace drafts and updates only the follow-up switch", () => {
+    const web = webRegistry();
+    const stdio = definitionDescriptions(STDIO_DEFS);
+    expect(CRM_TOOL_NAMES).toContain("crm_update_agent_settings");
+    expect(TOOLS_AT_GUARD_CREATION as readonly string[]).not.toContain("crm_update_agent_settings");
+    expect(WEB_ONLY_TOOL_NAMES as readonly string[]).not.toContain("crm_update_agent_settings");
+    expect(LEGACY_DESCRIPTION_DRIFT as readonly string[]).not.toContain("crm_list_agent_drafts");
+    expect(LEGACY_DESCRIPTION_DRIFT as readonly string[]).not.toContain("crm_update_agent_settings");
+    expect(MCP_READ_TOOL_NAMES.has("crm_list_agent_drafts")).toBe(true);
+    expect(MCP_MUTATING_TOOL_NAMES.has("crm_update_agent_settings")).toBe(true);
+    expect(MCP_READ_TOOL_NAMES.has("crm_update_agent_settings")).toBe(false);
+    for (const name of ["crm_list_agent_drafts", "crm_update_agent_settings"]) {
+      expect(stdio.get(name), name).toBe(web.get(name));
+    }
+    const list = web.get("crm_list_agent_drafts") ?? "";
+    expect(list).toContain("nachfass-bot");
+    expect(list).toContain("operatingCompanyRecordId");
+    expect(list).toContain("meta.nachfass.regel");
+    expect(list).toContain("notifyCustomer");
+    const update = web.get("crm_update_agent_settings") ?? "";
+    expect(update).toContain("followupEnabled");
+    expect(update).toContain("dryRun");
+    expect(update).toContain("firstContact");
+    expect(casePaths(DISPATCH).get("crm_list_agent_drafts")).toBe("/api/v1/agent-drafts");
+    expect(casePaths(STDIO_HANDLERS).get("crm_list_agent_drafts")).toBe("/api/v1/agent-drafts");
+    expect(casePaths(DISPATCH).get("crm_update_agent_settings")).toBe(
+      "/api/v1/agent-settings/followup"
+    );
+    expect(casePaths(STDIO_HANDLERS).get("crm_update_agent_settings")).toBe(
+      "/api/v1/agent-settings/followup"
+    );
   });
 
   it("prefixes crm_update_deal_quotation with the deprecation notice", () => {

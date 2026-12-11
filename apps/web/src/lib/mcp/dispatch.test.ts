@@ -237,6 +237,75 @@ describe("crm_update_agent_draft", () => {
   });
 });
 
+describe("crm_list_agent_drafts and crm_update_agent_settings", () => {
+  it("lists workspace drafts with filters and without requiring a conversation", async () => {
+    const { client, calls } = fakeClient();
+    await handleTool(client, "crm_list_agent_drafts", {});
+    expect(calls[0].path).toBe("/api/v1/agent-drafts");
+    expect(calls[0].options).toMatchObject({
+      query: { view: "list" },
+    });
+    const query = calls[0].options.query as Record<string, unknown>;
+    expect(query.conversationId).toBeUndefined();
+    expect(query).not.toHaveProperty("notifyCustomer");
+    expect(calls[0].options.method).toBeUndefined();
+    expect(calls[0].options.body).toBeUndefined();
+
+    await handleTool(client, "crm_list_agent_drafts", {
+      status: "pending",
+      source: "nachfass-bot",
+      messageClass: "followup",
+      dealRecordId: "deal-1",
+      conversationId: "conv-1",
+      operatingCompanyRecordId: "oc-kottke",
+      createdAfter: "2026-12-01T00:00:00.000Z",
+      limit: 10,
+      cursor: "abc",
+    });
+    expect(calls[1].options).toMatchObject({
+      query: {
+        view: "list",
+        status: "pending",
+        source: "nachfass-bot",
+        messageClass: "followup",
+        dealRecordId: "deal-1",
+        conversationId: "conv-1",
+        operatingCompanyRecordId: "oc-kottke",
+        createdAfter: "2026-12-01T00:00:00.000Z",
+        limit: 10,
+        cursor: "abc",
+      },
+    });
+  });
+
+  it("patches only followupEnabled and refuses every other setting", async () => {
+    const { client, calls } = fakeClient();
+    await handleTool(client, "crm_update_agent_settings", { followupEnabled: false });
+    expect(calls[0].path).toBe("/api/v1/agent-settings/followup");
+    expect(calls[0].options).toEqual({
+      method: "PATCH",
+      body: { followupEnabled: false },
+    });
+
+    const refused = await handleTool(client, "crm_update_agent_settings", {
+      followupEnabled: true,
+      dryRun: false,
+      enabled: true,
+      channels: ["whatsapp"],
+      firstContactEnabled: true,
+    });
+    expect(refused.isError).toBe(true);
+    expect(textOf(refused.content)).toContain("dryRun");
+    expect(textOf(refused.content)).toContain("firstContactEnabled");
+    expect(calls).toHaveLength(1);
+
+    const missing = await handleTool(client, "crm_update_agent_settings", {});
+    expect(missing.isError).toBe(true);
+    expect(textOf(missing.content)).toContain("followupEnabled");
+    expect(calls).toHaveLength(1);
+  });
+});
+
 describe("crm_send_baileys_message and inventory owners", () => {
   it("posts the opening send and the inventory patch", async () => {
     const { client, calls } = fakeClient();

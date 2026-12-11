@@ -80,6 +80,7 @@ Use the **custom domain** (`darioushkottke.online`), not the `*.vercel.app` alia
 | **Deals** | insights, lifecycle, profit, documents, quotation, payments |
 | **Finance** | overview, bookings, employees |
 | **Stats** | overview, pipeline, operations, team |
+| **Agent** | `crm_list_agent_drafts` lists workspace drafts (no conversation id required; filter by source `nachfass-bot`, Betriebsfirma, status). `crm_update_agent_settings` changes only `followupEnabled` for the daily follow-up cron and records who changed it. It cannot change dry-run, the master switch, channels or first contact, and it never sends. |
 | **Escape hatch** | `crm_api` — raw authenticated call to any `/api/…` path |
 
 ## Auth (pick one)
