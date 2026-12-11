@@ -13,7 +13,7 @@
 
 import { db } from "@/db";
 import { currencyAmount } from "@/lib/currency-value";
-import { and, desc, eq, gte, inArray } from "drizzle-orm";
+import { and, desc, eq, gte, ilike, inArray } from "drizzle-orm";
 import { records, recordValues } from "@/db/schema/records";
 import { attributes, objects, statuses } from "@/db/schema/objects";
 import { inboxConversations, inboxMessages } from "@/db/schema/inbox";
@@ -152,10 +152,20 @@ interface Attribution {
   how: "anfrage_nr" | "bestaetigt";
 }
 
-/** Website-Herkunft für eine Menge Leads (bestätigte Zuordnung vor Anfrage-Nr.). */
-export async function attributeDeals(workspaceId: string, dealIds: string[]): Promise<Map<string, Attribution>> {
+/**
+ * Website-Herkunft für eine Menge Leads (bestätigte Zuordnung vor Anfrage-Nr.).
+ * `signal` bricht die PostHog-Anfragen ab und verhindert weitere Schritte,
+ * sobald der Aufrufer nicht mehr wartet.
+ */
+export async function attributeDeals(
+  workspaceId: string,
+  dealIds: string[],
+  opts: { signal?: AbortSignal } = {},
+): Promise<Map<string, Attribution>> {
   const out = new Map<string, Attribution>();
+  const { signal } = opts;
   if (dealIds.length === 0 || !isPosthogConfigured()) return out;
+  signal?.throwIfAborted();
 
   // 1) Von Hand bestätigt oder gelöst (jeweils letztes Event gilt)
   const events = await db
@@ -178,15 +188,24 @@ export async function attributeDeals(workspaceId: string, dealIds: string[]): Pr
     if (e.type === "website.visit_linked" && did && SAFE_ID.test(did)) confirmed.set(e.recordId, did);
   }
 
-  // 2) Anfrage-Nr. aus eingehenden Nachrichten (nur Leads ohne Entscheidung von Hand)
+  // 2) Anfrage-Nr. aus eingehenden Nachrichten (nur Leads ohne Entscheidung von Hand).
+  // Nur Nachrichten laden, deren Text „Anfrage-Nr“ enthält (ILIKE, wie REF_PATTERN
+  // ohne Groß/klein); REF_PATTERN bleibt die genaue Prüfung.
   const open = dealIds.filter((id) => !decided.has(id));
   const refByDeal = new Map<string, string>();
   if (open.length) {
+    signal?.throwIfAborted();
     const msgs = await db
       .select({ dealId: inboxConversations.dealRecordId, body: inboxMessages.body })
       .from(inboxMessages)
       .innerJoin(inboxConversations, eq(inboxConversations.id, inboxMessages.conversationId))
-      .where(and(inArray(inboxConversations.dealRecordId, open), eq(inboxMessages.direction, "inbound")));
+      .where(
+        and(
+          inArray(inboxConversations.dealRecordId, open),
+          eq(inboxMessages.direction, "inbound"),
+          ilike(inboxMessages.body, "%Anfrage-Nr%")
+        )
+      );
     for (const m of msgs) {
       if (!m.dealId || refByDeal.has(m.dealId)) continue;
       const ref = extractVisitorRef(m.body);
@@ -198,13 +217,16 @@ export async function attributeDeals(workspaceId: string, dealIds: string[]): Pr
   const refs = [...new Set(refByDeal.values())].filter((r) => REF_PATTERN.test(`Anfrage-Nr. ${r}`));
   const dids = [...new Set(confirmed.values())];
   const rows: { key: string; did: string; quelle: string; site: string | null }[] = [];
+  signal?.throwIfAborted();
   if (refs.length) {
     const r = await hogql(
       `SELECT properties.besucher_ref, argMin(distinct_id, timestamp),
          argMin(coalesce(properties.erstquelle, properties.quelle), timestamp), argMin(properties.site, timestamp)
        FROM events WHERE properties.besucher_ref IN (${refs.map((x) => `'${x}'`).join(", ")})
          AND timestamp >= now() - INTERVAL 400 DAY
-       GROUP BY properties.besucher_ref`
+       GROUP BY properties.besucher_ref`,
+      {},
+      { signal }
     );
     for (const x of r) rows.push({ key: `ref:${str(x[0])}`, did: str(x[1]), quelle: str(x[2]) || "unbekannt", site: x[3] ? str(x[3]) : null });
   }
@@ -213,7 +235,9 @@ export async function attributeDeals(workspaceId: string, dealIds: string[]): Pr
       `SELECT distinct_id, argMin(coalesce(properties.erstquelle, properties.quelle), timestamp), argMin(properties.site, timestamp)
        FROM events WHERE distinct_id IN (${dids.map((x) => `'${x}'`).join(", ")})
          AND timestamp >= now() - INTERVAL 400 DAY
-       GROUP BY distinct_id`
+       GROUP BY distinct_id`,
+      {},
+      { signal }
     );
     for (const x of r) rows.push({ key: `did:${str(x[0])}`, did: str(x[0]), quelle: str(x[1]) || "unbekannt", site: x[2] ? str(x[2]) : null });
   }

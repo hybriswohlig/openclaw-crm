@@ -72,9 +72,14 @@ export type Row = unknown[];
 
 /**
  * HogQL-Abfrage. Werte aus Nutzereingaben immer über `values` übergeben
- * ({name} im Query), nie in den Query-Text einsetzen.
+ * ({name} im Query), nie in den Query-Text einsetzen. Mit `signal` lässt sich
+ * die Anfrage abbrechen (z. B. nach einem Zeitlimit des Aufrufers).
  */
-export async function hogql(query: string, values: Record<string, string | number> = {}): Promise<Row[]> {
+export async function hogql(
+  query: string,
+  values: Record<string, string | number> = {},
+  opts: { signal?: AbortSignal } = {},
+): Promise<Row[]> {
   const key = process.env.POSTHOG_PERSONAL_API_KEY;
   if (!key) throw new PosthogNotConfiguredError();
   const res = await fetch(`${POSTHOG_HOST}/api/projects/${POSTHOG_PROJECT_ID}/query/`, {
@@ -82,6 +87,7 @@ export async function hogql(query: string, values: Record<string, string | numbe
     headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
     body: JSON.stringify({ query: { kind: "HogQLQuery", query, values } }),
     cache: "no-store",
+    signal: opts.signal,
   });
   if (!res.ok) {
     const text = await res.text().catch(() => "");
