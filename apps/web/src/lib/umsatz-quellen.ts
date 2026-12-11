@@ -10,6 +10,7 @@
  * Die Oberfläche rechnet nichts selbst: alle Zahlen, Anteile, Quoten und
  * Vergleiche kommen aus diesen Funktionen.
  */
+import { sourceFromMovingLeadPayload } from "@/lib/deal-source";
 import type { StageCategory } from "@/lib/wartet";
 
 // ─── Herkunft, Sicherheit, Kanal ────────────────────────────────────────────
@@ -86,7 +87,7 @@ export type KanalTyp = "email" | "whatsapp" | "sms";
 export interface HerkunftEingabe {
   /** Titel der gewählten Option von `source_channel` (nicht die ID); null ohne Auswahl. */
   quelleTitel: string | null;
-  /** `moving_lead_payload.source`. */
+  /** `moving_lead_payload.source` (roh; erkannt über `herkunftAusPayload`). */
   payloadSource: string | null;
   /** `from_address` der ersten eingehenden Mail einer mit dem Auftrag verknüpften Unterhaltung (Kanal E-Mail). */
   ersteMailAbsender: string | null;
@@ -106,32 +107,35 @@ export interface HerkunftErgebnis {
 
 const norm = (v: string | null | undefined): string => (v ?? "").trim().toLowerCase();
 
-/** Titel von `source_channel` (klein, getrimmt) → Herkunft. WhatsApp und Telefon sind Kanäle, keine Herkunft. */
-const TITEL_HERKUNFT: Record<string, HerkunftSchluessel> = {
-  kleinanzeigen: "kleinanzeigen",
-  "immoscout24 / umzugsfirmen-check": "immoscout24",
-  immoscout24: "immoscout24",
-  empfehlung: "empfehlung",
-  "google-profil (gbp)": "google_maps",
-  "google maps": "google_maps",
-  "website-formular": "website",
-  website: "website",
-  sonstiges: "sonstiges",
-  "google suche": "google_suche",
-  "google ads": "google_ads",
-  "möbeltransport24": "moebeltransport24",
-  moebeltransport24: "moebeltransport24",
-  check24: "check24",
-  "11880": "elf880",
-  instagram: "instagram",
-  tiktok: "tiktok",
-};
+/**
+ * Titel von `source_channel` (klein, getrimmt) → Herkunft. WhatsApp und Telefon sind Kanäle, keine Herkunft.
+ * `Map` statt Objekt: Titel wie „constructor“ oder „__proto__“ dürfen nichts aus dem Prototyp treffen.
+ */
+const TITEL_HERKUNFT: ReadonlyMap<string, HerkunftSchluessel> = new Map<string, HerkunftSchluessel>([
+  ["kleinanzeigen", "kleinanzeigen"],
+  ["immoscout24 / umzugsfirmen-check", "immoscout24"],
+  ["immoscout24", "immoscout24"],
+  ["empfehlung", "empfehlung"],
+  ["google-profil (gbp)", "google_maps"],
+  ["google maps", "google_maps"],
+  ["website-formular", "website"],
+  ["website", "website"],
+  ["sonstiges", "sonstiges"],
+  ["google suche", "google_suche"],
+  ["google ads", "google_ads"],
+  ["möbeltransport24", "moebeltransport24"],
+  ["moebeltransport24", "moebeltransport24"],
+  ["check24", "check24"],
+  ["11880", "elf880"],
+  ["instagram", "instagram"],
+  ["tiktok", "tiktok"],
+]);
 
 /** Titel, die einen Kanal nennen und keine Herkunft. */
-const KANAL_TITEL: Record<string, Kanal> = {
-  whatsapp: "whatsapp",
-  telefon: "telefon",
-};
+const KANAL_TITEL: ReadonlyMap<string, Kanal> = new Map<string, Kanal>([
+  ["whatsapp", "whatsapp"],
+  ["telefon", "telefon"],
+]);
 
 /**
  * Herkunft aus dem Titel von `source_channel`. Unbekannte, nicht leere Titel
@@ -140,9 +144,27 @@ const KANAL_TITEL: Record<string, Kanal> = {
  */
 export function herkunftAusTitel(titel: string | null): HerkunftSchluessel | null {
   const t = norm(titel);
-  if (!t || t in KANAL_TITEL) return null;
-  return TITEL_HERKUNFT[t] ?? "sonstiges";
+  if (!t || KANAL_TITEL.has(t)) return null;
+  return TITEL_HERKUNFT.get(t) ?? "sonstiges";
 }
+
+/**
+ * Herkunft aus `moving_lead_payload.source` über die Erkenner aus
+ * `lib/deal-source.ts` (is24/umzugsfirmen-check, Google-Profil, Website-Varianten).
+ * Null, wenn der Wert nichts Eindeutiges sagt.
+ */
+export function herkunftAusPayload(source: string | null): HerkunftSchluessel | null {
+  if (!norm(source)) return null;
+  const titel = sourceFromMovingLeadPayload({ source });
+  return titel ? herkunftAusTitel(titel) : null;
+}
+
+/**
+ * Schwache Herkünfte: sagen nur „kam über die Website“ bzw. „etwas anderes“.
+ * Eine genauere Herkunft aus Payload, Mail oder Website-Zuordnung gewinnt gegen sie.
+ */
+const SCHWACH: ReadonlySet<HerkunftSchluessel> = new Set<HerkunftSchluessel>(["website", "sonstiges"]);
+const genau = (h: HerkunftSchluessel | null | undefined): h is HerkunftSchluessel => h != null && !SCHWACH.has(h);
 
 /** Absender-Domain → Herkunft (Domain selbst oder Unterdomain). */
 const MAIL_DOMAINS: readonly [string, HerkunftSchluessel][] = [
@@ -191,28 +213,34 @@ export function webHerkunftAusLabel(label: string | null | undefined): HerkunftS
 }
 
 /**
- * Herkunft eines Auftrags. Erster Treffer gewinnt:
+ * Herkunft eines Auftrags. Erst die genauen Treffer, erster gewinnt:
  *  1. `source_channel` (Titel), `belegt`. WhatsApp und Telefon: weiter.
- *  2. `moving_lead_payload.source` = immoscout24, `belegt`.
+ *  2. `moving_lead_payload.source` (Erkenner aus `deal-source.ts`), `belegt`.
  *  3. Absender-Domain der ersten eingehenden Mail, `vermutet`.
  *  3b. Website-Zuordnung (`webHerkunft`), `belegt`.
+ * Ergeben 1 bis 3 nur eine schwache Herkunft (`website`, `sonstiges`, auch
+ * eigene unbekannte Titel), zählt sie erst, wenn keine Quelle etwas Genaueres
+ * weiß; dann in derselben Reihenfolge. Eine Website-Herkunft aus der
+ * Formspree-Mail wird `belegt`, wenn die Website-Zuordnung den Besuch kennt.
  *  4. `source_channel` WhatsApp/Telefon oder erste Unterhaltung WhatsApp/SMS: `direkt`, `offen`.
  *  5. `unbekannt`, `offen`.
- * Ergibt 1 oder 3 nur `website` und kennt die Website-Zuordnung eine genauere
- * Herkunft (Google, Instagram, TikTok), gewinnt die genauere, `belegt`.
  */
 export function herkunftAbleiten(e: HerkunftEingabe): HerkunftErgebnis {
   const web = e.webHerkunft ?? null;
-  const genauer = (h: HerkunftSchluessel, s: Sicherheit): HerkunftErgebnis =>
-    h === "website" && web && web !== "website" ? { herkunft: web, sicherheit: "belegt" } : { herkunft: h, sicherheit: s };
-
   const ausTitel = herkunftAusTitel(e.quelleTitel);
-  if (ausTitel) return genauer(ausTitel, "belegt");
-  if (norm(e.payloadSource) === "immoscout24") return { herkunft: "immoscout24", sicherheit: "belegt" };
+  const ausPayload = herkunftAusPayload(e.payloadSource);
   const ausMail = herkunftAusMail(e.ersteMailAbsender);
-  if (ausMail) return genauer(ausMail, "vermutet");
+
+  if (genau(ausTitel)) return { herkunft: ausTitel, sicherheit: "belegt" };
+  if (genau(ausPayload)) return { herkunft: ausPayload, sicherheit: "belegt" };
+  if (genau(ausMail)) return { herkunft: ausMail, sicherheit: "vermutet" };
+  if (genau(web)) return { herkunft: web, sicherheit: "belegt" };
+
+  if (ausTitel) return { herkunft: ausTitel, sicherheit: "belegt" };
+  if (ausPayload) return { herkunft: ausPayload, sicherheit: "belegt" };
+  if (ausMail) return { herkunft: ausMail, sicherheit: web ? "belegt" : "vermutet" };
   if (web) return { herkunft: web, sicherheit: "belegt" };
-  if (norm(e.quelleTitel) in KANAL_TITEL || e.ersteUnterhaltungKanal === "whatsapp" || e.ersteUnterhaltungKanal === "sms") {
+  if (KANAL_TITEL.has(norm(e.quelleTitel)) || e.ersteUnterhaltungKanal === "whatsapp" || e.ersteUnterhaltungKanal === "sms") {
     return { herkunft: "direkt", sicherheit: "offen" };
   }
   return { herkunft: "unbekannt", sicherheit: "offen" };
@@ -220,12 +248,12 @@ export function herkunftAbleiten(e: HerkunftEingabe): HerkunftErgebnis {
 
 /**
  * Braucht dieser Auftrag die Website-Zuordnung überhaupt? Nur wenn die Herkunft
- * ohne sie `website`, `direkt` oder `unbekannt` wäre; sonst ändert sie nichts.
- * So fragt der Dienst PostHog nur für wenige Aufträge.
+ * ohne sie schwach (`website`, `sonstiges`), `direkt` oder `unbekannt` wäre;
+ * sonst ändert sie nichts. So fragt der Dienst PostHog nur für wenige Aufträge.
  */
 export function brauchtWebHerkunft(e: HerkunftEingabe): boolean {
   const ohne = herkunftAbleiten({ ...e, webHerkunft: null }).herkunft;
-  return ohne === "website" || ohne === "direkt" || ohne === "unbekannt";
+  return !genau(ohne) || ohne === "direkt" || ohne === "unbekannt";
 }
 
 /**
@@ -234,7 +262,8 @@ export function brauchtWebHerkunft(e: HerkunftEingabe): boolean {
  */
 export function kanalAbleiten(e: HerkunftEingabe): Kanal | null {
   const t = norm(e.quelleTitel);
-  if (t in KANAL_TITEL) return KANAL_TITEL[t];
+  const ausTitel = KANAL_TITEL.get(t);
+  if (ausTitel) return ausTitel;
   if (t === "website-formular") return "formular";
   switch (e.ersteUnterhaltungKanal) {
     case "whatsapp":
@@ -256,7 +285,11 @@ export const KATEGORIEN_DURCHGEFUEHRT: readonly StageCategory[] = ["done_unpaid"
 
 export interface StufenEingabe {
   kategorie: StageCategory | null;
-  /** `deal_calculations` oder eine Kalkulationsversion vorhanden. */
+  /**
+   * Eine Kalkulationsversion (`deal_calculation_versions`, jeder Status) ist
+   * vorhanden: jemand hat die Kalkulation geöffnet oder ein Angebot daraus
+   * gemacht. Der Maschinen-Zwischenspeicher `deal_calculations` zählt nicht.
+   */
   hatKalkulation: boolean;
   /** Besichtigungstermin eingetragen. */
   hatBesichtigung: boolean;
@@ -397,6 +430,8 @@ export interface Kennzahlen {
   umsatzCent: number;
   /** Gewonnene ohne Betrag (Stunden-KV ohne Rechnung, kein Angebot). */
   ohneBetrag: number;
+  /** Umsatz ÷ gewonnene Aufträge mit Betrag, auf ganze Cent gerundet; null ohne solche. */
+  schnittJeAuftragCent: number | null;
   /** Durchgeführte Aufträge (Kategorie done_unpaid/paid). */
   durchgefuehrt: number;
   /** Durchgeführte mit Betrag: nur sie gehen in Gewinn und Marge ein. */
@@ -433,6 +468,7 @@ export function kennzahlen(auftraege: readonly UqAuftragBasis[]): Kennzahlen {
     abschlussquoteProzent: null,
     umsatzCent: 0,
     ohneBetrag: 0,
+    schnittJeAuftragCent: null,
     durchgefuehrt: 0,
     durchgefuehrtMitBetrag: 0,
     durchgefuehrtUmsatzCent: 0,
@@ -463,6 +499,8 @@ export function kennzahlen(auftraege: readonly UqAuftragBasis[]): Kennzahlen {
     if (a.kostenUnvollstaendig) k.kostenUnvollstaendig += 1;
   }
   k.abschlussquoteProzent = prozent(k.auftraege, k.anfragen);
+  const mitBetrag = k.auftraege - k.ohneBetrag;
+  k.schnittJeAuftragCent = mitBetrag > 0 ? Math.round(k.umsatzCent / mitBetrag) : null;
   if (k.durchgefuehrtMitBetrag > 0) {
     k.gewinnCent = k.durchgefuehrtUmsatzCent - k.kostenCent;
     k.margeProzent = k.durchgefuehrtUmsatzCent !== 0 ? Math.round((k.gewinnCent / k.durchgefuehrtUmsatzCent) * 100) : null;

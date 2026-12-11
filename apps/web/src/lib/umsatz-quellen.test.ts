@@ -7,6 +7,7 @@ import {
   brauchtWebHerkunft,
   herkunftAbleiten,
   herkunftAusMail,
+  herkunftAusPayload,
   herkunftAusTitel,
   herkunftPruefen,
   jeHerkunft,
@@ -76,6 +77,28 @@ describe("Schritt 1: source_channel", () => {
   it("eigene, unbekannte Titel zählen als Sonstiges", () => {
     expect(ab({ quelleTitel: "Messe" })).toEqual({ herkunft: "sonstiges", sicherheit: "belegt" });
   });
+  it("Titel wie constructor oder __proto__ treffen nichts aus dem Objekt-Prototyp", () => {
+    for (const t of ["constructor", "__proto__", "toString", "hasOwnProperty", "valueOf"]) {
+      expect(herkunftAusTitel(t)).toBe("sonstiges");
+      expect(ab({ quelleTitel: t })).toEqual({ herkunft: "sonstiges", sicherheit: "belegt" });
+      expect(kanalAbleiten({ ...LEER, quelleTitel: t })).toBeNull();
+    }
+    expect(ab({ quelleTitel: "constructor", ersteUnterhaltungKanal: "whatsapp" })).toEqual({ herkunft: "sonstiges", sicherheit: "belegt" });
+  });
+  it("Sonstiges und eigene Titel sind schwach: Payload, Mail und Website-Zuordnung verfeinern", () => {
+    for (const t of ["Sonstiges", "Messe"]) {
+      expect(ab({ quelleTitel: t, webHerkunft: "google_ads" })).toEqual({ herkunft: "google_ads", sicherheit: "belegt" });
+      expect(ab({ quelleTitel: t, ersteMailAbsender: "a@check24.de" })).toEqual({ herkunft: "check24", sicherheit: "vermutet" });
+      expect(ab({ quelleTitel: t, payloadSource: "is24" })).toEqual({ herkunft: "immoscout24", sicherheit: "belegt" });
+      // Nur „Website“ aus Mail oder Web ist nicht genauer: der Titel bleibt.
+      expect(ab({ quelleTitel: t, ersteMailAbsender: "a@formspree.io", webHerkunft: "website" })).toEqual({ herkunft: "sonstiges", sicherheit: "belegt" });
+      expect(brauchtWebHerkunft({ ...LEER, quelleTitel: t })).toBe(true);
+    }
+  });
+  it("Website-Formular wird auch durch eine genaue Mail-Herkunft ersetzt (vermutet)", () => {
+    expect(ab({ quelleTitel: "Website-Formular", ersteMailAbsender: "a@check24.de" })).toEqual({ herkunft: "check24", sicherheit: "vermutet" });
+    expect(ab({ quelleTitel: "Website-Formular", ersteMailAbsender: "a@formspree.io" })).toEqual({ herkunft: "website", sicherheit: "belegt" });
+  });
   it("Titel schlägt Payload, Mail und WhatsApp-Unterhaltung", () => {
     expect(
       ab({ quelleTitel: "Empfehlung", payloadSource: "immoscout24", ersteMailAbsender: "x@mail.kleinanzeigen.de", ersteUnterhaltungKanal: "whatsapp" }),
@@ -95,8 +118,35 @@ describe("Schritt 2: moving_lead_payload.source", () => {
     });
     expect(ab({ payloadSource: " ImmoScout24 " }).herkunft).toBe("immoscout24");
   });
+  it("Erkenner aus deal-source: is24, umzugsfirmen-check, Google-Profil, Website", () => {
+    const faelle: [string, HerkunftSchluessel][] = [
+      ["immoscout24", "immoscout24"],
+      ["is24", "immoscout24"],
+      ["ImmobilienScout", "immoscout24"],
+      ["umzugsfirmen-check", "immoscout24"],
+      ["umzugsfirmen_check", "immoscout24"],
+      ["gbp", "google_maps"],
+      ["google-business-profile", "google_maps"],
+      ["website", "website"],
+      ["website_form", "website"],
+      ["kontaktformular", "website"],
+    ];
+    for (const [src, h] of faelle) {
+      expect(herkunftAusPayload(src)).toBe(h);
+      expect(ab({ payloadSource: src })).toEqual({ herkunft: h, sicherheit: "belegt" });
+    }
+  });
+  it("Website aus dem Payload ist schwach: Mail und Website-Zuordnung verfeinern", () => {
+    expect(ab({ payloadSource: "website", ersteMailAbsender: "a@check24.de" })).toEqual({ herkunft: "check24", sicherheit: "vermutet" });
+    expect(ab({ payloadSource: "webform", webHerkunft: "google_suche" })).toEqual({ herkunft: "google_suche", sicherheit: "belegt" });
+    expect(brauchtWebHerkunft({ ...LEER, payloadSource: "website" })).toBe(true);
+  });
   it("andere Werte zählen nicht", () => {
-    expect(ab({ payloadSource: "website" })).toEqual({ herkunft: "unbekannt", sicherheit: "offen" });
+    for (const src of ["api", "foo", "constructor", "", " "]) {
+      expect(herkunftAusPayload(src)).toBeNull();
+      expect(ab({ payloadSource: src })).toEqual({ herkunft: "unbekannt", sicherheit: "offen" });
+    }
+    expect(herkunftAusPayload(null)).toBeNull();
   });
 });
 
@@ -163,7 +213,10 @@ describe("Schritt 3b: Website-Zuordnung", () => {
       herkunft: "google_maps",
       sicherheit: "belegt",
     });
-    expect(ab({ ersteMailAbsender: "noreply@formspree.io", webHerkunft: "website" })).toEqual({ herkunft: "website", sicherheit: "vermutet" });
+  });
+  it("Formspree-Website wird belegt, wenn die Website-Zuordnung den Besuch kennt (auch ohne genauere Herkunft)", () => {
+    expect(ab({ ersteMailAbsender: "noreply@formspree.io", webHerkunft: "website" })).toEqual({ herkunft: "website", sicherheit: "belegt" });
+    expect(ab({ ersteMailAbsender: "noreply@formspree.io" })).toEqual({ herkunft: "website", sicherheit: "vermutet" });
   });
   it("brauchtWebHerkunft nur, wenn die Herkunft ohne sie website, direkt oder unbekannt wäre", () => {
     expect(brauchtWebHerkunft(LEER)).toBe(true);
@@ -293,7 +346,7 @@ describe("kennzahlen", () => {
   it("leere Kohorte", () => {
     expect(kennzahlen([])).toEqual({
       anfragen: 0, qualifiziert: 0, angebote: 0, auftraege: 0, abschlussquoteProzent: null, umsatzCent: 0, ohneBetrag: 0,
-      durchgefuehrt: 0, durchgefuehrtMitBetrag: 0, durchgefuehrtUmsatzCent: 0, kostenCent: 0, gewinnCent: null, margeProzent: null,
+      schnittJeAuftragCent: null, durchgefuehrt: 0, durchgefuehrtMitBetrag: 0, durchgefuehrtUmsatzCent: 0, kostenCent: 0, gewinnCent: null, margeProzent: null,
       kostenUnvollstaendig: 0, vermutet: 0, offen: 0,
     });
   });
@@ -316,6 +369,7 @@ describe("kennzahlen", () => {
       abschlussquoteProzent: 63,
       umsatzCent: 350_000,
       ohneBetrag: 2,
+      schnittJeAuftragCent: 116_667,
       durchgefuehrt: 3,
       durchgefuehrtMitBetrag: 2,
       durchgefuehrtUmsatzCent: 300_000,
@@ -333,6 +387,11 @@ describe("kennzahlen", () => {
   });
   it("Verlust ergibt negative Marge", () => {
     expect(kennzahlen([durch(10_000, 15_000)])).toMatchObject({ gewinnCent: -5_000, margeProzent: -50 });
+  });
+  it("Schnitt je Auftrag nur über gewonnene Aufträge mit Betrag", () => {
+    expect(kennzahlen([durch(100_000, 0), durch(200_000, 0), durch(null, 0), auftrag({ qualifiziert: true })]).schnittJeAuftragCent).toBe(150_000);
+    expect(kennzahlen([durch(null, 0)]).schnittJeAuftragCent).toBeNull();
+    expect(kennzahlen([auftrag()]).schnittJeAuftragCent).toBeNull();
   });
   it("nur Durchgeführte ohne Betrag: kein Gewinn", () => {
     expect(kennzahlen([durch(null, 5_000)])).toMatchObject({ durchgefuehrt: 1, gewinnCent: null, margeProzent: null, ohneBetrag: 1 });
