@@ -141,6 +141,9 @@ describe("MCP tools/list freshness", () => {
     expect(res.status).toBe(401);
     expect(res.headers.get("cache-control")).toContain("no-store");
     expect(res.headers.get("x-mcp-server-version")).toBe(MCP_SERVER_VERSION);
+    const challenge = res.headers.get("www-authenticate") ?? "";
+    expect(challenge).toContain("Bearer");
+    expect(challenge).not.toContain("resource_metadata");
     expect(registration.calls).toBe(0);
   });
 });

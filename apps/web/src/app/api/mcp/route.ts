@@ -92,13 +92,37 @@ function bearerToken(req: Request): string | undefined {
   return type?.toLowerCase() === "bearer" ? token : undefined;
 }
 
+/**
+ * mcp-handler appends resource_metadata to every 401. That URL tells Claude
+ * Duet to start OAuth against this host. Auth is a static Bearer key, so the
+ * challenge stays `Bearer` and the OAuth pointer is removed. Requests that
+ * already send `Authorization: Bearer oc_sk_…` never hit this branch.
+ */
+function withoutOAuthDiscovery(response: Response): Response {
+  const www = response.headers.get("www-authenticate");
+  if (!www?.includes("resource_metadata=")) return response;
+  const cleaned = www
+    .replace(/,?\s*resource_metadata="[^"]*"/g, "")
+    .replace(/,\s*,/g, ",")
+    .replace(/,\s*$/, "")
+    .trim();
+  const headers = new Headers(response.headers);
+  if (cleaned) headers.set("www-authenticate", cleaned);
+  else headers.delete("www-authenticate");
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
 async function handle(req: Request): Promise<Response> {
   const accept = req.headers.get("accept") ?? "";
   if (req.method === "GET" && accept.includes("text/event-stream")) {
     const auth = await verifyToken(req, bearerToken(req));
     if (auth) return toolsChangedStream(req.signal);
   }
-  return applyMcpCacheHeaders(await buildHandler(req)(req));
+  return applyMcpCacheHeaders(withoutOAuthDiscovery(await buildHandler(req)(req)));
 }
 
 export { handle as GET, handle as POST, handle as DELETE };
