@@ -416,24 +416,27 @@ export function flussGeometrie(eingabe: readonly FlussZeile[], breite: number): 
     });
   });
 
+  // Ein Band nur, wenn es an beiden Enden Breite hat: eine Stufe mit Anzahl 0 bekommt
+  // keinen Keil, der im Kasten zu einem Punkt zusammenläuft.
   const baender: FlussBand[] = [];
   zeilen.forEach((z, j) => {
     const q = quellen[j];
     const mitte = q.y + q.hoehe / 2;
     const d0 = dickePille(z.anfragen);
     const [o1, u1] = schlitze[0][j];
-    baender.push({
-      herkunft: z.herkunft,
-      nach: "qualifiziert",
-      d: bandPfad(pilleBreite, mitte - d0 / 2, mitte + d0 / 2, kaesten[0].x, o1, u1),
-      dickeAnfang: r1(d0),
-      dickeEnde: r1(u1 - o1),
-    });
+    if (d0 > 0 && u1 - o1 > 0) {
+      baender.push({
+        herkunft: z.herkunft,
+        nach: "qualifiziert",
+        d: bandPfad(pilleBreite, mitte - d0 / 2, mitte + d0 / 2, kaesten[0].x, o1, u1),
+        dickeAnfang: r1(d0),
+        dickeEnde: r1(u1 - o1),
+      });
+    }
     for (let i = 1; i < KASTEN_SCHRITTE.length; i++) {
       const [oa, ua] = schlitze[i - 1][j];
       const [ob, ub] = schlitze[i][j];
-      if (ua - oa <= 0) continue;
-      if (KASTEN_SCHRITTE[i] === "umsatz" && umsatzGesamt <= 0) continue;
+      if (ua - oa <= 0 || ub - ob <= 0) continue;
       const von = kaesten[i - 1];
       baender.push({
         herkunft: z.herkunft,

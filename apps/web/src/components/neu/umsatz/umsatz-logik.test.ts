@@ -221,12 +221,37 @@ describe("flussGeometrie", () => {
     expect(g.kaesten[0].hoehe).toBeGreaterThan(g.kaesten[2].hoehe);
   });
 
-  it("kleine Anzahlen bekommen die Mindestdicke, null bleibt null", () => {
-    const g = flussGeometrie([zeile("google_maps", 400, 300, 200, 100, 1000), zeile("elf880", 1, 0, 0, 0, 0)], 1000);
+  it("kleine Anzahlen bekommen die Mindestdicke", () => {
+    const g = flussGeometrie([zeile("google_maps", 400, 300, 200, 100, 1000), zeile("elf880", 1, 1, 0, 0, 0)], 1000);
     const elf = g.baender.filter((b) => b.herkunft === "elf880");
     expect(elf).toHaveLength(1);
     expect(elf[0].dickeAnfang).toBe(FLUSS.bandMin);
-    expect(elf[0].dickeEnde).toBe(0);
+    expect(elf[0].dickeEnde).toBe(FLUSS.bandMin);
+  });
+
+  it("Anzahl 0: kein Band in den nächsten Kasten, kein Keil", () => {
+    const g = flussGeometrie(
+      [
+        zeile("google_maps", 400, 300, 200, 100, 1000),
+        // Anfragen, aber keine qualifiziert: die Pille bleibt, ohne Band.
+        zeile("elf880", 1, 0, 0, 0, 0),
+        // Bis Angebote, dann Schluss.
+        zeile("check24", 20, 10, 5, 0, 0),
+        // Aufträge, aber alle ohne Betrag: kein Band in den Umsatz.
+        zeile("tiktok", 10, 8, 6, 4, 0),
+      ],
+      1000,
+    );
+    const nach = (h: string) => g.baender.filter((b) => b.herkunft === h).map((b) => b.nach);
+    expect(g.quellen.map((q) => q.herkunft)).toContain("elf880");
+    expect(nach("elf880")).toEqual([]);
+    expect(nach("check24")).toEqual(["qualifiziert", "angebote"]);
+    expect(nach("tiktok")).toEqual(["qualifiziert", "angebote", "auftraege"]);
+    expect(nach("google_maps")).toEqual(["qualifiziert", "angebote", "auftraege", "umsatz"]);
+    for (const b of g.baender) {
+      expect(b.dickeAnfang).toBeGreaterThan(0);
+      expect(b.dickeEnde).toBeGreaterThan(0);
+    }
   });
 
   it("Umsatz verteilt die Höhe des Auftragsstapels nach Umsatzanteil", () => {
