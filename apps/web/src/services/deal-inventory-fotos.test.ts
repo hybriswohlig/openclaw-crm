@@ -78,8 +78,32 @@ describe("fotosErkennen", () => {
     expect(aufruf.schemaHint).toContain('"items":[');
     expect(aufruf.schemaHint).toContain("volume_cbm_estimate");
     expect(aufruf.schemaHint).not.toContain("dimensions_estimate");
-    expect(r).toMatchObject({ ok: true, analyzed: 1, skipped: 0, analyzedIds: ["att-9"] });
+    expect(r).toMatchObject({ ok: true, analyzed: 1, skipped: 0, analyzedIds: ["att-9"], skippedIds: [] });
     expect(r.ok && r.items[0]).toMatchObject({ name: "Ecksofa", attachmentId: "att-9" });
+  });
+
+  it("schickt kein Roh-PDF an das Modell und nennt die Herkunft im Prompt", async () => {
+    mock.runAITask.mockResolvedValue({ ok: true, output: { items: [{ name: "Sofa", quantity: 1 }] } });
+    const r = await fotosErkennen("ws", [
+      { id: "pdf~p1", quellId: "pdf", fileName: "Wohnzimmer.pdf · Seite 1", mimeType: "image/jpeg", fileSize: 10, fileContent: "QUJD", label: "Wohnzimmer.pdf · Seite 1", seite: 1 },
+      { id: "pdf", fileName: "Wohnzimmer.pdf", mimeType: "application/pdf", fileSize: 99, fileContent: "JVBERi0" },
+    ], {});
+    const aufruf = mock.runAITask.mock.calls[0][0];
+    expect(aufruf.attachments).toEqual([{ filename: "foto-1.jpeg", mime: "image/jpeg", contentB64: "QUJD" }]);
+    expect(aufruf.prompt).toContain("Wohnzimmer.pdf · Seite 1");
+    expect(JSON.stringify(aufruf.attachments)).not.toContain("JVBERi0");
+    expect(r.ok && r.items[0]).toMatchObject({ attachmentId: "pdf" });
+    expect(r.ok && r.analyzedIds).toEqual(["pdf~p1", "pdf"]);
+  });
+
+  it("lässt Seiten über dem Lauf-Limit aus und nennt sie, der Anhang gilt erst danach als fertig", async () => {
+    mock.runAITask.mockResolvedValue({ ok: true, output: { items: [] } });
+    const seiten = [1, 2, 3].map((n) => ({
+      id: `pdf~p${n}`, quellId: "pdf", fileName: `a.pdf · Seite ${n}`, mimeType: "image/jpeg",
+      fileSize: 10, fileContent: "QUJD", label: `a.pdf · Seite ${n}`, seite: n,
+    }));
+    const r = await fotosErkennen("ws", seiten, { bilderJeBatch: 1, maxBatches: 1 });
+    expect(r).toMatchObject({ ok: true, analyzed: 1, skippedIds: ["pdf~p2", "pdf~p3"], analyzedIds: ["pdf~p1", "pdf"] });
   });
 
   it("Fehler der KI kommt als Fehler zurück", async () => {

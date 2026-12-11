@@ -100,7 +100,7 @@ export interface GrundlageAnsichtZeile {
 }
 
 export interface GrundlageAnsicht {
-  fotos: { id: string; url: string; treffer: { name: string; volumenCbm: number | null }[] }[];
+  fotos: { id: string; url: string; name?: string; treffer: { name: string; volumenCbm: number | null }[] }[];
   fotosGesamt: number;
   zeilen: GrundlageAnsichtZeile[];
   adressen: { beladen: string | null; entladen: string | null };
@@ -363,6 +363,10 @@ export interface InboxAnhangZeile {
   mimeType: string;
   createdAt: Date | string;
   fileName?: string;
+  /** Gesetzte Seite: die Zeile ist eine JPEG-Seite eines Kunden-PDFs. */
+  seite?: number | null;
+  /** Anhang-Id des PDFs, wenn `id` eine Seiten-Id ist. */
+  quellId?: string;
 }
 
 export interface AnsichtRest {
@@ -1019,13 +1023,22 @@ function grundlageAnsicht(v: VersionsZeile, rest: AnsichtRest): GrundlageAnsicht
   const bilder = rest.fotos
     .filter((f) => typeof f.mimeType === "string" && f.mimeType.toLowerCase().startsWith("image/"))
     .sort((a, b) => zeit(b.createdAt) - zeit(a.createdAt));
-  const fotos = bilder.slice(0, FOTOS_MAX).map((f) => ({
-    id: f.id,
-    url: `/api/v1/inbox/attachments/${f.id}/content`,
-    treffer: rest.inventar
-      .filter((i) => i.photoAttachmentId === f.id)
-      .map((i) => ({ name: i.name, volumenCbm: zahl(i.volumeCbmEstimate) })),
-  }));
+  const fotos = bilder.slice(0, FOTOS_MAX).map((f) => {
+    const quell = f.quellId ?? f.id;
+    const seite = f.seite ?? null;
+    return {
+      id: f.id,
+      url: seite != null
+        ? `/api/v1/inbox/attachments/${encodeURIComponent(quell)}/content?page=${seite}`
+        : `/api/v1/inbox/attachments/${f.id}/content`,
+      ...(seite != null && f.fileName ? { name: f.fileName } : {}),
+      treffer: seite != null && seite !== 1
+        ? []
+        : rest.inventar
+            .filter((i) => i.photoAttachmentId === quell)
+            .map((i) => ({ name: i.name, volumenCbm: zahl(i.volumeCbmEstimate) })),
+    };
+  });
 
   return {
     fotos,

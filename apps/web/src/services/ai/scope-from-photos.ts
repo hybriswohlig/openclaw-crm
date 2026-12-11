@@ -13,8 +13,10 @@
  */
 
 import { z } from "zod";
-import { and, desc, eq, inArray, like } from "drizzle-orm";
+import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { dealSurfacePhotoMessageMatch, listDealInternalPhotoFiles } from "@/services/deal-photos";
+import { pdfSeitenFuerIds } from "@/services/pdf-seiten-cache";
+import { auswahlAufloesen, istPdfMime, parseFotoId, zeilenErweitern } from "@/services/pdf-seiten";
 import { db } from "@/db";
 import { inboxMessageAttachments, inboxMessages } from "@/db/schema/inbox";
 import { objects, attributes } from "@/db/schema/objects";
@@ -130,6 +132,8 @@ export async function generateScopeFromPhotos(
   const { workspaceId, dealRecordId, attachmentIds } = input;
   if (attachmentIds.length === 0) return { ok: false, error: "NO_PHOTOS" };
 
+  const auswahl = auswahlAufloesen(attachmentIds);
+  const parentIds = [...auswahl.keys()];
   const rows = await db
     .select({
       id: inboxMessageAttachments.id,
@@ -144,21 +148,21 @@ export async function generateScopeFromPhotos(
       and(
         eq(inboxMessageAttachments.workspaceId, workspaceId),
         eq(inboxMessageAttachments.dealRecordId, dealRecordId),
-        inArray(inboxMessageAttachments.id, attachmentIds),
-        like(inboxMessageAttachments.mimeType, "image/%"),
+        inArray(inboxMessageAttachments.id, parentIds),
+        sql`(lower(split_part(${inboxMessageAttachments.mimeType}, ';', 1)) like 'image/%' or lower(split_part(${inboxMessageAttachments.mimeType}, ';', 1)) in ('application/pdf', 'application/x-pdf'))`,
         dealSurfacePhotoMessageMatch()
       )
     )
     .orderBy(desc(inboxMessageAttachments.createdAt));
 
   const found = new Set(rows.map((r) => r.id));
-  const missing = attachmentIds.filter((id) => !found.has(id));
+  const missing = parentIds.filter((id) => !found.has(id));
   const internalRows =
     missing.length > 0
       ? await listDealInternalPhotoFiles(workspaceId, dealRecordId, missing)
       : [];
 
-  // Preserve operator selection order where possible.
+  // Preserve operator selection order where possible. PDF pages replace the file.
   const byId = new Map<string, (typeof rows)[number]>(rows.map((r) => [r.id, r]));
   for (const row of internalRows) {
     byId.set(row.id, {
@@ -169,18 +173,23 @@ export async function generateScopeFromPhotos(
       fileContent: row.fileContent,
     });
   }
-  const ordered: ScopeImage[] = [];
+  const parents: (typeof rows)[number][] = [];
+  const gesehen = new Set<string>();
   for (const id of attachmentIds) {
-    const r = byId.get(id);
-    if (!r) continue;
-    ordered.push({
-      id: r.id,
-      fileName: r.fileName,
-      mimeType: r.mimeType,
-      fileSize: r.fileSize,
-      contentB64: r.fileContent,
-    });
+    const parent = parseFotoId(id).attachmentId;
+    if (gesehen.has(parent)) continue;
+    gesehen.add(parent);
+    const r = byId.get(parent);
+    if (r) parents.push(r);
   }
+  const seiten = await pdfSeitenFuerIds(parents.filter((r) => istPdfMime(r.mimeType)));
+  const ordered: ScopeImage[] = zeilenErweitern(parents, seiten, auswahl).map((z) => ({
+    id: z.id,
+    fileName: z.fileName,
+    mimeType: z.mimeType,
+    fileSize: z.fileSize,
+    contentB64: z.fileContent,
+  }));
   if (ordered.length === 0) return { ok: false, error: "NO_PHOTOS" };
 
   const allBatches = splitIntoBatches(ordered);

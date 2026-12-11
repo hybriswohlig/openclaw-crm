@@ -19,6 +19,7 @@ import { MAX_JSON_INLINE_BYTES, base64ByteLength } from "@/lib/attachment-conten
 const mocks = vi.hoisted(() => ({
   getAuthContext: vi.fn(),
   getAttachmentWithContent: vi.fn(),
+  pdfSeitenSicherstellen: vi.fn(async () => [] as { page: number; fileName: string; mimeType: string; fileSize: number; fileContent: string }[]),
 }));
 
 vi.mock("@/lib/api-utils", async (importOriginal) => {
@@ -28,6 +29,10 @@ vi.mock("@/lib/api-utils", async (importOriginal) => {
 
 vi.mock("@/services/inbox", () => ({
   getAttachmentWithContent: mocks.getAttachmentWithContent,
+}));
+
+vi.mock("@/services/pdf-seiten-cache", () => ({
+  pdfSeitenSicherstellen: mocks.pdfSeitenSicherstellen,
 }));
 
 // Imported after the mock declarations for readability; vitest hoists vi.mock
@@ -232,6 +237,45 @@ describe("GET /api/v1/inbox/attachments/[id]", () => {
     expect(Buffer.from(body.data.contentBase64, "base64").subarray(0, 5).toString()).toBe(
       "%PDF-"
     );
+    expect(body.data.pages).toBeUndefined();
+  });
+
+  it("returns JPEG pages for a PDF that is too large to inline raw", async () => {
+    const huge = "A".repeat(Math.ceil((MAX_JSON_INLINE_BYTES + 1024) / 3) * 4);
+    mocks.getAttachmentWithContent.mockResolvedValue(
+      attachmentRow({
+        fileName: "Wohnzimmer.pdf",
+        mimeType: "application/pdf",
+        fileSize: base64ByteLength(huge),
+        fileContent: huge,
+      })
+    );
+    mocks.pdfSeitenSicherstellen.mockResolvedValue([
+      {
+        page: 1,
+        fileName: "Wohnzimmer.pdf · Seite 1",
+        mimeType: "image/jpeg",
+        fileSize: JPEG.length,
+        fileContent: JPEG_BASE64,
+      },
+    ]);
+
+    const res = await callGet();
+    const body = await res.json();
+
+    expect(res.status).toBe(200);
+    expect(body.data.rawOmitted).toBe("too_large");
+    expect(body.data.contentBase64).toBe("");
+    expect(body.data.pages).toEqual([
+      {
+        page: 1,
+        fileName: "Wohnzimmer.pdf · Seite 1",
+        mimeType: "image/jpeg",
+        fileSize: JPEG.length,
+        contentBase64: JPEG_BASE64,
+      },
+    ]);
+    expect(body.data.contentBase64).not.toContain("JVBERi0");
   });
 
   it("refuses an over-size attachment with a JSON 413, not a platform HTML page", async () => {

@@ -20,6 +20,8 @@ import { AI_TASK_SLUGS } from "./ai/task-registry";
 import { emitEvent } from "./activity-events";
 import { kalkulationAnstossen } from "@/services/rechner/ausloeser";
 import { namesMatch } from "@/lib/inventar-namen";
+import { pdfSeitenFuerIds } from "./pdf-seiten-cache";
+import { auswahlAufloesen, istFotoQuelle, istPdfMime, zeilenErweitern } from "./pdf-seiten";
 
 const SIZE_CLASSES = ["klein", "mittel", "gross", "sperrig"] as const;
 const CONFIDENCES = ["hoch", "mittel", "niedrig"] as const;
@@ -280,6 +282,11 @@ export interface DealPhotoRow {
   mimeType: string;
   fileSize: number;
   fileContent: string;
+  /** Anhang-Id für die Inventar-FK, wenn `id` eine PDF-Seite (`anhang~pN`) ist. */
+  quellId?: string;
+  /** „Wohnzimmer.pdf · Seite 2“, nur bei gerasterten Seiten. */
+  label?: string;
+  seite?: number;
 }
 
 export async function loadDealInventoryPhotos(
@@ -287,6 +294,8 @@ export async function loadDealInventoryPhotos(
   dealRecordId: string,
   attachmentIds?: string[]
 ): Promise<DealPhotoRow[]> {
+  const auswahl = attachmentIds && attachmentIds.length > 0 ? auswahlAufloesen(attachmentIds) : null;
+  const ids = auswahl ? [...auswahl.keys()] : undefined;
   const rows = await db
     .select({
       id: inboxMessageAttachments.id,
@@ -302,13 +311,21 @@ export async function loadDealInventoryPhotos(
         eq(inboxMessageAttachments.workspaceId, workspaceId),
         eq(inboxMessageAttachments.dealRecordId, dealRecordId),
         eq(inboxMessages.direction, "inbound"),
-        ...(attachmentIds && attachmentIds.length > 0
-          ? [inArray(inboxMessageAttachments.id, attachmentIds)]
-          : [])
+        ...(ids && ids.length > 0 ? [inArray(inboxMessageAttachments.id, ids)] : [])
       )
     )
     .orderBy(desc(inboxMessageAttachments.createdAt));
-  return rows.filter((r) => r.mimeType.startsWith("image/"));
+  const seiten = await pdfSeitenFuerIds(rows.filter((r) => istPdfMime(r.mimeType)));
+  return zeilenErweitern(rows, seiten, auswahl).map((z) => ({
+    id: z.id,
+    quellId: z.quellId,
+    fileName: z.fileName,
+    mimeType: z.mimeType,
+    fileSize: z.fileSize,
+    fileContent: z.fileContent,
+    ...(z.label ? { label: z.label } : {}),
+    ...(z.seite != null ? { seite: z.seite } : {}),
+  }));
 }
 
 /** Bild-Attachment-IDs der übergebenen Nachrichten (für den Auto-Trigger im
@@ -330,7 +347,7 @@ export async function inventoryAttachmentIdsForMessages(
         inArray(inboxMessageAttachments.messageId, messageIds)
       )
     );
-  return rows.filter((r) => r.mimeType.startsWith("image/")).map((r) => r.id);
+  return rows.filter((r) => istFotoQuelle(r.mimeType)).map((r) => r.id);
 }
 
 export interface PhotoAnalysisResult {
@@ -340,8 +357,10 @@ export interface PhotoAnalysisResult {
   matched: number;
   added: number;
   error?: string;
-  /** Attachment-IDs der tatsächlich ausgewerteten Fotos. */
+  /** Attachment-IDs der tatsächlich ausgewerteten Fotos, plus fertige Eltern-PDFs. */
   analyzedIds?: string[];
+  /** Seiten, die in diesem Lauf nicht dran waren und neu vorgemerkt werden. */
+  skippedIds?: string[];
 }
 
 const BILD_ENDUNG = /^image\/([a-z0-9]+)$/i;
@@ -371,8 +390,37 @@ export function fotoZuordnen(photoFile: string | null | undefined, namen: readon
 export type ErkanntesFotoItem = z.infer<typeof PhotoItemSchema> & { attachmentId: string | null };
 
 export type FotoErkennung =
-  | { ok: true; items: ErkanntesFotoItem[]; analyzed: number; skipped: number; analyzedIds: string[] }
+  | { ok: true; items: ErkanntesFotoItem[]; analyzed: number; skipped: number; analyzedIds: string[]; skippedIds: string[] }
   | { ok: false; error: string; skipped: number };
+
+/**
+ * Eltern-Anhang mit in die erledigten Ids, sobald jede seiner Seiten entweder
+ * erkannt oder bewusst in `uebersprungen` liegt. Dann darf der offene Stapel
+ * des Roh-PDFs zu, und die restlichen Seiten sind eigene Warteschlangen-Ids.
+ */
+function elternWennVollstaendig(
+  fotos: readonly DealPhotoRow[],
+  erledigt: readonly string[],
+  uebersprungen: readonly string[] = [],
+): string[] {
+  const fertig = new Set(erledigt);
+  const spaeter = new Set(uebersprungen);
+  const jeEltern = new Map<string, string[]>();
+  for (const f of fotos) {
+    const eltern = f.quellId ?? f.id;
+    const liste = jeEltern.get(eltern) ?? [];
+    liste.push(f.id);
+    jeEltern.set(eltern, liste);
+  }
+  const out = [...erledigt];
+  for (const [eltern, ids] of jeEltern) {
+    const istSeite = ids.some((id) => id !== eltern);
+    const jedeVerrechnet = ids.every((id) => fertig.has(id) || spaeter.has(id));
+    const eineFertig = ids.some((id) => fertig.has(id));
+    if (istSeite && jedeVerrechnet && eineFertig) out.push(eltern);
+  }
+  return out;
+}
 
 /**
  * Nur die KI-Erkennung, ohne Schreiben: der Foto-Cron lässt mehrere Fotos
@@ -382,15 +430,20 @@ export type FotoErkennung =
 export async function fotosErkennen(
   workspaceId: string,
   photos: readonly DealPhotoRow[],
-  opts: { background?: boolean }
+  opts: { background?: boolean; bilderJeBatch?: number; maxBatches?: number }
 ): Promise<FotoErkennung> {
-  // Batches schneiden: ≤6 Bilder und ≤8 MB je Batch.
+  // Roh-PDFs nie an das Modell, auch wenn ein Aufrufer das Expandieren vergessen hat.
+  const bilder = photos.filter((p) => !istPdfMime(p.mimeType));
+  if (bilder.length === 0) return { ok: false, error: "keine Kundenfotos am Lead", skipped: 0 };
+  const jeBatch = opts.bilderJeBatch ?? MAX_IMAGES_PER_BATCH;
+  const maxLaeufe = opts.maxBatches ?? MAX_BATCHES_PER_RUN;
+  // Batches schneiden: ≤6 Bilder und ≤8 MB je Batch (der Cron enger, wegen 300 s).
   const batches: DealPhotoRow[][] = [];
   let current: DealPhotoRow[] = [];
   let currentBytes = 0;
-  for (const p of photos) {
+  for (const p of bilder) {
     if (
-      current.length >= MAX_IMAGES_PER_BATCH ||
+      current.length >= jeBatch ||
       (current.length > 0 && currentBytes + p.fileSize > MAX_BYTES_PER_BATCH)
     ) {
       batches.push(current);
@@ -402,17 +455,20 @@ export async function fotosErkennen(
   }
   if (current.length > 0) batches.push(current);
 
-  const runBatches = batches.slice(0, MAX_BATCHES_PER_RUN);
-  const skipped = batches.slice(MAX_BATCHES_PER_RUN).reduce((n, b) => n + b.length, 0);
+  const runBatches = batches.slice(0, maxLaeufe);
+  const zurueck = batches.slice(maxLaeufe).flat();
+  const skipped = zurueck.length;
 
   // Sequenziell — nie parallel gegen den VPS (MemoryMax 3G).
   const photoItems: ErkanntesFotoItem[] = [];
   const analyzedIds: string[] = [];
   let analyzed = 0;
-  for (const batch of runBatches) {
+  let naechster = 0;
+  for (; naechster < runBatches.length; naechster++) {
+    const batch = runBatches[naechster]!;
     const namen = fotoDateinamen(batch);
-    const ids = batch.map((p) => p.id);
-    const fileList = batch.map((p, i) => `- ${namen[i]} (${p.mimeType})`).join("\n");
+    const fk = batch.map((p) => p.quellId ?? p.id);
+    const fileList = batch.map((p, i) => `- ${namen[i]} (${p.mimeType}${p.label ? `, ${p.label}` : ""})`).join("\n");
     const result = await runAITask({
       workspaceId,
       taskSlug: AI_TASK_SLUGS.DEAL_INVENTORY_FROM_PHOTOS,
@@ -429,11 +485,11 @@ export async function fotosErkennen(
     });
     if (!result.ok) {
       // Batch-Fehler beendet den Lauf, bereits analysierte Batches zählen.
-      if (analyzed === 0) return { ok: false, error: result.error, skipped };
+      if (analyzed === 0) return { ok: false, error: result.error, skipped: zurueck.length };
       break;
     }
     analyzed += batch.length;
-    analyzedIds.push(...ids);
+    analyzedIds.push(...batch.map((p) => p.id));
     // Batch-übergreifende Duplikate zusammenfassen (max quantity gewinnt).
     for (const item of result.output.items) {
       const dup = photoItems.find((p) => namesMatch(p.name, item.name));
@@ -443,11 +499,19 @@ export async function fotosErkennen(
           dup.dimensions_estimate = item.dimensions_estimate;
         }
       } else {
-        photoItems.push({ ...item, attachmentId: fotoZuordnen(item.photo_file, namen, ids) });
+        photoItems.push({ ...item, attachmentId: fotoZuordnen(item.photo_file, namen, fk) });
       }
     }
   }
-  return { ok: true, items: photoItems, analyzed, skipped, analyzedIds };
+  const skippedIds = [...runBatches.slice(naechster).flat(), ...zurueck].map((p) => p.id);
+  return {
+    ok: true,
+    items: photoItems,
+    analyzed,
+    skipped: skippedIds.length,
+    analyzedIds: elternWennVollstaendig(bilder, analyzedIds, skippedIds),
+    skippedIds,
+  };
 }
 
 function groesseresVolumen(alt: string | null, neu: number | null | undefined): string | null {
@@ -549,7 +613,12 @@ export async function analyzeInventoryPhotos(
       error: "keine Kundenfotos am Lead",
     };
   }
-  const erkannt = await fotosErkennen(workspaceId, photos, { background: opts.background });
+  const hatSeiten = photos.some((p) => p.seite != null);
+  const erkannt = await fotosErkennen(workspaceId, photos, {
+    background: opts.background,
+    // PDF-Seiten einzeln: ein Stapel aus sechs Seiten sprengt die 300 s.
+    ...(hatSeiten ? { bilderJeBatch: 1, maxBatches: 2 } : {}),
+  });
   if (!erkannt.ok) {
     return {
       dealRecordId, photosAnalyzed: 0, photosSkipped: erkannt.skipped, matched: 0, added: 0,
@@ -558,5 +627,13 @@ export async function analyzeInventoryPhotos(
   }
   const { matched, added } = await fotoItemsUebernehmen(workspaceId, dealRecordId, erkannt.items, erkannt);
   if (matched + added > 0) kalkulationAnstossen(workspaceId, dealRecordId);
-  return { dealRecordId, photosAnalyzed: erkannt.analyzed, photosSkipped: erkannt.skipped, matched, added, analyzedIds: erkannt.analyzedIds };
+  return {
+    dealRecordId,
+    photosAnalyzed: erkannt.analyzed,
+    photosSkipped: erkannt.skipped,
+    matched,
+    added,
+    analyzedIds: erkannt.analyzedIds,
+    skippedIds: erkannt.skippedIds,
+  };
 }

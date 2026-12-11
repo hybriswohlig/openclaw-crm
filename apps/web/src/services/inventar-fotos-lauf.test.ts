@@ -101,7 +101,7 @@ describe("fotosAbarbeiten", () => {
 
   it("erkennt gleichzeitig, übernimmt je Lead nacheinander, rechnet einmal je Lead", async () => {
     mock.selects = [[stapel(1, "d1"), stapel(2, "d1"), stapel(3, "d2")], []];
-    mock.erkennen.mockImplementation(async () => ({ ok: true, items: [{ name: "Sofa" }], analyzed: 1, skipped: 0 }));
+    mock.erkennen.mockImplementation(async () => ({ ok: true, items: [{ name: "Sofa" }], analyzed: 1, skipped: 0, skippedIds: [] }));
     const aktiv = new Map<string, number>();
     let ueberlappt = false;
     mock.uebernehmen.mockImplementation(async (_ws: string, deal: string) => {
@@ -152,7 +152,7 @@ describe("fotosAbarbeiten", () => {
 
   it("Datenbankfehler bei einem Foto hält die anderen und die Kalkulation nicht auf", async () => {
     mock.selects = [[stapel(1, "d1"), stapel(2, "d2")], []];
-    mock.erkennen.mockResolvedValue({ ok: true, items: [{ name: "Sofa" }], analyzed: 1, skipped: 0 });
+    mock.erkennen.mockResolvedValue({ ok: true, items: [{ name: "Sofa" }], analyzed: 1, skipped: 0, skippedIds: [] });
     mock.uebernehmen.mockResolvedValue({ matched: 0, added: 1 });
     mock.insertFehler = (v) => v.eventType === "fotos_erledigt" && (v.payload as { bezug?: number }).bezug === 1;
 
@@ -174,7 +174,7 @@ describe("fotosEinsammeln", () => {
     mock.stufeLesen.mockReset();
     mock.stufeLesen.mockImplementation(async (_objekt: string, deal: string) => mock.stufen[deal] ?? null);
     mock.erkennen.mockReset();
-    mock.erkennen.mockResolvedValue({ ok: true, items: [{ name: "Sofa" }], analyzed: 1, skipped: 0 });
+    mock.erkennen.mockResolvedValue({ ok: true, items: [{ name: "Sofa" }], analyzed: 1, skipped: 0, skippedIds: [] });
     mock.uebernehmen.mockReset();
     mock.uebernehmen.mockResolvedValue({ matched: 0, added: 1 });
     mock.kalkulation.mockReset();
@@ -292,7 +292,7 @@ describe("fotosManuellAusgewertet", () => {
 
     // Der nächste Cron-Lauf erkennt Stapel 7 nicht mehr, Stapel 8 schon.
     mock.erkennen.mockReset();
-    mock.erkennen.mockResolvedValue({ ok: true, items: [{ name: "Sofa" }], analyzed: 1, skipped: 0 });
+    mock.erkennen.mockResolvedValue({ ok: true, items: [{ name: "Sofa" }], analyzed: 1, skipped: 0, skippedIds: [] });
     mock.uebernehmen.mockResolvedValue({ matched: 0, added: 1 });
     mock.selects = [
       [stapel(7, "d1"), stapel(8, "d1")],

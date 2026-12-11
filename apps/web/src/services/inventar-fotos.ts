@@ -20,7 +20,7 @@
  * 30.09. blieben so ohne Fotoanalyse, 10 davon pausiert; Umzugsgut leer, KV falsch.
  */
 import { createHash } from "node:crypto";
-import { and, desc, eq, gt, gte, inArray, isNotNull, like, lte, sql } from "drizzle-orm";
+import { and, desc, eq, gt, gte, inArray, isNotNull, lte, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { agentEvents } from "@/db/schema/agent";
 import { dealNumbers } from "@/db/schema/financial";
@@ -29,6 +29,7 @@ import { attributes } from "@/db/schema/objects";
 import { recordValues } from "@/db/schema/records";
 import { getAdvancedStageIds, getDealStageId } from "./agent/agent-shared";
 import { fotoItemsUebernehmen, fotosErkennen, loadDealInventoryPhotos } from "./deal-inventory";
+import { istFotoQuelle } from "./pdf-seiten";
 import { sendeAnInterne } from "./intern/intern-senden";
 import { getObjectBySlug } from "./objects";
 import { kalkulationAnstossen } from "./rechner/ausloeser";
@@ -384,7 +385,7 @@ export function einsammelPlan(input: {
   const gruppen = new Map<string, EinsammelGruppe>();
   for (const k of input.kandidaten) {
     const alter = input.jetzt.getTime() - k.createdAt.getTime();
-    if (!k.dealRecordId || !k.mimeType.startsWith("image/") || k.fileSize < MIN_FOTO_BYTES) continue;
+    if (!k.dealRecordId || !istFotoQuelle(k.mimeType) || k.fileSize < MIN_FOTO_BYTES) continue;
     if (alter < EINSAMMELN_AB_MS || alter >= FENSTER_MS) continue;
     if (k.stufe && input.fortgeschritten.has(k.stufe)) continue;
     const schluessel = `${k.workspaceId}:${k.dealRecordId}:${k.conversationId}`;
@@ -431,7 +432,7 @@ export function einsammelAbfrage(jetzt: Date) {
         eq(inboxMessages.direction, "inbound"),
         eq(inboxConversations.lane, "lead"),
         isNotNull(a.dealRecordId),
-        like(a.mimeType, "image/%"),
+        sql`(lower(split_part(${a.mimeType}, ';', 1)) like 'image/%' or lower(split_part(${a.mimeType}, ';', 1)) in ('application/pdf', 'application/x-pdf'))`,
         gte(a.fileSize, MIN_FOTO_BYTES),
         gt(a.createdAt, new Date(jetzt.getTime() - FENSTER_MS)),
         lte(a.createdAt, new Date(jetzt.getTime() - EINSAMMELN_AB_MS)),
@@ -651,9 +652,15 @@ export async function fotosAbarbeiten(jetzt = new Date()): Promise<Ergebnis[]> {
         // Nicht background: die Hintergrundspur des VPS hat einen Platz, vier
         // Fotos warteten aufeinander bis über die 290 s des Abrufs. Gemessen:
         // vier Grok-Fotojobs lassen die CPU zu 75 bis 94 % frei.
-        : await fotosErkennen(stapel.workspaceId, fotos, {});
+        // Eine Seite je Aufruf, höchstens zwei je Stapel: zwei Fotos brauchten
+        // bis 281 s. Weitere PDF-Seiten kommen als eigene Stapel wieder.
+        : await fotosErkennen(stapel.workspaceId, fotos, { bilderJeBatch: 1, maxBatches: 2 });
       if (!erkannt.ok) fehler = erkannt.error;
       else {
+        const rest = erkannt.skippedIds ?? [];
+        if (rest.length > 0) {
+          await fotosVormerken(stapel.workspaceId, dealRecordId, null, rest);
+        }
         const u = await nacheinander(dealRecordId, () => fotoItemsUebernehmen(stapel.workspaceId, dealRecordId, erkannt.items, erkannt));
         r = { analysiert: erkannt.analyzed, zugeordnet: u.matched, neu: u.added };
         if (u.matched + u.added > 0) geaendert.set(dealRecordId, stapel.workspaceId);

@@ -34,7 +34,7 @@ export function FotoDialog({
     <GlassDialog open onOpenChange={(offen) => !offen && onSchliessen()}>
       <GlassDialogContent container={portalZiel} closeLabel="Schließen" className="kalk-foto-dialog">
         <GlassDialogTitle className="akte-dialog-titel">
-          Foto {nummer} von {gesamt}
+          Foto {nummer} von {gesamt}{foto.name ? ` · ${foto.name}` : ""}
         </GlassDialogTitle>
         <img src={foto.url} alt={foto.treffer.length > 0 ? foto.treffer.map(trefferText).join(", ") : `Foto ${nummer}`} />
         {foto.treffer.length > 0 ? (

@@ -190,6 +190,7 @@ export async function handleTool(
  * because a silent "no image" is what sent agents back to crm_api last time.
  */
 function attachmentContent(payload: AttachmentPayload, args: Args): ToolContent[] {
+  if (payload.pages && payload.pages.length > 0) return pdfSeitenInhalt(payload, args);
   const format = str(args.format || "image").toLowerCase();
   const maxBytes = resolveMaxBytes(num(args.maxBytes));
   const byteLength = base64ByteLength(payload.contentBase64);
@@ -269,6 +270,82 @@ function attachmentContent(payload: AttachmentPayload, args: Args): ToolContent[
       data: payload.contentBase64,
       mimeType: normaliseImageMime(payload.mimeType),
     });
+  }
+  return content;
+}
+
+/**
+ * PDF-Seiten als JPEG-Blöcke. Das Roh-PDF wird nie ein Bildblock: ein
+ * `application/pdf` darin lässt den ganzen Tool-Aufruf beim Client scheitern.
+ */
+function pdfSeitenInhalt(payload: AttachmentPayload, args: Args): ToolContent[] {
+  const format = str(args.format || "image").toLowerCase();
+  const maxBytes = resolveMaxBytes(num(args.maxBytes));
+  const wantImage = format !== "base64";
+  const wantBase64 = format === "base64" || format === "both";
+  const pages = payload.pages ?? [];
+  let used = 0;
+  const kept = [];
+  for (const page of pages) {
+    if (!isRenderableImage(page.mimeType)) continue;
+    const n = base64ByteLength(page.contentBase64);
+    if (n <= 0 || used + n > maxBytes) continue;
+    used += n;
+    kept.push(page);
+  }
+  const meta: Record<string, unknown> = {
+    id: payload.id,
+    fileName: payload.fileName,
+    mimeType: payload.mimeType,
+    fileSize: payload.fileSize,
+    isImage: false,
+    pageCount: pages.length,
+    pages: kept.map((p) => ({
+      page: p.page,
+      fileName: p.fileName,
+      mimeType: normaliseImageMime(p.mimeType),
+      fileSize: p.fileSize,
+      ...(wantBase64 ? { contentBase64: p.contentBase64 } : {}),
+    })),
+    conversationId: payload.conversationId,
+    messageId: payload.messageId,
+    dealRecordId: payload.dealRecordId,
+    createdAt: payload.createdAt,
+  };
+  if (payload.rawOmitted) meta.rawOmitted = payload.rawOmitted;
+  const dropped = pages.length - kept.length + (payload.pagesOmitted ?? 0);
+  if (dropped > 0) meta.pagesOmitted = dropped;
+  if (kept.length === 0) {
+    meta.contentDelivery = "omitted_too_large";
+    meta.hint =
+      `No rendered PDF page fit the ${maxBytes}-byte budget. Fetch one page with ` +
+      `GET /api/v1/inbox/attachments/${payload.id}/content?page=1`;
+  } else if (wantImage && wantBase64) {
+    meta.contentDelivery = "image_block+base64";
+    meta.hint =
+      "Each image content block is one rasterized PDF page, in order. The same " +
+      "JPEG bytes are in pages[].contentBase64. The raw PDF is not an image.";
+  } else if (wantImage) {
+    meta.contentDelivery = "image_block";
+    meta.hint =
+      "Each image content block is one rasterized PDF page, in order. The raw " +
+      "PDF is not an image. For one page as a file, GET " +
+      `/api/v1/inbox/attachments/${payload.id}/content?page=N`;
+  } else {
+    meta.contentDelivery = "base64";
+    meta.hint =
+      "pages[].contentBase64 are JPEG renders of the PDF pages. The raw PDF was " +
+      "not attached as an image block.";
+  }
+  const content: ToolContent[] = [{ type: "text", text: formatToolResult(meta) }];
+  if (wantImage) {
+    for (const page of kept) {
+      content.push({
+        type: "image",
+        data: page.contentBase64,
+        mimeType: normaliseImageMime(page.mimeType),
+      });
+    }
   }
   return content;
 }

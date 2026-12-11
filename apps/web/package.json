@@ -42,6 +42,7 @@
     "@dnd-kit/sortable": "^10.0.0",
     "@dnd-kit/utilities": "^3.2.2",
     "@modelcontextprotocol/sdk": "1.12.1",
+    "@napi-rs/canvas": "0.1.80",
     "@neondatabase/serverless": "^0.10.0",
     "@openclaw-crm/customer-portal-core": "workspace:*",
     "@openclaw-crm/document-templates": "workspace:*",

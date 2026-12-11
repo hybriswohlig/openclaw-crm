@@ -111,7 +111,7 @@ interface PortalPhoto {
   fileSize: number;
   createdAt: string;
   selected: boolean;
-  source?: "customer" | "operator" | "internal";
+  source?: "customer" | "operator" | "internal" | "pdf-page";
   customerVisible?: boolean;
 }
 
@@ -1177,7 +1177,11 @@ export function StatusLinkWizard({
                                 <Check className="h-3 w-3" />
                               </span>
                             )}
-                            {internalOnly ? (
+                            {photo.source === "pdf-page" ? (
+                              <span className="absolute inset-x-0 bottom-0 truncate bg-background/90 px-1 py-0.5 text-[9px] font-medium text-foreground">
+                                {photo.fileName}
+                              </span>
+                            ) : internalOnly ? (
                               <span className="absolute bottom-1 left-1 rounded bg-background/90 px-1 py-0.5 text-[9px] font-medium text-muted-foreground">
                                 nicht im Portal
                               </span>

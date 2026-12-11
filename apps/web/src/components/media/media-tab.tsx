@@ -15,6 +15,12 @@ interface DealAttachment {
   messageId: string;
   /** false for agent uploads that stay off the customer portal. */
   customerVisible?: boolean;
+  /** Gesetzte URL: JPEG-Seite eines Kunden-PDFs. */
+  url?: string;
+}
+
+function bildUrl(a: DealAttachment): string {
+  return a.url ?? `/api/v1/inbox/attachments/${a.id}/content`;
 }
 
 function formatFileSize(bytes: number): string {
@@ -35,6 +41,7 @@ function formatDate(iso: string): string {
 
 export function MediaTab({ recordId }: { recordId: string }) {
   const [items, setItems] = useState<DealAttachment[]>([]);
+  const [pages, setPages] = useState<DealAttachment[]>([]);
   const [loading, setLoading] = useState(true);
   const [lightbox, setLightbox] = useState<DealAttachment | null>(null);
   const [preview, setPreview] = useState<DealAttachment | null>(null);
@@ -42,13 +49,37 @@ export function MediaTab({ recordId }: { recordId: string }) {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await fetch(`/api/v1/deals/${recordId}/attachments`);
+      const [res, pdf] = await Promise.all([
+        fetch(`/api/v1/deals/${recordId}/attachments`),
+        fetch(`/api/v1/deals/${recordId}/pdf-fotos`),
+      ]);
       if (!res.ok) {
         setItems([]);
+        setPages([]);
         return;
       }
       const json = (await res.json()) as { data?: DealAttachment[] };
       setItems(json.data ?? []);
+      if (pdf.ok) {
+        const body = (await pdf.json()) as {
+          data?: { id: string; fileName: string; fileSize: number; createdAt: string; url: string }[];
+        };
+        setPages(
+          (body.data ?? []).map((k) => ({
+            id: k.id,
+            fileName: k.fileName,
+            mimeType: "image/jpeg",
+            fileSize: k.fileSize,
+            createdAt: k.createdAt,
+            conversationId: "",
+            messageId: "",
+            url: k.url,
+            customerVisible: false,
+          })),
+        );
+      } else {
+        setPages([]);
+      }
     } finally {
       setLoading(false);
     }
@@ -60,7 +91,7 @@ export function MediaTab({ recordId }: { recordId: string }) {
 
   // Split into images and everything else so images render as a gallery
   // and non-images (PDFs, docs, voice notes, ...) render as a list.
-  const images = items.filter((a) => a.mimeType.startsWith("image/"));
+  const images = [...items.filter((a) => a.mimeType.startsWith("image/")), ...pages];
   const files = items.filter((a) => !a.mimeType.startsWith("image/"));
 
   if (loading) {
@@ -71,7 +102,7 @@ export function MediaTab({ recordId }: { recordId: string }) {
     );
   }
 
-  if (items.length === 0) {
+  if (items.length === 0 && pages.length === 0) {
     return (
       <div className="flex flex-col items-center justify-center py-16 text-center">
         <ImageIcon className="h-10 w-10 text-muted-foreground/50 mb-3" />
@@ -105,11 +136,16 @@ export function MediaTab({ recordId }: { recordId: string }) {
               >
                 {/* eslint-disable-next-line @next/next/no-img-element */}
                 <img
-                  src={`/api/v1/inbox/attachments/${img.id}/content`}
+                  src={bildUrl(img)}
                   alt={img.fileName}
                   className="h-full w-full object-cover transition-transform group-hover:scale-105"
                   loading="lazy"
                 />
+                {img.url ? (
+                  <span className="absolute inset-x-0 bottom-0 truncate bg-background/90 px-1 py-0.5 text-[10px] font-medium text-foreground">
+                    {img.fileName}
+                  </span>
+                ) : null}
                 {img.customerVisible === false && (
                   <span className="absolute left-1 top-1 rounded bg-background/90 px-1 py-0.5 text-[9px] font-medium text-muted-foreground">
                     nicht im Portal
@@ -188,7 +224,7 @@ export function MediaTab({ recordId }: { recordId: string }) {
           >
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img
-              src={`/api/v1/inbox/attachments/${lightbox.id}/content`}
+              src={bildUrl(lightbox)}
               alt={lightbox.fileName}
               className="max-h-[85vh] max-w-full rounded-lg object-contain shadow-2xl"
             />
@@ -200,7 +236,7 @@ export function MediaTab({ recordId }: { recordId: string }) {
                 </p>
               </div>
               <a
-                href={`/api/v1/inbox/attachments/${lightbox.id}/content`}
+                href={bildUrl(lightbox)}
                 download={lightbox.fileName}
                 onClick={(e) => e.stopPropagation()}
                 className={cn(

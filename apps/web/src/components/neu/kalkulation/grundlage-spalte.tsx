@@ -93,11 +93,13 @@ export function GrundlageSpalte({
                   type="button"
                   className="kalk-foto"
                   onClick={() => setDialog({ art: "foto", foto: f, nummer: i + 1 })}
-                  title={f.treffer.length > 0 ? f.treffer.map(trefferText).join(", ") : `Foto ${i + 1}`}
-                  aria-label={`Foto ${i + 1} von ${grundlage.fotosGesamt}${f.treffer.length > 0 ? `: ${f.treffer.map(trefferText).join(", ")}` : ""}`}
+                  title={f.name ?? (f.treffer.length > 0 ? f.treffer.map(trefferText).join(", ") : `Foto ${i + 1}`)}
+                  aria-label={`Foto ${i + 1} von ${grundlage.fotosGesamt}${f.name ? `: ${f.name}` : ""}${f.treffer.length > 0 ? `: ${f.treffer.map(trefferText).join(", ")}` : ""}`}
                 >
                   <img src={f.url} alt="" loading="lazy" />
-                  {erster ? (
+                  {f.name ? (
+                    <span className="kalk-foto-treffer" aria-hidden="true">{f.name}</span>
+                  ) : erster ? (
                     <span className="kalk-foto-treffer" aria-hidden="true">
                       {trefferText(erster)}
                       {f.treffer.length > 1 ? ` +${f.treffer.length - 1}` : ""}

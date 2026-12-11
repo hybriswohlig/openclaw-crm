@@ -25,6 +25,8 @@ export interface Foto {
   briefing?: boolean;
   /** Crew-Portal: nur Chat-Fotos erscheinen im Briefing. */
   briefingMoeglich?: boolean;
+  /** Abweichende Bild-URL, z. B. eine PDF-Seite. */
+  url?: string;
 }
 
 /** Gleiche Liste wie die Crew-API (`CREW_FOTO_TYPEN`); HEIC und SVG nie. */
@@ -101,23 +103,38 @@ export function FotosAnsicht({ dealId }: { dealId: string }) {
   useEffect(() => {
     let aktiv = true;
     setZustand({ art: "laden" });
-    void apiAufruf<Anhang[]>(`/api/v1/deals/${dealId}/attachments`).then((r) => {
+    void Promise.all([
+      apiAufruf<Anhang[]>(`/api/v1/deals/${dealId}/attachments`),
+      apiAufruf<{ id: string; fileName: string; createdAt: string; url: string }[]>(
+        `/api/v1/deals/${dealId}/pdf-fotos`,
+      ),
+    ]).then(([r, pdf]) => {
       if (!aktiv) return;
       if (!r.ok) {
         setZustand({ art: "fehler", meldung: r.message });
         return;
       }
-      const fotos = (r.data ?? [])
-        .filter((a) => istBild(a.mimeType))
-        .map((a) => ({
-          id: a.id,
-          name: a.fileName,
-          am: a.createdAt,
-          crew: !!a.crewFreigegebenAt,
-          crewMoeglich: CREW_FORMATE.has(a.mimeType.toLowerCase()),
-          briefing: !a.crewGesperrtAt,
-          briefingMoeglich: a.briefingMoeglich === true,
-        }));
+      const fotos: Foto[] = [
+        ...(r.data ?? [])
+          .filter((a) => istBild(a.mimeType))
+          .map((a) => ({
+            id: a.id,
+            name: a.fileName,
+            am: a.createdAt,
+            crew: !!a.crewFreigegebenAt,
+            crewMoeglich: CREW_FORMATE.has(a.mimeType.toLowerCase()),
+            briefing: !a.crewGesperrtAt,
+            briefingMoeglich: a.briefingMoeglich === true,
+          })),
+        ...(pdf.ok ? (pdf.data ?? []) : []).map((s) => ({
+          id: s.id,
+          name: s.fileName,
+          am: s.createdAt,
+          url: s.url,
+          crewMoeglich: false,
+          briefingMoeglich: false,
+        })),
+      ];
       setZustand({ art: "fertig", fotos });
     });
     return () => {
@@ -146,8 +163,9 @@ export function FotosAnsicht({ dealId }: { dealId: string }) {
                 onClick={() => setOffen(f)}
                 aria-label={`Foto ${i + 1} von ${zustand.fotos.length} öffnen: ${f.name}`}
               >
-                <img src={anhangUrl(f.id)} alt="" loading="lazy" />
+                <img src={f.url ?? anhangUrl(f.id)} alt="" loading="lazy" />
               </button>
+              {f.url ? <span className="akte-foto-seite">{f.name}</span> : null}
               {f.crewMoeglich || f.crew ? (
                 <>
                   <label className="akte-foto-crew" title="Alle Helfer sehen es schon in der Jobbörse. Nur Innen- und Möbelfotos: keine Fassade, Hausnummer, Kennzeichen oder Gesichter.">
