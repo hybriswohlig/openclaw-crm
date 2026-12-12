@@ -83,8 +83,46 @@ export function anteilHinweis(a: { gesamtCents: number; auftraege: number }): st
   return `Anteil von ${betrag} auf ${a.auftraege} Aufträge`;
 }
 
-/** Rückfrage vor dem Storno einer Ausgabe. */
-export function ausgabeStornoText(betragCents: number, datum: string, anteile: number): string {
+/** Rückfrage vor dem Storno einer Ausgabe: Datum mit Jahr, Geldort, Anteile (Fixwelle 1, K10). */
+export function ausgabeStornoText(betragCents: number, datum: string, anteile: number, ortName: string | null): string {
+  const [j, m, d] = datum.slice(0, 10).split("-");
+  const ort = ortName ? ` Der Betrag zählt wieder zum Bestand von ${ortName}.` : "";
   const teil = anteile > 0 ? ` Die ${anteile} Anteile an den Aufträgen gehen mit.` : "";
-  return `Die Ausgabe über ${euroText(betragCents)} vom ${datum.slice(8, 10)}.${datum.slice(5, 7)}. wird mit einer Gegenbuchung zurückgenommen. Beide Zeilen bleiben sichtbar.${teil}`;
+  return `Die Ausgabe über ${euroText(betragCents)} vom ${d}.${m}.${j} wird mit einer Gegenbuchung zurückgenommen. Beide Zeilen bleiben sichtbar.${ort}${teil}`;
+}
+
+/**
+ * Neuer Vorschlag für „Mehrere“ (Fixwelle 1, W1): vorhandene Zeilen bleiben,
+ * wie sie sind (Wahl und Betrag), wenn sie gewählt sind oder wieder im
+ * Vorschlag stehen; abgewählte außerhalb des neuen Zeitraums fallen weg. Neue
+ * Aufträge kommen gewählt dazu, außer sie wurden früher schon abgewählt.
+ */
+export function vorschlagZusammenfuehren(
+  alt: readonly AufteilZeile[],
+  vorschlag: readonly { dealId: string; titel: string; info?: string }[],
+  abgewaehlt: ReadonlySet<string>,
+): AufteilZeile[] {
+  const imVorschlag = new Set(vorschlag.map((v) => v.dealId));
+  const behalten = alt.filter((z) => z.gewaehlt || imVorschlag.has(z.dealId));
+  const da = new Set(behalten.map((z) => z.dealId));
+  const neu = vorschlag
+    .filter((v) => !da.has(v.dealId))
+    .map((v) => ({ dealId: v.dealId, titel: v.titel, info: v.info, gewaehlt: !abgewaehlt.has(v.dealId), betrag: "" }));
+  return [...behalten, ...neu];
+}
+
+/** Betrag aus dem Feld: deutsch mit Komma, höchstens zwei Nachkommastellen, über 0 (Fixwelle 1, K9). */
+export function betragLesenUi(eingabe: string): number | null {
+  const s = eingabe.trim();
+  if (/,\d{3,}$/.test(s)) return null;
+  const c = eurosToCents(s);
+  return c !== null && c > 0 ? c : null;
+}
+
+/** Warum Speichern bei „Mehrere“ gesperrt ist; null, wenn es aufgeht (Fixwelle 1, W5). */
+export function sperrGrund(betragEingabe: string, stand: AufteilStand): string | null {
+  if (betragEingabe.trim() !== "" && betragLesenUi(betragEingabe) === null) {
+    return "Den Betrag kann ich nicht lesen. Bitte mit Komma schreiben, etwa 1.250,50.";
+  }
+  return stand.ok ? null : stand.fehler;
 }

@@ -127,6 +127,8 @@ export interface AusgabeEingabe {
   anteile: Anteil[] | null;
   beschreibung: string | null;
   beleg: { datei: string; name: string } | null;
+  /** Steuerliche Behandlung; null = Standard der Kategorie. */
+  steuer?: "voll" | "teilweise" | "nicht" | null;
 }
 
 /**

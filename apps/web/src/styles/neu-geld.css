@@ -929,6 +929,14 @@
   color: var(--ink-2);
 }
 
+[data-neu] .gs-sperr-hinweis {
+  margin: 0 0 12px;
+}
+
+[data-neu] .gs-sperr-hinweis:empty {
+  margin: 0;
+}
+
 [data-neu] .gs-summe-zeile[data-fehler] b {
   color: var(--rose-ink);
 }

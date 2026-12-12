@@ -26,6 +26,7 @@ export function AusgabeStornoFrage({
   betragCents,
   datum,
   anteile,
+  ortName,
   portalZiel,
   onSchliessen,
   onFertig,
@@ -34,6 +35,8 @@ export function AusgabeStornoFrage({
   betragCents: number;
   datum: string;
   anteile: number;
+  /** Name des Geldorts, aus dem bezahlt wurde; null, wenn unbekannt. */
+  ortName: string | null;
   portalZiel: HTMLElement | undefined;
   onSchliessen: () => void;
   onFertig: () => void;
@@ -68,7 +71,7 @@ export function AusgabeStornoFrage({
     <GlassDialog open onOpenChange={(o) => !o && !laeuft && onSchliessen()}>
       <GlassDialogContent container={portalZiel} closeLabel="Schließen" className="gs-dialog">
         <GlassDialogTitle className="akte-dialog-titel">Ausgabe stornieren?</GlassDialogTitle>
-        <GlassDialogDescription className="akte-dialog-text">{ausgabeStornoText(betragCents, datum, anteile)}</GlassDialogDescription>
+        <GlassDialogDescription className="akte-dialog-text">{ausgabeStornoText(betragCents, datum, anteile, ortName)}</GlassDialogDescription>
         <label className="akte-dialog-feld">
           Grund (optional)
           <input

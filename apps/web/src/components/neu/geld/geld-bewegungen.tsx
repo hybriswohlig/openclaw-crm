@@ -426,6 +426,7 @@ export function GeldBewegungen({
           betragCents={ausgabeStorno.betragCents}
           datum={ausgabeStorno.datum}
           anteile={ausgabeStorno.anteile ?? 0}
+          ortName={ausgabeStorno.vonGeldortId ? (ortNamen.find((o) => o.id === ausgabeStorno.vonGeldortId)?.name ?? null) : null}
           portalZiel={portalZiel}
           onSchliessen={() => setAusgabeStorno(null)}
           onFertig={() => {

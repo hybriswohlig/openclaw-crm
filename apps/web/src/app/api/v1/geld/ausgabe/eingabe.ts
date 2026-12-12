@@ -75,6 +75,12 @@ export function pruefeAusgabeAktion(b: unknown): Ergebnis<AusgabeAktion> {
     if (anteile.length === 0) anteile = null;
   }
 
+  let steuer: AusgabeBuchenEingabe["steuer"] = null;
+  if (leerZuNull(e.steuer) !== null) {
+    if (e.steuer !== "voll" && e.steuer !== "teilweise" && e.steuer !== "nicht") return { ok: false, fehler: "Diese steuerliche Behandlung gibt es nicht." };
+    steuer = e.steuer;
+  }
+
   let beleg: string | null = null;
   if (leerZuNull(e.beleg) !== null) {
     if (typeof e.beleg !== "string" || !e.beleg.startsWith("data:")) return { ok: false, fehler: "Der Beleg muss ein Foto oder PDF sein." };
@@ -96,6 +102,7 @@ export function pruefeAusgabeAktion(b: unknown): Ergebnis<AusgabeAktion> {
       beschreibung: beschreibung.wert,
       empfaenger: empfaenger.wert,
       beleg,
+      ...(steuer ? { steuer } : {}),
     },
   };
 }

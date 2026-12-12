@@ -86,6 +86,12 @@ describe("POST /api/v1/geld/ausgabe", () => {
     );
   });
 
+  it("Steuer geht an den Dienst, unbekannte Steuer ist ein Formfehler (K8)", async () => {
+    expect((await POST(req({ ...buchen, steuer: "nicht" }))).status).toBe(201);
+    expect(m.buchen.mock.calls[0][1]).toMatchObject({ steuer: "nicht" });
+    expect((await POST(req({ ...buchen, steuer: "halb" }))).status).toBe(400);
+  });
+
   it("stornieren mit Grund", async () => {
     const r = await POST(req({ aktion: "stornieren", id: "e1", grund: " doppelt " }));
     expect(r.status).toBe(201);

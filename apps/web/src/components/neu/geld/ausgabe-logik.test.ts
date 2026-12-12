@@ -78,3 +78,53 @@ describe("anteilHinweis", () => {
     expect(anteilHinweis({ gesamtCents: -1001, auftraege: 2 })).toBe(`Anteil von −${euroText(1001)} auf 2 Aufträge`);
   });
 });
+
+describe("Fixwelle 1", () => {
+  it("W1: abgewählte Aufträge bleiben beim Neuladen abgewählt, neue kommen gewählt dazu", async () => {
+    const { vorschlagZusammenfuehren } = await import("./ausgabe-logik");
+    const alt = [z("a", true, "10,00"), z("b", false, ""), z("x", true, "5,00")];
+    const neu = vorschlagZusammenfuehren(alt, [{ dealId: "a", titel: "a" }, { dealId: "b", titel: "b" }, { dealId: "c", titel: "c" }], new Set(["b"]));
+    expect(neu.map((r) => [r.dealId, r.gewaehlt, r.betrag])).toEqual([
+      ["a", true, "10,00"],
+      ["b", false, ""],
+      ["x", true, "5,00"],
+      ["c", true, ""],
+    ]);
+    // Abgewählt und nicht mehr im Zeitraum: fällt weg; früher abgewählt und wieder im Vorschlag: bleibt abgewählt.
+    const spaeter = vorschlagZusammenfuehren(neu, [{ dealId: "b", titel: "b" }, { dealId: "d", titel: "d" }], new Set(["b", "d"]));
+    expect(spaeter.map((r) => [r.dealId, r.gewaehlt])).toEqual([
+      ["a", true],
+      ["b", false],
+      ["x", true],
+      ["c", true],
+      ["d", false],
+    ]);
+  });
+
+  it("W5 und K9: Betrag mit höchstens zwei Nachkommastellen, Hinweis aufs Komma", async () => {
+    const { betragLesenUi, sperrGrund } = await import("./ausgabe-logik");
+    expect(betragLesenUi("1.250,50")).toBe(125050);
+    expect(betragLesenUi("890")).toBe(89000);
+    expect(betragLesenUi("45,999")).toBeNull();
+    expect(betragLesenUi("1250.50")).toBeNull();
+    expect(betragLesenUi("0")).toBeNull();
+    expect(sperrGrund("1250.50", aufteilungStand(null, []))).toBe("Den Betrag kann ich nicht lesen. Bitte mit Komma schreiben, etwa 1.250,50.");
+    expect(sperrGrund("", aufteilungStand(null, []))).toBe("Trag oben zuerst den Betrag ein.");
+    expect(sperrGrund("90,00", aufteilungStand(9000, [z("a", true, "90,00")]))).toBe("Wähl mindestens zwei Aufträge.");
+    expect(sperrGrund("90,00", aufteilungStand(9000, [z("a", true, "45,00"), z("b", true, "45,00")]))).toBeNull();
+  });
+
+  it("Aufteilung mit Tausenderpunkt und Abwählen nach Handänderung (K13)", () => {
+    expect(aufteilungStand(125050, [z("a", true, "1.000,50"), z("b", true, "250,00")]).ok).toBe(true);
+    expect(aufteilungStand(125050, [z("a", true, "1.000,50"), z("b", false, "250,00"), z("c", true, "250,00")]).ok).toBe(true);
+    expect(aufteilungStand(1250, [z("a", true, "12.50"), z("b", true, "0,00")]).fehler).toBe("Bitte bei jedem gewählten Auftrag einen Betrag über 0 eintragen.");
+  });
+
+  it("K10: Storno-Text mit Jahr und Geldort", async () => {
+    const { ausgabeStornoText } = await import("./ausgabe-logik");
+    expect(ausgabeStornoText(89000, "2026-11-12", 3, "Bankkonto FINOM")).toBe(
+      `Die Ausgabe über ${euroText(89000)} vom 12.11.2026 wird mit einer Gegenbuchung zurückgenommen. Beide Zeilen bleiben sichtbar. Der Betrag zählt wieder zum Bestand von Bankkonto FINOM. Die 3 Anteile an den Aufträgen gehen mit.`,
+    );
+    expect(ausgabeStornoText(500, "2026-11-12", 0, null)).toBe(`Die Ausgabe über ${euroText(500)} vom 12.11.2026 wird mit einer Gegenbuchung zurückgenommen. Beide Zeilen bleiben sichtbar.`);
+  });
+});

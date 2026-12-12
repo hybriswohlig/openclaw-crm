@@ -18,8 +18,17 @@ import { euroText, tagKurz } from "@/lib/anzeige";
 import { berlinDateString } from "@/lib/berlin-date";
 import { EXPENSE_CATEGORIES } from "@/lib/expense-categories";
 import { prepareReceiptDataUrl } from "@/lib/receipt-image";
-import { eurosToCents } from "@/lib/work-ui";
-import { aufteilungStand, gleichVerteilt, wocheUm, type AufteilZeile, type GehoertZu } from "./ausgabe-logik";
+import { EXPENSE_TAX_TREATMENT_LABELS, type ExpenseTaxTreatment } from "@/lib/expense-categories";
+import {
+  aufteilungStand,
+  betragLesenUi,
+  gleichVerteilt,
+  sperrGrund,
+  vorschlagZusammenfuehren,
+  wocheUm,
+  type AufteilZeile,
+  type GehoertZu,
+} from "./ausgabe-logik";
 import { auftraegeImZeitraumLaden, ausgabeBuchen, useGeldStamm, type GeldStamm } from "./geld-api";
 import { FirmaAuswahl, OrtAuswahl, StammHinweis } from "./geld-felder";
 
@@ -103,6 +112,10 @@ function AuftragSuche({
         autoComplete="off"
         value={frage}
         onChange={(e) => setFrage(e.target.value)}
+        // Enter sucht nur, er schickt das Formular nicht ab (Fixwelle 1, W2).
+        onKeyDown={(e) => {
+          if (e.key === "Enter") e.preventDefault();
+        }}
         disabled={disabled}
       />
       {suche.laedt ? <span className="akte-dialog-hilfe">Sucht …</span> : null}
@@ -172,11 +185,11 @@ function Formular({
   );
   const [anteileBearbeitet, setAnteileBearbeitet] = useState(false);
   const [vorschlag, setVorschlag] = useState<Vorschlag>({ art: "ruhe" });
+  /** Von Hand abgewählte Aufträge: kommen beim Neuladen des Vorschlags nicht gewählt zurück (W1). */
+  const abgewaehlt = useRef<Set<string>>(new Set());
+  const [steuer, setSteuer] = useState<ExpenseTaxTreatment | "">("");
 
-  const betragCents = useMemo(() => {
-    const c = eurosToCents(betrag);
-    return c !== null && c > 0 ? c : null;
-  }, [betrag]);
+  const betragCents = useMemo(() => betragLesenUi(betrag), [betrag]);
   const stand = useMemo(() => aufteilungStand(betragCents, zeilen), [betragCents, zeilen]);
   const mitFirma = gehoertZu !== "auftrag" || !deal;
 
@@ -192,10 +205,11 @@ function Formular({
     if (!zeitraumBearbeitet && /^\d{4}-\d{2}-\d{2}$/.test(datum)) setZeitraum(wocheUm(datum));
   }, [datum, zeitraumBearbeitet]);
 
-  // Vorschlag laden: Aufträge im Zeitraum, neu dazukommende sind gewählt.
+  // Vorschlag laden, nur wenn sich „von“ oder „bis“ wirklich ändern: Aufträge im Zeitraum,
+  // neu dazukommende gewählt, von Hand abgewählte bleiben abgewählt (W1).
+  const { von, bis } = zeitraum;
   useEffect(() => {
     if (gehoertZu !== "mehrere") return;
-    const { von, bis } = zeitraum;
     if (!/^\d{4}-\d{2}-\d{2}$/.test(von) || !/^\d{4}-\d{2}-\d{2}$/.test(bis) || von > bis) {
       setVorschlag({ art: "fehler", meldung: "„Von“ liegt nach „bis“." });
       return;
@@ -207,28 +221,20 @@ function Formular({
       if (abbruch.signal.aborted) return;
       if (!r.ok) return setVorschlag({ art: "fehler", meldung: r.message });
       setVorschlag({ art: "fertig", anzahl: r.data.length });
-      setZeilen((alt) => {
-        // Von Hand hinzugefügte oder gewählte Aufträge bleiben, auch außerhalb des Zeitraums.
-        const behalten = alt.filter((z) => z.gewaehlt);
-        const neu = r.data
-          .filter((a) => !behalten.some((z) => z.dealId === a.dealId))
-          .map((a) => ({
-            dealId: a.dealId,
-            titel: a.titel,
-            info: [a.von === a.bis ? tagKurz(a.von) : `${tagKurz(a.von)} bis ${tagKurz(a.bis)}`, a.firmaName, a.geschaetzt ? "Termin geschätzt" : null]
-              .filter(Boolean)
-              .join(" · "),
-            gewaehlt: true,
-            betrag: "",
-          }));
-        return [...behalten, ...neu];
-      });
+      const vorschlaege = r.data.map((a) => ({
+        dealId: a.dealId,
+        titel: a.titel,
+        info: [a.von === a.bis ? tagKurz(a.von) : `${tagKurz(a.von)} bis ${tagKurz(a.bis)}`, a.firmaName, a.geschaetzt ? "Termin geschätzt" : null]
+          .filter(Boolean)
+          .join(" · "),
+      }));
+      setZeilen((alt) => vorschlagZusammenfuehren(alt, vorschlaege, abgewaehlt.current));
     }, 250);
     return () => {
       abbruch.abort();
       window.clearTimeout(timer);
     };
-  }, [gehoertZu, zeitraum]);
+  }, [gehoertZu, von, bis]);
 
   // Solange keine Anteile von Hand geändert sind: gleichmäßig verteilen.
   const auswahlSchluessel = zeilen.map((z) => `${z.dealId}:${z.gewaehlt ? 1 : 0}`).join(",");
@@ -255,6 +261,8 @@ function Formular({
   }
 
   function wahlAendern(dealId: string, gewaehlt: boolean) {
+    if (gewaehlt) abgewaehlt.current.delete(dealId);
+    else abgewaehlt.current.add(dealId);
     setZeilen((alle) => alle.map((z) => (z.dealId === dealId ? { ...z, gewaehlt, betrag: gewaehlt ? z.betrag : "" } : z)));
   }
 
@@ -268,12 +276,15 @@ function Formular({
     setZeilen((alle) => gleichVerteilt(betragCents, alle));
   }
 
-  const gesperrt = gehoertZu === "mehrere" && !stand.ok;
+  const grund = gehoertZu === "mehrere" ? sperrGrund(betrag, stand) : null;
+  const gesperrt = grund !== null;
 
   async function speichern(e: React.FormEvent) {
     e.preventDefault();
     if (laeuft.current || belegLaeuft) return;
-    if (betragCents === null) return setFehler("Bitte einen Betrag größer 0 eingeben, etwa 45,90.");
+    if (betragCents === null) {
+      return setFehler(betrag.trim() ? "Den Betrag kann ich nicht lesen. Bitte mit Komma schreiben, etwa 1.250,50." : "Bitte einen Betrag größer 0 eingeben, etwa 45,90.");
+    }
     if (!kategorie) return setFehler("Bitte wähle eine Kategorie.");
     if (!/^\d{4}-\d{2}-\d{2}$/.test(datum)) return setFehler("Bitte ein Datum wählen.");
     if (gehoertZu === "auftrag" && !deal) return setFehler("Bitte wähle den Auftrag oder stell auf „Kein Auftrag“.");
@@ -292,6 +303,7 @@ function Formular({
       anteile: gehoertZu === "mehrere" && stand.ok ? stand.anteile : null,
       beschreibung: beschreibung.trim() || null,
       beleg,
+      steuer: steuer || null,
     });
     laeuft.current = false;
     setBeschaeftigt(false);
@@ -336,6 +348,22 @@ function Formular({
         {EXPENSE_CATEGORIES.find((k) => k.value === kategorie)?.hint ? (
           <span className="akte-dialog-hilfe">{EXPENSE_CATEGORIES.find((k) => k.value === kategorie)?.hint}.</span>
         ) : null}
+      </label>
+      <label className="akte-dialog-feld">
+        Steuerlich
+        <select
+          className="lg-input"
+          value={steuer}
+          onChange={(e) => setSteuer(e.target.value as ExpenseTaxTreatment | "")}
+          disabled={beschaeftigt || !!EXPENSE_CATEGORIES.find((k) => k.value === kategorie)?.locked}
+        >
+          <option value="">Wie die Kategorie{kategorie ? ` (${EXPENSE_TAX_TREATMENT_LABELS[EXPENSE_CATEGORIES.find((k) => k.value === kategorie)?.defaultTreatment ?? "voll"]})` : ""}</option>
+          {(Object.keys(EXPENSE_TAX_TREATMENT_LABELS) as ExpenseTaxTreatment[]).map((t) => (
+            <option key={t} value={t}>
+              {EXPENSE_TAX_TREATMENT_LABELS[t]}
+            </option>
+          ))}
+        </select>
       </label>
       <label className="akte-dialog-feld">
         Woher kam das Geld?
@@ -473,11 +501,10 @@ function Formular({
               </GlassButton>
             ) : null}
           </div>
-          {!stand.ok && betragCents !== null && gewaehlt > 0 ? (
-            <p className="akte-dialog-hilfe" id={`${id}-sperre`} aria-live="polite">
-              {stand.fehler}
-            </p>
-          ) : null}
+          {/* Immer eingehängt, damit Vorleseprogramme den Wechsel ansagen (K7); Text nur, wenn gesperrt (W5). */}
+          <p className="akte-dialog-hilfe gs-sperr-hinweis" id={`${id}-sperre`} aria-live="polite">
+            {grund ?? ""}
+          </p>
           <div className="akte-dialog-feld">
             <span id={`${id}-dazu`}>Weiteren Auftrag hinzufügen</span>
             <AuftragSuche
@@ -562,7 +589,7 @@ function Formular({
           type="submit"
           disabled={beschaeftigt || belegLaeuft || gesperrt}
           aria-busy={beschaeftigt || undefined}
-          aria-describedby={gesperrt && betragCents !== null ? `${id}-sperre` : undefined}
+          aria-describedby={gesperrt ? `${id}-sperre` : undefined}
         >
           {beschaeftigt ? "Wird gespeichert …" : "Speichern"}
         </GlassButton>
