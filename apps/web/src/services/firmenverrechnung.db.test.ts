@@ -19,9 +19,11 @@ vi.mock("@/db", async () => {
 });
 vi.mock("./wartet", () => ({ aktualisiereWartet: async () => {}, aktualisiereWartetNachBesuch: async () => {}, setzeStufeBetreten: async () => {} }));
 vi.mock("./activity-events", () => ({ emitEvent: async () => {} }));
+vi.mock("./nach-zahlung", () => ({ nachZahlung: async () => ({}) }));
 
 import { berlinDateString } from "@/lib/berlin-date";
 import { ausgabeBuchen, ausgabeStornieren } from "./ausgabe";
+import { stornierePayment } from "./financial";
 import { auszahlungBuchen, auszahlungStornieren } from "./auszahlung";
 import { ladeFirmenverrechnung } from "./firmenverrechnung";
 import { ladeGeldUebersicht } from "./geld-bewegungen";
@@ -277,9 +279,9 @@ describe.skipIf(!url)("Firmenverrechnung Fixwelle 1 auf Postgres (W3, K1, K2, K3
     await sql`insert into payments (id, workspace_id, deal_record_id, operating_company_id, date, amount, payer, geldort_id) values
       (${z}, ${ws}, ${dC}, ${firmaC}, ${gestern}, '120.00', 'Familie Yilmaz', ${o.bankK})`;
     const vorher = await stand();
-    // Storno wie der Dienst es schreibt (Tagesdatum, gleicher Geldort, Verweis aufs Original).
-    await sql`insert into payments (id, workspace_id, deal_record_id, operating_company_id, date, amount, payer, geldort_id, storno_von_payment_id, quelle) values
-      (${randomUUID()}, ${ws}, ${dC}, ${firmaC}, ${heute}, '-120.00', 'Familie Yilmaz', ${o.bankK}, ${z}, 'storno')`;
+    // Storno über den echten Dienst: Tagesdatum, gleicher Geldort, Verweis aufs Original.
+    const storno = await stornierePayment(ws, dC, z, "Doppelt erfasst", "u1");
+    expect(storno.date).toBe(heute);
     expect(await stand()).toBe(vorher);
     expect((await ladeFirmenverrechnung(ws)).posten.some((p) => p.art === "einnahme")).toBe(false);
   });
