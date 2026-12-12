@@ -548,3 +548,19 @@ describe("Lohn- und Geld-Werkzeuge (P3)", () => {
     expect(web.get("crm_konto_buchung_korrigieren")).toContain("Sachbezug");
   });
 });
+
+describe("Lohn- und Geld-Werkzeuge (P4)", () => {
+  it("Firmenverrechnung und fällige Abos lesen, Abo buchen schreibt (mit dryRun)", () => {
+    for (const name of ["crm_firmenverrechnung", "crm_abos_faellig"]) {
+      expect(GELD_LESE_WERKZEUGE as readonly string[], name).toContain(name);
+      expect(MCP_READ_TOOL_NAMES.has(name), name).toBe(true);
+    }
+    expect(GELD_SCHREIB_WERKZEUGE as readonly string[]).toContain("crm_abo_buchen");
+    expect(MCP_MUTATING_TOOL_NAMES.has("crm_abo_buchen")).toBe(true);
+    const web = webRegistry();
+    expect(web.get("crm_firmenverrechnung")).toContain("firmenausgleich");
+    expect(web.get("crm_abos_faellig")).toContain("crm_abo_buchen");
+    expect(web.get("crm_abo_buchen")).toContain("Cent");
+    expect(web.get("crm_abo_buchen")).toContain("trotzDublette");
+  });
+});

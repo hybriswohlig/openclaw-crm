@@ -222,7 +222,15 @@ describe("MCP tools/list freshness", () => {
 });
 
 describe("Lohn und Geld nur mit Scope „geld“ am Schlüssel", () => {
-  const GELD_LESEN = ["crm_geld_uebersicht", "crm_geld_bewegungen", "crm_mitarbeiter_konto", "crm_auftrag_kosten"];
+  const GELD_LESEN = [
+    "crm_geld_uebersicht",
+    "crm_geld_bewegungen",
+    "crm_mitarbeiter_konto",
+    "crm_auftrag_kosten",
+    // P4: Verrechnung zwischen den Firmen, fällige Abos.
+    "crm_firmenverrechnung",
+    "crm_abos_faellig",
+  ];
   const GELD_BUCHEN = [
     "crm_zeiten_eintragen",
     "crm_lohn_buchen",
@@ -234,6 +242,8 @@ describe("Lohn und Geld nur mit Scope „geld“ am Schlüssel", () => {
     // Integration P1b: Ausgabe stornieren, Lohn ohne Auftrag, Sachbezug, Erstattung.
     "crm_ausgabe_stornieren",
     "crm_konto_buchen",
+    // P4: Abo aus einer Vorlage buchen.
+    "crm_abo_buchen",
   ];
   async function werkzeuge(): Promise<string[]> {
     const body = await readRpc(await POST(rpc("tools/list", 1)));

@@ -88,6 +88,9 @@ export const MCP_READ_TOOL_NAMES = new Set<string>([
   "crm_geld_bewegungen",
   "crm_mitarbeiter_konto",
   "crm_auftrag_kosten",
+  // P4: Firmenverrechnung, fällige Abos.
+  "crm_firmenverrechnung",
+  "crm_abos_faellig",
 ]);
 
 export const MCP_MUTATING_TOOL_NAMES = new Set<string>([
@@ -166,6 +169,8 @@ export const MCP_MUTATING_TOOL_NAMES = new Set<string>([
   "crm_geldort_startbestand",
   "crm_ausgabe_stornieren",
   "crm_konto_buchen",
+  // P4: Abo buchen.
+  "crm_abo_buchen",
 ]);
 
 /**

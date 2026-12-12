@@ -197,6 +197,10 @@ export const CRM_TOOL_NAMES = [
   "crm_geldort_startbestand",
   "crm_ausgabe_stornieren",
   "crm_konto_buchen",
+  // P4: Firmenverrechnung, Abos.
+  "crm_firmenverrechnung",
+  "crm_abos_faellig",
+  "crm_abo_buchen",
   // ── Escape hatch ──────────────────────────────────────────────────
   "crm_api",
 ] as const;
@@ -432,6 +436,8 @@ export const GELD_WERKZEUG_NAMEN = [
   "crm_geld_bewegungen",
   "crm_mitarbeiter_konto",
   "crm_auftrag_kosten",
+  "crm_firmenverrechnung",
+  "crm_abos_faellig",
   "crm_zeiten_eintragen",
   "crm_lohn_buchen",
   "crm_auszahlung_buchen",
@@ -441,6 +447,7 @@ export const GELD_WERKZEUG_NAMEN = [
   "crm_geldort_startbestand",
   "crm_ausgabe_stornieren",
   "crm_konto_buchen",
+  "crm_abo_buchen",
 ] as const;
 
 /**

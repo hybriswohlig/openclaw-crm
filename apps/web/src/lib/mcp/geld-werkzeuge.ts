@@ -63,11 +63,16 @@ import { ladeKonto, ladeKontoDetails, saldoJeFirma } from "@/services/mitarbeite
 import { geschriebeneZeilen, inTransaktion, type GeschriebeneZeilen } from "@/services/probelauf";
 import { UmbuchungAbgelehnt, umbuchungBuchen } from "@/services/umbuchung";
 import { ZeitFehler, auftragStufenKategorie, zeitEintragenUndRechnen, zeitenDerPerson } from "@/services/zeiten";
+import { AboFehler, aboBuchen, faelligeAbos, vorlagenLesen } from "@/services/abo-vorlagen";
+import { ladeFirmenverrechnung } from "@/services/firmenverrechnung";
+import { saldoSatz, type FirmenSaldo } from "@/lib/firmenverrechnung";
+import { euroText } from "@/lib/anzeige";
 import { employeeLedger, employees } from "@/db/schema";
 import { and, eq } from "drizzle-orm";
 import { db } from "@/db";
 import {
   auftragAufloesen,
+  eindeutig,
   firmaAufloesen,
   geldortAufloesen,
   geldorteMitFirma,
@@ -85,7 +90,15 @@ export interface GeldKontext {
   workspaceRole: "admin" | "member";
 }
 
-export const GELD_LESE_WERKZEUGE = ["crm_geld_uebersicht", "crm_geld_bewegungen", "crm_mitarbeiter_konto", "crm_auftrag_kosten"] as const;
+export const GELD_LESE_WERKZEUGE = [
+  "crm_geld_uebersicht",
+  "crm_geld_bewegungen",
+  "crm_mitarbeiter_konto",
+  "crm_auftrag_kosten",
+  // P4: Verrechnung zwischen den Firmen, fällige Abos.
+  "crm_firmenverrechnung",
+  "crm_abos_faellig",
+] as const;
 export const GELD_SCHREIB_WERKZEUGE = [
   "crm_zeiten_eintragen",
   "crm_lohn_buchen",
@@ -97,6 +110,8 @@ export const GELD_SCHREIB_WERKZEUGE = [
   // Integration P1b: Storno einer Ausgabe, freie Buchungen im Konto (Lohn ohne Auftrag, Sachbezug, Erstattung).
   "crm_ausgabe_stornieren",
   "crm_konto_buchen",
+  // P4: Abo aus einer Vorlage als Ausgabe buchen.
+  "crm_abo_buchen",
 ] as const;
 export const GELD_WERKZEUGE = [...GELD_LESE_WERKZEUGE, ...GELD_SCHREIB_WERKZEUGE] as const;
 export type GeldWerkzeug = (typeof GELD_WERKZEUGE)[number];
@@ -176,6 +191,7 @@ function uebersetzen(err: unknown): never {
   if (err instanceof AusgabeFehler) throw fehler(err.code, AUSGABE_FEHLER_TEXT[err.code]);
   if (err instanceof KontoBuchungFehler) throw fehler(err.code, KONTO_BUCHUNG_TEXT[err.code]);
   if (err instanceof KontoStornoFehler) throw fehler(err.code, err.message);
+  if (err instanceof AboFehler) throw fehler(err.code, err.message);
   throw err;
 }
 
@@ -294,6 +310,14 @@ async function geldUebersicht(ctx: GeldKontext) {
     }),
     offeneLoehneCents: u.offeneLoehneCents,
     inhaberSchuldCents: u.inhaberSchuldCents,
+    // P4: je Inhaber-Geldort im Minus, welche Firma wie viel schuldet, und der Stand zwischen den Firmen.
+    inhaberSchulden: (u.inhaberSchulden ?? []).map((x) => ({ geldort: { id: x.geldortId, name: x.geldortName }, firma: { id: x.firmaId, name: x.firmaName }, betragCents: x.betragCents })),
+    firmenverrechnung: (u.firmenStand ?? []).map((s) => ({
+      satz: saldoSatz(s, (id) => u.firmen.find((f) => f.id === id)?.name ?? "Unbekannte Firma", euroText),
+      schuldnerFirmaId: s.schuldnerFirmaId,
+      glaeubigerFirmaId: s.glaeubigerFirmaId,
+      betragCents: s.betragCents,
+    })),
   };
 }
 
@@ -1225,6 +1249,187 @@ async function geldortStartbestand(ctx: GeldKontext, a: Args) {
   };
 }
 
+// ─── P4: Verrechnung zwischen den Firmen und Abos ─────────────────────────────
+
+/** Zeitraum aus von und bis (beide optional, JJJJ-MM-TT). */
+function zeitraumAus(a: Args): { von: string | undefined; bis: string | undefined } {
+  const von = text(a.von);
+  const bis = text(a.bis);
+  if (von && !istDatum(von)) throw fehler("EINGABE", "„von“ muss JJJJ-MM-TT sein.");
+  if (bis && !istDatum(bis)) throw fehler("EINGABE", "„bis“ muss JJJJ-MM-TT sein.");
+  if (von && bis && von > bis) throw fehler("EINGABE", "„von“ liegt nach „bis“.");
+  return { von, bis };
+}
+
+/**
+ * Verrechnung zwischen den Firmen lesen (`ladeFirmenverrechnung`): Stand je
+ * Firmenpaar, Posten im Zeitraum, Umbuchungen über Kreuz, die nicht zählen.
+ */
+async function firmenverrechnungWerkzeug(ctx: GeldKontext, a: Args) {
+  const ws = ctx.workspaceId;
+  const { von, bis } = zeitraumAus(a);
+  const limit = Math.min(Math.max(ganz(a.limit) ?? 100, 1), 500);
+  const v = await ladeFirmenverrechnung(ws, { von, bis });
+  const firmaName = new Map(v.firmen.map((f) => [f.id, f.name]));
+  const firma = (id: string | null) => (id ? { id, name: firmaName.get(id) ?? null } : null);
+  const saldo = (s: FirmenSaldo) => ({
+    satz: saldoSatz(s, (id) => firmaName.get(id) ?? "Unbekannte Firma", euroText),
+    schuldner: firma(s.schuldnerFirmaId),
+    glaeubiger: firma(s.glaeubigerFirmaId),
+    betragCents: s.betragCents,
+  });
+  const gezeigt = v.posten.slice(0, limit);
+  return {
+    einheit: "Cent",
+    eingerichtet: v.startTag !== null,
+    gezaehltAb: v.startTag,
+    regel:
+      "Abgeleitet, keine eigene Buchung: Auszahlung, Ausgabe (je Anteil) oder Kundenzahlung, bei der die Firma des Geldorts nicht die Firma des Lohns oder Auftrags ist, minus Umbuchungen der Art firmenausgleich. Nur mit Geldort und ab dem Start. Ausgleich buchen: crm_umbuchung_buchen mit art firmenausgleich.",
+    stand: v.stand.map(saldo),
+    zeitraum: { von: von ?? null, bis: bis ?? null },
+    imZeitraum: v.imZeitraum.map(saldo),
+    anzahl: v.posten.length,
+    gezeigt: gezeigt.length,
+    posten: gezeigt.map((p) => ({
+      id: p.id,
+      quelleId: p.quelleId,
+      art: p.art,
+      datum: p.datum,
+      betragCents: p.betragCents,
+      schuldner: firma(p.schuldnerFirmaId),
+      glaeubiger: firma(p.glaeubigerFirmaId),
+      geldort: { id: p.geldortId, name: p.geldortName },
+      text: p.text,
+      auftrag: p.dealId ? { id: p.dealId, name: p.dealName } : null,
+      person: p.employeeId ? { id: p.employeeId, name: p.employeeName } : null,
+      umkehr: p.umkehr,
+      storniert: p.storniert,
+      anteil: p.anteil,
+    })),
+    nichtGezaehlt: v.nichtGezaehlt,
+  };
+}
+
+/** Fällige Abos (`faelligeAbos`); mit alle: true auch alle Vorlagen. */
+async function abosFaelligWerkzeug(ctx: GeldKontext, a: Args) {
+  const ws = ctx.workspaceId;
+  const [faellig, vorlagen] = await Promise.all([faelligeAbos(ws), a.alle === true ? vorlagenLesen(ws) : Promise.resolve(null)]);
+  return {
+    einheit: "Cent",
+    heute: berlinDateString(),
+    hinweis: "Abos buchen sich nie von selbst. Buchen mit crm_abo_buchen (Vorschau zuerst).",
+    faellig: faellig.map((f) => ({
+      vorlageId: f.vorlageId,
+      name: f.name,
+      betragCents: f.betragCents,
+      kategorie: f.kategorie,
+      kategorieText: f.kategorieText,
+      geldort: { id: f.geldortId, name: f.geldortName, aktiv: f.geldortAktiv },
+      firma: { id: f.firmaId, name: f.firmaName },
+      rhythmus: f.rhythmus,
+      zeitraum: f.zeitraum,
+      zeitraumText: f.zeitraumText,
+      faelligAm: f.faelligAm,
+      ueberfaellig: f.ueberfaellig,
+      notiz: f.notiz,
+    })),
+    ...(vorlagen
+      ? {
+          vorlagen: vorlagen.map((v) => ({
+            id: v.id,
+            name: v.name,
+            betragCents: v.betragCents,
+            kategorie: v.kategorie,
+            geldort: { id: v.geldortId, name: v.geldortName, aktiv: v.geldortAktiv },
+            firma: { id: v.firmaId, name: v.firmaName },
+            rhythmus: v.rhythmusText,
+            aktiv: v.aktiv,
+            notiz: v.notiz,
+          })),
+        }
+      : {}),
+  };
+}
+
+/**
+ * Ein Abo als Ausgabe buchen (`aboBuchen` über `ausgabeBuchen`): Gemeinkosten
+ * der Firma des Abos, Betrag, Datum und Geldort änderbar. Die Ausgabe merkt
+ * sich Abo und Zeitraum; ein zweites Buchen im selben Zeitraum lehnt der
+ * Dienst ab.
+ */
+async function aboBuchenWerkzeug(ctx: GeldKontext, a: Args) {
+  const ws = ctx.workspaceId;
+  const vorschau = istVorschau(a);
+  const trotz = a.trotzDublette === true;
+  await startPruefen(ws);
+  const vorlagen = await vorlagenLesen(ws);
+  const v = eindeutigVorlage(vorlagen, text(a.vorlage) ?? "");
+  const betragCents = cents(a.betragCents, "betragCents", { pflicht: false });
+  const datum = text(a.datum) ? datumAus(a.datum) : null;
+  const zeitraum = text(a.zeitraum) ?? null;
+  const beschreibung = textAus(a.beschreibung, "beschreibung");
+  const steuerRoh = text(a.steuer);
+  if (steuerRoh !== undefined && !(STEUER_WERTE as readonly string[]).includes(steuerRoh)) {
+    throw fehler("EINGABE", "„steuer“ muss voll, teilweise oder nicht sein (ohne Angabe: wie die Kategorie).");
+  }
+  const orte = await geldorteMitFirma(ws);
+  const ort = text(a.geldort) ? await geldortAufloesen(ws, text(a.geldort)!, orte) : orte.find((o) => o.id === v.geldortId);
+  if (!ort) throw fehler("GELDORT_UNBEKANNT", "Den Geldort dieses Abos gibt es nicht mehr. Gib „geldort“ an.");
+
+  const warnungen: string[] = [];
+  const betrag = betragCents ?? v.betragCents;
+  if (betrag !== v.betragCents) warnungen.push(`Der Betrag weicht vom Abo ab (Abo: ${v.betragCents} Cent).`);
+  if (ort.operatingCompanyId !== v.firmaId) warnungen.push(`Der Geldort gehört nicht zu ${v.firmaName}: die Buchung zählt in der Verrechnung zwischen den Firmen.`);
+  const bestandVorher = await geldortBestandCents(db, ws, ort.id);
+  // Probelauf liefert Datum und Zeitraum, wie der Dienst sie wählt; erst danach die Dublettensuche.
+  const g = await buchen(ws, vorschau, async (tx) => {
+    await dublettenSperren(tx, ws, "ausgabe", [ort.id]);
+    const r = await aboBuchen(
+      ws,
+      { vorlageId: v.id, zeitraum, betragCents: betrag, datum, geldortId: ort.id, beschreibung, steuer: (steuerRoh as ExpenseTaxTreatment | undefined) ?? null },
+      ctx.userId,
+      tx,
+    );
+    // Gleiche Ausgabe ohne Abo (etwa per Hand oder crm_ausgabe_buchen gebucht)? Die neue Zeile selbst zählt nicht.
+    const treffer = (await ausgabeDubletten(ws, { firmaId: v.firmaId, betragCents: betrag, datum: r.datum, geldortId: ort.id, kategorie: v.kategorie, dealId: null, anteilDealIds: null }, tx)).filter((t) => t !== r.id);
+    const was = `eine Ausgabe über ${betrag} Cent am ${r.datum} aus ${ort.name}`;
+    const w = dublettenRegel(vorschau, treffer, trotz, was);
+    return { r, warnung: w, bestandDanach: await geldortBestandCents(tx, ws, ort.id) };
+  });
+  if (g.ergebnis.warnung) warnungen.push(g.ergebnis.warnung);
+  const { r } = g.ergebnis;
+  return {
+    ...kopf(vorschau),
+    abo: { id: v.id, name: v.name, betragCents: v.betragCents, rhythmus: v.rhythmusText },
+    zeitraum: r.zeitraum,
+    id: r.id,
+    belegnummer: r.belegnummer,
+    betragCents: r.betragCents,
+    datum: r.datum,
+    beschreibung: r.beschreibung,
+    kategorie: v.kategorie,
+    steuer: r.steuer,
+    firma: { id: v.firmaId, name: v.firmaName },
+    geldort: ortKurz(ort),
+    geldortBestand: { vorherCents: bestandVorher, danachCents: g.ergebnis.bestandDanach },
+    warnungen,
+    angelegt: angelegt(g.geschrieben, vorschau),
+  };
+}
+
+/** Abo per ID oder eindeutigem Namen; ausgeschaltete nur per ID oder genauem Namen. */
+function eindeutigVorlage<T extends { id: string; name: string; aktiv: boolean }>(liste: readonly T[], q: string): T {
+  const perId = liste.find((v) => v.id === q.trim());
+  if (perId) return perId;
+  return eindeutig(
+    liste.filter((v) => v.aktiv),
+    q,
+    "Abo",
+    () => ({}),
+    { genauGewinnt: true },
+  );
+}
+
 // ─── Einstieg ───────────────────────────────────────────────────────────────
 
 export function istGeldWerkzeug(name: string): name is GeldWerkzeug {
@@ -1284,5 +1489,11 @@ async function geldWerkzeugAusfuehren(ctx: GeldKontext, name: GeldWerkzeug, args
       return ausgabeStornierenWerkzeug(ctx, args);
     case "crm_konto_buchen":
       return kontoBuchenWerkzeug(ctx, args);
+    case "crm_firmenverrechnung":
+      return firmenverrechnungWerkzeug(ctx, args);
+    case "crm_abos_faellig":
+      return abosFaelligWerkzeug(ctx, args);
+    case "crm_abo_buchen":
+      return aboBuchenWerkzeug(ctx, args);
   }
 }

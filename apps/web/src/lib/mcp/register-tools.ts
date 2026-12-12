@@ -1485,7 +1485,7 @@ export function registerCrmTools(server: McpServer, req?: Request, zugriff: Geld
 
   geldTool(
     "crm_geld_uebersicht",
-    "Geldübersicht: je Firma die Geldorte (Bank, PayPal, Barkasse, Bargeld bei Mitarbeitern, Inhaber, Fremdkonto) mit Bestand, dazu offene Löhne gesamt und die Schuld gegenüber dem Inhaber. Alle Beträge in Cent. eingerichtet false heißt: die Lohnabrechnung ist noch nicht gestartet, dann buchen die Geld-Werkzeuge nichts.",
+    "Geldübersicht: je Firma die Geldorte (Bank, PayPal, Barkasse, Bargeld bei Mitarbeitern, Inhaber, Fremdkonto) mit Bestand, dazu offene Löhne gesamt, die Schuld gegenüber dem Inhaber (inhaberSchulden je Inhaber-Geldort: welche Firma wie viel schuldet) und den Stand zwischen den Firmen (firmenverrechnung, Einzelheiten in crm_firmenverrechnung). Alle Beträge in Cent. eingerichtet false heißt: die Lohnabrechnung ist noch nicht gestartet, dann buchen die Geld-Werkzeuge nichts.",
     empty
   );
   geldTool(
@@ -1644,6 +1644,31 @@ export function registerCrmTools(server: McpServer, req?: Request, zugriff: Geld
       notiz: z.string().optional(),
       trotzDublette: z.boolean().optional(),
       auchInaktive,
+      dryRun,
+    }
+  );
+  geldTool(
+    "crm_firmenverrechnung",
+    "Verrechnung zwischen den Firmen lesen (Kottke und Ceylan). Abgeleitet, keine eigene Buchung: jede Auszahlung, Ausgabe (bei aufgeteilten Ausgaben je Anteil) oder Kundenzahlung, bei der die Firma des Geldorts nicht die Firma des Lohns oder Auftrags ist, ergibt einen Posten mit Richtung (schuldner, glaeubiger); Umbuchungen der Art firmenausgleich gleichen aus, Stornos heben sich auf. Gezählt wird nur mit Geldort und ab dem Start der Lohnabrechnung. stand: je Firmenpaar der Saldo bis bis (ohne bis: bis heute) mit satz, etwa „Ceylan Operations schuldet Kottke-Umzüge 340 €“. von und bis (JJJJ-MM-TT, optional) begrenzen die Posten; imZeitraum ist deren Saldo. nichtGezaehlt: Umbuchungen zwischen Geldorten verschiedener Firmen mit anderer Art, bitte prüfen. limit Standard 100, höchstens 500. Beträge in Cent. Ausgleich buchen: crm_umbuchung_buchen mit art firmenausgleich.",
+    { von: z.string().optional(), bis: z.string().optional(), limit: z.number().optional() }
+  );
+  geldTool(
+    "crm_abos_faellig",
+    "Fällige Abos lesen: Vorlagen wiederkehrender Ausgaben (Software, Versicherung), für die im laufenden Monat oder Jahr noch keine Ausgabe gebucht und der Zeitraum nicht übersprungen ist. Je Abo Name, Betrag in Cent, Kategorie, Geldort, Firma, Zeitraum (JJJJ-MM oder JJJJ), fällig am und ob überfällig. Abos buchen sich nie von selbst; buchen mit crm_abo_buchen. alle: true listet zusätzlich alle Vorlagen, auch ausgeschaltete.",
+    { alle: z.boolean().optional() }
+  );
+  geldTool(
+    "crm_abo_buchen",
+    `Ein Abo aus den Vorlagen als Ausgabe buchen (Gemeinkosten der Firma des Abos, Kategorie des Abos). vorlage: ID oder eindeutiger Name (Liste in crm_abos_faellig). Optional: betragCents (ganze Cent, Standard der Betrag des Abos, eine Abweichung steht als Warnung da), datum JJJJ-MM-TT (Standard der Fälligkeitstag, wenn er schon war, sonst heute), geldort (${GELDORT}; Standard der des Abos), zeitraum (JJJJ-MM bei monatlich, JJJJ bei jährlich; Standard der laufende), beschreibung (Standard „Name, Zeitraum“), steuer (voll, teilweise, nicht). Die Ausgabe merkt sich Abo und Zeitraum; ist der Zeitraum schon gebucht, wird abgelehnt (eine zweite Zahlung als normale Ausgabe mit crm_ausgabe_buchen). Gleiche Ausgabe ohne Abo am selben Tag: Warnung, gebucht wird dann nur mit trotzDublette: true. Die Vorschau zeigt Betrag, Datum, Belegnummer und den Bestand des Geldorts vorher und danach. dryRun Standard true.`,
+    {
+      vorlage: z.string(),
+      betragCents: z.number().optional(),
+      datum: z.string().optional(),
+      geldort: z.string().optional(),
+      zeitraum: z.string().optional(),
+      beschreibung: z.string().optional(),
+      steuer: z.enum(["voll", "teilweise", "nicht"]).optional(),
+      trotzDublette: z.boolean().optional(),
       dryRun,
     }
   );
