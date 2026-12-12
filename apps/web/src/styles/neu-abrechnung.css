@@ -148,7 +148,7 @@
   }
 }
 
-/* ── Druck: nur das Blatt, ohne Hülle, schwarz auf weiß ── */
+/* ── Druck: nur das Blatt, ohne Hülle, schwarz auf weiß (feste Farben) ── */
 
 @media print {
   @page {
@@ -183,17 +183,17 @@
 
   [data-neu] .ab-blatt,
   [data-neu] .ab-blatt * {
-    color: #000 !important;
+    color: #000 !important; /* fest */
   }
 
   [data-neu] .ab-tabelle th,
   [data-neu] .ab-tabelle td {
-    border-bottom-color: #bbb;
+    border-bottom-color: #bbb; /* fest */
   }
 
   [data-neu] .ab-summen div {
     background: none;
-    box-shadow: inset 0 0 0 1px #bbb;
+    box-shadow: inset 0 0 0 1px #bbb; /* fest */
   }
 
   [data-neu] .ab-tabelle .ab-schmal-weg {
