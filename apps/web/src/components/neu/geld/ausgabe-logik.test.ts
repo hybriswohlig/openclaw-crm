@@ -128,3 +128,16 @@ describe("Fixwelle 1", () => {
     expect(ausgabeStornoText(500, "2026-11-12", 0, null)).toBe(`Die Ausgabe über ${euroText(500)} vom 12.11.2026 wird mit einer Gegenbuchung zurückgenommen. Beide Zeilen bleiben sichtbar.`);
   });
 });
+
+describe("vorStartHinweis (P4)", () => {
+  it("Datum vor dem Startdatum des Geldorts: Hinweis, sonst nichts", async () => {
+    const { vorStartHinweis } = await import("./ausgabe-logik");
+    const ort = { name: "Dario privat", startDatum: "2026-12-12" };
+    expect(vorStartHinweis("2026-12-01", ort)).toBe(
+      "Das Datum liegt vor dem Startdatum von Dario privat (12.12.2026). Die Ausgabe zählt dann nicht im Bestand und nicht in der Verrechnung zwischen den Firmen, weil der Startbestand sie schon enthalten sollte.",
+    );
+    expect(vorStartHinweis("2026-12-12", ort)).toBeNull();
+    expect(vorStartHinweis("2026-12-01", null)).toBeNull();
+    expect(vorStartHinweis("", ort)).toBeNull();
+  });
+});

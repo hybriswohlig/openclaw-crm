@@ -24,6 +24,7 @@ import {
   betragLesenUi,
   gleichVerteilt,
   sperrGrund,
+  vorStartHinweis,
   vorschlagZusammenfuehren,
   wocheUm,
   type AufteilZeile,
@@ -394,6 +395,9 @@ function Formular({
         Woher kam das Geld?
         <OrtAuswahl orte={stamm.orte} firmen={stamm.firmen} wert={geldortId} onWert={setGeldortId} leer="Nicht angeben" disabled={beschaeftigt} />
       </label>
+      {vorStartHinweis(datum, stamm.orte.find((o) => o.id === geldortId) ?? null) ? (
+        <p className="akte-dialog-info">{vorStartHinweis(datum, stamm.orte.find((o) => o.id === geldortId) ?? null)}</p>
+      ) : null}
 
       <div className="akte-dialog-feld">
         <span id={`${id}-gehoert`}>Gehört zu</span>

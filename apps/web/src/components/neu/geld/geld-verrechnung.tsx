@@ -151,7 +151,8 @@ function Stand({ daten, onAusgleich }: { daten: FirmenverrechnungAnsicht; onAusg
       <span className="gs-kennzahl-titel">{daten.bis ? `Stand am ${tagKurz(daten.bis)}` : "Stand heute"}</span>
       {paare.map((s) => (
         <div key={s.firmen.join("|")} className="gs-stand-zeile">
-          <b className="gs-stand-satz">{standText(s, daten.firmen)}</b>
+          {/* Betrag und € bleiben zusammen (kein Umbruch vor dem Zeichen). */}
+          <b className="gs-stand-satz">{standText(s, daten.firmen).replace(/ €$/, "\u00a0€")}</b>
           {s.betragCents > 0 ? (
             <GlassButton size="sm" onClick={() => onAusgleich(s)}>
               Ausgleich buchen

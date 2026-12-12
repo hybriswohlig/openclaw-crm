@@ -126,3 +126,14 @@ export function sperrGrund(betragEingabe: string, stand: AufteilStand): string |
   }
   return stand.ok ? null : stand.fehler;
 }
+
+/**
+ * Hinweis, wenn das Datum vor dem Startdatum des Geldorts liegt (P4): Bestand
+ * und Verrechnung zählen nur ab dem Startdatum, der Startbestand enthält das
+ * Frühere schon. Sonst null.
+ */
+export function vorStartHinweis(datum: string, ort: { name: string; startDatum: string } | null): string | null {
+  if (!ort || !/^\d{4}-\d{2}-\d{2}$/.test(datum) || datum >= ort.startDatum) return null;
+  const [j, m, d] = ort.startDatum.split("-");
+  return `Das Datum liegt vor dem Startdatum von ${ort.name} (${d}.${m}.${j}). Die Ausgabe zählt dann nicht im Bestand und nicht in der Verrechnung zwischen den Firmen, weil der Startbestand sie schon enthalten sollte.`;
+}
