@@ -178,11 +178,51 @@
     max-width: none;
   }
 
+  /* Glas-Hülle aus: kein Abschneiden nach Seite 1, kein Frost, kein Glanzring (Fixwelle 1, W3). */
   [data-neu] .ab-blatt {
     padding: 0;
     background: none !important;
     box-shadow: none !important;
     backdrop-filter: none !important;
+    overflow: visible !important;
+    contain: none !important;
+    isolation: auto !important;
+  }
+
+  [data-neu] .ab-blatt::before,
+  [data-neu] .ab-blatt::after {
+    display: none !important;
+  }
+
+  /* Auch im dunklen Modus mit „Hintergrundgrafiken drucken“ weißes Papier. */
+  html:has(.ab-seite),
+  body:has(.ab-seite),
+  body:has(.ab-seite) [data-neu] {
+    background: #fff !important; /* fest */
+    color-scheme: light;
+  }
+
+  [data-neu] .ab-seite,
+  [data-neu] .neu-inhalt {
+    overflow: visible !important;
+  }
+
+  [data-neu] .ab-tabelle tr {
+    break-inside: avoid;
+  }
+
+  /* Firmenkopf nicht allein unten auf der Seite; die Tabelle darf umbrechen (Kopfzeile wiederholt sich). */
+  [data-neu] .ab-firma h3 {
+    break-after: avoid;
+  }
+
+  [data-neu] .ab-summen {
+    break-inside: avoid;
+  }
+
+  /* Fest stehende Hinweise der Seite (etwa der Cookie-Hinweis) nicht mitdrucken. */
+  body:has(.ab-seite) .fixed {
+    display: none !important;
   }
 
   [data-neu] .ab-blatt,
@@ -205,6 +245,6 @@
   }
 
   [data-neu] .ab-firma {
-    break-inside: avoid-page;
+    break-inside: auto;
   }
 }
