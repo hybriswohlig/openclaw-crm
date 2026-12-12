@@ -65,16 +65,14 @@ export type EmployeeLedgerKind =
   | "in_kind";
 
 /**
- * Ledger kinds that count as Personalkosten / Betriebsausgabe (owner decision
- * 2026-06-12): earnings, plus reimbursements (Auslagen, z.B. Sprit) and
- * in-kind purchases (Sachbezug). `payment` rows stay excluded — they merely
- * settle an already-recognised earning in cash.
+ * Ledger kinds that count as Personalkosten / Betriebsausgabe in der
+ * Firmenübersicht: earnings, plus reimbursements (Auslagen, z.B. Sprit).
+ * `payment` rows stay excluded, they merely settle an already-recognised
+ * earning in cash. Sachbezug (`in_kind`) begleicht Lohn in Waren und zählt
+ * seit P1b nirgends mehr als Kosten (Entscheidung 12.12.2026, wie Marge,
+ * Statistik und Umsatz & Quellen in services/auftragskosten.ts).
  */
-const COST_LEDGER_KINDS: EmployeeLedgerKind[] = [
-  "earning",
-  "reimbursement",
-  "in_kind",
-];
+const COST_LEDGER_KINDS: EmployeeLedgerKind[] = ["earning", "reimbursement"];
 
 /**
  * Resolve the live operating company of a deal (the `operating_company`

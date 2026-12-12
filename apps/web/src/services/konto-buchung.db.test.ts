@@ -112,6 +112,16 @@ describe.skipIf(!url)("Konto-Buchungen auf Postgres", { timeout: 30_000 }, () =>
     expect((await personalkostenJeAuftrag(ws, [deal])).get(deal)).toBe(vorher + 2500);
   });
 
+  it("Firmenübersicht: Sachbezug zählt nicht als Personalkosten (W2, wie Marge und Statistik)", async () => {
+    const { getFinancialOverview } = await import("./financial");
+    const p = await neuePerson();
+    const vorher = (await getFinancialOverview(ws, "2026-11")).summary.totalEmployeeCosts;
+    await kontoBuchen(ws, { art: "lohn", employeeId: p, firmaId: firmaK, datum: "2026-11-20", betragCents: 30000 }, "u1");
+    await kontoBuchen(ws, { art: "sachbezug", employeeId: p, firmaId: firmaK, datum: "2026-11-21", betragCents: 10000 }, "u1");
+    const nachher = (await getFinancialOverview(ws, "2026-11")).summary.totalEmployeeCosts;
+    expect(nachher - vorher).toBeCloseTo(300, 6);
+  });
+
   it("Sachbezug-Rest wird mit dem nächsten Lohn verrechnet", async () => {
     const p = await neuePerson();
     const s = await kontoBuchen(ws, { art: "sachbezug", employeeId: p, firmaId: firmaK, datum: "2026-12-01", betragCents: 3000 }, "u1");
