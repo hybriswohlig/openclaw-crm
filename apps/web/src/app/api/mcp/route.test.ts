@@ -276,4 +276,23 @@ describe("Lohn und Geld nur mit Scope „geld“ am Schlüssel", () => {
     expect(r.isError).toBe(true);
     expect(JSON.parse(r.text)).toMatchObject({ code: "NUR_LESEN" });
   });
+
+  it("Batch nur aus abgelehnten Geld-Aufrufen: je Aufruf die deutsche Ablehnung (Abschlussreview K6)", async () => {
+    const res = await POST(
+      new Request("https://darioushkottke.online/api/mcp", {
+        method: "POST",
+        headers: { "content-type": "application/json", accept: "application/json, text/event-stream", authorization: "Bearer oc_sk_test" },
+        body: JSON.stringify([
+          { jsonrpc: "2.0", id: 7, method: "tools/call", params: { name: "crm_auszahlung_buchen", arguments: {} } },
+          { jsonrpc: "2.0", id: 8, method: "tools/call", params: { name: "crm_geld_uebersicht", arguments: {} } },
+        ]),
+      })
+    );
+    const body = (await res.json()) as Array<{ id: number; result: { isError: boolean; content: Array<{ text: string }> } }>;
+    expect(body.map((b) => b.id)).toEqual([7, 8]);
+    for (const b of body) {
+      expect(b.result.isError).toBe(true);
+      expect(JSON.parse(b.result.content[0].text)).toMatchObject({ code: "KEIN_GELD_ZUGRIFF" });
+    }
+  });
 });

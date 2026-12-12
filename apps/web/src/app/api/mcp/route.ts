@@ -89,17 +89,31 @@ async function geldAblehnung(req: Request, zugriff: GeldZugriff): Promise<Respon
   } catch {
     return null;
   }
-  if (!body || typeof body !== "object" || Array.isArray(body)) return null;
-  const msg = body as { id?: unknown; method?: unknown; params?: { name?: unknown } };
+  // Batch (Abschlussreview K6): nur wenn JEDER Aufruf ein abgelehntes Geld-Werkzeug ist, je Aufruf die
+  // deutsche Ablehnung. Gemischte Batches gehen ans SDK („Tool not found“); gesperrt sind sie dort trotzdem.
+  if (Array.isArray(body)) {
+    if (body.length === 0) return null;
+    const antworten = body.map((m) => ablehnungFuer(m, zugriff));
+    if (antworten.some((a) => a === null)) return null;
+    return Response.json(antworten);
+  }
+  const antwort = ablehnungFuer(body, zugriff);
+  return antwort ? Response.json(antwort) : null;
+}
+
+/** JSON-RPC-Antwort mit der deutschen Ablehnung, wenn `m` ein nicht erlaubtes Geld-Werkzeug aufruft; sonst null. */
+function ablehnungFuer(m: unknown, zugriff: GeldZugriff): Record<string, unknown> | null {
+  if (!m || typeof m !== "object" || Array.isArray(m)) return null;
+  const msg = m as { id?: unknown; method?: unknown; params?: { name?: unknown } };
   const name = msg.params?.name;
   if (msg.method !== "tools/call" || typeof name !== "string" || !istGeldWerkzeug(name)) return null;
   const fehler = geldZugriffFehler(name, zugriff);
   if (!fehler) return null;
-  return Response.json({
+  return {
     jsonrpc: "2.0",
     id: msg.id ?? null,
     result: { content: [{ type: "text", text: JSON.stringify(fehler, null, 2) }], isError: true },
-  });
+  };
 }
 
 function createCrmMcp(req: Request, zugriff: GeldZugriff = OHNE_GELD) {
