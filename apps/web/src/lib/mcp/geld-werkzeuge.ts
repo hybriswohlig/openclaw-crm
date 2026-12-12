@@ -983,7 +983,8 @@ async function ausgabeBuchenWerkzeug(ctx: GeldKontext, a: Args) {
     : anteile
       ? ` aufgeteilt auf ${anteile.map((x) => anteilAuftraege.get(x.dealId)?.name ?? x.dealId).join(", ")}`
       : "";
-  const was = `eine Ausgabe (${kategorie}) über ${betragCents} Cent am ${datum} aus ${ort.name}${ziel}`;
+  const kategorieName = EXPENSE_CATEGORIES.find((c) => c.value === kategorie)?.label ?? kategorie;
+  const was = `eine Ausgabe (${kategorieName}) über ${betragCents} Cent am ${datum} aus ${ort.name}${ziel}`;
   const w = dublettenRegel(vorschau, await ausgabeDubletten(ws, dublette), trotz, was);
   if (w) warnungen.push(w);
   const bestandVorher = await geldortBestandCents(db, ws, ort.id);
