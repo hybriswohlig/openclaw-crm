@@ -1,6 +1,7 @@
 // Geldorte: Typen und Bestandsrechnung (rein, ohne Datenbankzugriff).
 // Hinweis: Diese Datei darf nichts aus dem Schema importieren, das Schema
 // importiert die Typen von hier.
+import type { FirmenSaldo } from "./firmenverrechnung";
 
 export const GELDORT_ARTEN = ["bank", "paypal", "bar", "person", "inhaber", "fremdkonto"] as const;
 export type GeldortArt = (typeof GELDORT_ARTEN)[number];
@@ -38,10 +39,24 @@ export interface GeldortAnsicht {
   startDatum: string;
 }
 
+/** Negativer Bestand eines Inhaber-Geldorts: so viel schuldet die Firma dem Inhaber. */
+export interface InhaberSchuld {
+  geldortId: string;
+  geldortName: string;
+  firmaId: string;
+  firmaName: string;
+  /** Immer positiv. */
+  betragCents: number;
+}
+
 export interface GeldUebersicht {
   orte: GeldortAnsicht[];
   offeneLoehneCents: number;
   inhaberSchuldCents: number;
+  /** Je Inhaber-Geldort im Minus (auch stillgelegte), Summe = `inhaberSchuldCents` (P4). */
+  inhaberSchulden: InhaberSchuld[];
+  /** Stand der Verrechnung zwischen den Firmen je Paar, aus `services/firmenverrechnung.ts` (P4). */
+  firmenStand: FirmenSaldo[];
   firmen: { id: string; name: string }[];
   /**
    * Lohn und Geld sind gestartet: es gibt einen Geldort außer Art `person`

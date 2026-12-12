@@ -296,18 +296,22 @@ function stuecke<T>(liste: T[]): T[][] {
   return out;
 }
 
-/** Name und aktuelle Betriebsfirma je Auftrag (nur Aufträge dieses Workspace). */
-async function dealInfos(ws: string, ids: string[]): Promise<Map<string, { name: string | null; firmaId: string | null }>> {
+/** Name und aktuelle Betriebsfirma je Auftrag (nur Aufträge dieses Workspace). Mit `ex` in der Transaktion des Aufrufers. */
+export async function dealInfos(
+  ws: string,
+  ids: string[],
+  ex: DbExecutor = db,
+): Promise<Map<string, { name: string | null; firmaId: string | null }>> {
   const out = new Map<string, { name: string | null; firmaId: string | null }>();
   const einzig = [...new Set(ids)];
   if (einzig.length === 0) return out;
-  const [obj] = await db
+  const [obj] = await ex
     .select({ id: objects.id })
     .from(objects)
     .where(and(eq(objects.workspaceId, ws), eq(objects.slug, "deals")))
     .limit(1);
   if (!obj) return out;
-  const attrs = await db
+  const attrs = await ex
     .select({ id: attributes.id, slug: attributes.slug })
     .from(attributes)
     .where(and(eq(attributes.objectId, obj.id), inArray(attributes.slug, ["name", "operating_company"])));
@@ -316,7 +320,7 @@ async function dealInfos(ws: string, ids: string[]): Promise<Map<string, { name:
   if (!nameId && !firmaAttrId) return out;
   const attrIds = [nameId, firmaAttrId].filter((x): x is string => !!x);
   for (const teil of stuecke(einzig)) {
-    const werte = await db
+    const werte = await ex
       .select({
         recordId: recordValues.recordId,
         attributeId: recordValues.attributeId,
@@ -664,11 +668,14 @@ async function offeneLoehneCents(ws: string): Promise<number> {
 
 /** `GET /api/v1/geld/uebersicht`. */
 export async function ladeGeldUebersicht(ws: string): Promise<GeldUebersicht> {
-  const [alleOrte, firmen, personen, offen] = await Promise.all([
+  // Dynamisch: der Dienst der Firmenverrechnung liest selbst aus dieser Datei.
+  const { firmenStand: ladeFirmenStand } = await import("./firmenverrechnung");
+  const [alleOrte, firmen, personen, offen, firmenStand] = await Promise.all([
     db.select().from(geldorte).where(eq(geldorte.workspaceId, ws)),
     ladeFirmen(ws),
     db.select({ id: employees.id, name: employees.name }).from(employees).where(eq(employees.workspaceId, ws)),
     offeneLoehneCents(ws),
+    ladeFirmenStand(ws),
   ]);
   const orteInfo = new Map<string, OrtInfo>(
     alleOrte.map((o) => [o.id, { firmaId: o.operatingCompanyId, art: o.art, employeeId: o.employeeId }])
@@ -695,9 +702,11 @@ export async function ladeGeldUebersicht(ws: string): Promise<GeldUebersicht> {
   }));
 
   // Schuld an den Inhaber: negative Bestände der Inhaber-Geldorte, auch inaktiver.
-  const inhaberSchuldCents = ansichten
+  const inhaberSchulden = ansichten
     .filter((o) => o.art === "inhaber" && o.bestandCents < 0)
-    .reduce((s, o) => s - o.bestandCents, 0);
+    .map((o) => ({ geldortId: o.id, geldortName: o.name, firmaId: o.firmaId, firmaName: o.firmaName, betragCents: -o.bestandCents }))
+    .sort((a, b) => a.firmaName.localeCompare(b.firmaName, "de") || a.geldortName.localeCompare(b.geldortName, "de"));
+  const inhaberSchuldCents = inhaberSchulden.reduce((s, o) => s + o.betragCents, 0);
 
   const orte = ansichten
     .filter((o) => o.aktiv)
@@ -711,5 +720,5 @@ export async function ladeGeldUebersicht(ws: string): Promise<GeldUebersicht> {
   // Wie `featureStart`: gestartet ist, sobald es einen Geldort außer Art person gibt.
   const eingerichtet = alleOrte.some((o) => o.art !== "person");
 
-  return { orte, offeneLoehneCents: offen, inhaberSchuldCents, firmen, eingerichtet };
+  return { orte, offeneLoehneCents: offen, inhaberSchuldCents, inhaberSchulden, firmenStand, firmen, eingerichtet };
 }
