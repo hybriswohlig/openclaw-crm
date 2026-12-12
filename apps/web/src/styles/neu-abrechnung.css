@@ -4,6 +4,10 @@
   max-width: 920px;
 }
 
+[data-neu] .ab-seite > .neu-kopf {
+  margin-bottom: 16px;
+}
+
 [data-neu] .ab-steuerung {
   display: flex;
   flex-wrap: wrap;

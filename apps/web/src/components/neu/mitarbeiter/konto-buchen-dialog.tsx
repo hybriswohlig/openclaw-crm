@@ -104,7 +104,7 @@ export function KontoBuchenDialog({
                 disabled={beschaeftigt}
                 aria-label="Was buchen"
               >
-                <GlassSegmentedControlItem value="lohn">Lohn ohne Auftrag</GlassSegmentedControlItem>
+                <GlassSegmentedControlItem value="lohn">Lohn</GlassSegmentedControlItem>
                 <GlassSegmentedControlItem value="sachbezug">Sachbezug</GlassSegmentedControlItem>
                 <GlassSegmentedControlItem value="erstattung">Erstattung</GlassSegmentedControlItem>
               </GlassSegmentedControl>

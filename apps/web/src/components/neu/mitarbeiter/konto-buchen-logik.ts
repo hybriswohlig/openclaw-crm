@@ -7,7 +7,7 @@ export type KontoArt = "lohn" | "sachbezug" | "erstattung";
 export const KONTO_ART_TEXT: Record<KontoArt, { titel: string; hilfe: string; erfolg: string }> = {
   lohn: {
     titel: "Lohn ohne Auftrag",
-    hilfe: "Für Arbeit, die zu keinem Auftrag gehört, etwa ein Bürotag. Nach Stunden mit dem Satz der Person oder als fester Betrag.",
+    hilfe: "Lohn ohne Auftrag, etwa für einen Bürotag. Nach Stunden mit dem Satz der Person oder als fester Betrag.",
     erfolg: "Lohn gebucht.",
   },
   sachbezug: {
