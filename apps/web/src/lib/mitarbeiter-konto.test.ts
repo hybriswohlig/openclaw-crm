@@ -100,3 +100,19 @@ describe("kontoSalden", () => {
     expect(kontoSalden([])).toEqual({ salden: [], gesamtCents: 0 });
   });
 });
+
+describe("kontoZeileStornierbar (Fixwelle 1)", () => {
+  it("Sachbezug, Erstattung ohne Ausgabe und Lohn ohne Auftrag; nicht storniert und über 0", async () => {
+    const { kontoZeileStornierbar } = await import("./mitarbeiter-konto");
+    const z = { quelle: "sachbezug", kind: "in_kind", dealId: null, hatAusgabe: false, storniert: false, gespeichertCents: 3000 };
+    expect(kontoZeileStornierbar(z)).toBe(true);
+    expect(kontoZeileStornierbar({ ...z, quelle: "auslage", kind: "reimbursement" })).toBe(true);
+    expect(kontoZeileStornierbar({ ...z, quelle: "auslage", kind: "reimbursement", hatAusgabe: true })).toBe(false);
+    expect(kontoZeileStornierbar({ ...z, quelle: "lohn", kind: "earning" })).toBe(true);
+    expect(kontoZeileStornierbar({ ...z, quelle: "lohn", kind: "earning", dealId: "d1" })).toBe(false);
+    expect(kontoZeileStornierbar({ ...z, storniert: true })).toBe(false);
+    expect(kontoZeileStornierbar({ ...z, gespeichertCents: -3000 })).toBe(false);
+    expect(kontoZeileStornierbar({ ...z, quelle: "auszahlung", kind: "payment" })).toBe(false);
+    expect(kontoZeileStornierbar({ ...z, quelle: null, kind: "in_kind" })).toBe(false);
+  });
+});

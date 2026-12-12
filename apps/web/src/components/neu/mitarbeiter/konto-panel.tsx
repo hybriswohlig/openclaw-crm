@@ -11,6 +11,7 @@ import { datumKurz, euroText } from "@/lib/anzeige";
 import { berlinDateString } from "@/lib/berlin-date";
 import { kontoMeta, type KontoZeile, type MitarbeiterKonto } from "@/lib/mitarbeiter-konto";
 import { KontoBuchenDialog } from "./konto-buchen-dialog";
+import { KontoStornoFrage } from "./konto-storno";
 import { kontoLaden } from "./mitarbeiter-api";
 
 type Zustand = { art: "laden" } | { art: "fehler"; meldung: string } | { art: "fertig"; konto: MitarbeiterKonto };
@@ -52,6 +53,7 @@ export function KontoPanel({ personId, personName, onGeaendert }: { personId: st
   const [bezahlen, setBezahlen] = useState(false);
   const [buchen, setBuchen] = useState(false);
   const [storno, setStorno] = useState<KontoZeile | null>(null);
+  const [freiStorno, setFreiStorno] = useState<KontoZeile | null>(null);
   // Antworten zu einer vorher gewählten Person verwerfen.
   const aktuelleId = useRef(personId);
   useEffect(() => {
@@ -76,6 +78,7 @@ export function KontoPanel({ personId, personName, onGeaendert }: { personId: st
     setBezahlen(false);
     setBuchen(false);
     setStorno(null);
+    setFreiStorno(null);
     void laden(false, () => aktiv);
     return () => {
       aktiv = false;
@@ -166,7 +169,12 @@ export function KontoPanel({ personId, personName, onGeaendert }: { personId: st
             <>
               <ul className="ma-konto-liste" aria-label={`Buchungen von ${personName}`} aria-busy={neuLaden || undefined}>
                 {zeilen.map((z) => (
-                  <KontoZeileAnsicht key={z.id} z={z} mitFirma={mehrereFirmen} onStornieren={kontoAuszahlungStornierbar(z) ? () => setStorno(z) : undefined} />
+                  <KontoZeileAnsicht
+                    key={z.id}
+                    z={z}
+                    mitFirma={mehrereFirmen}
+                    onStornieren={kontoAuszahlungStornierbar(z) ? () => setStorno(z) : z.freiStornierbar ? () => setFreiStorno(z) : undefined}
+                  />
                 ))}
               </ul>
               {konto.zeilen.length > ERSTE_ZEILEN ? (
@@ -196,6 +204,17 @@ export function KontoPanel({ personId, personName, onGeaendert }: { personId: st
           portalZiel={portalZiel}
           onFertig={nachBuchen}
           onSchliessen={() => setBuchen(false)}
+        />
+      ) : null}
+      {freiStorno ? (
+        <KontoStornoFrage
+          zeile={freiStorno}
+          portalZiel={portalZiel}
+          onSchliessen={() => setFreiStorno(null)}
+          onFertig={() => {
+            setFreiStorno(null);
+            nachStorno();
+          }}
         />
       ) : null}
       {storno ? (
@@ -253,7 +272,7 @@ function KontoZeileAnsicht({ z, mitFirma, onStornieren }: { z: KontoZeile; mitFi
           <button
             type="button"
             className="ez-link ma-konto-storno"
-            aria-label={`Auszahlung über ${euroText(Math.abs(z.betragCents))} vom ${datumText(z.datum)} stornieren`}
+            aria-label={`${z.kind === "payment" ? "Auszahlung" : z.text} über ${euroText(Math.abs(z.betragCents))} vom ${datumText(z.datum)} stornieren`}
             onClick={onStornieren}
           >
             Stornieren

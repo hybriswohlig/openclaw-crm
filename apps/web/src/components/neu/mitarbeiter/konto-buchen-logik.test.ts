@@ -19,3 +19,12 @@ describe("Texte", () => {
     for (const t of Object.values(KONTO_ART_TEXT)) for (const x of Object.values(t)) expect(x).not.toMatch(/[—–]/);
   });
 });
+
+describe("kontoStornoText", () => {
+  it("nennt Art, Betrag und Datum mit Jahr, ohne Gedankenstrich", async () => {
+    const { kontoStornoText } = await import("./konto-buchen-logik");
+    const t = kontoStornoText({ text: "Sachbezug", betragCents: -3000, datum: "2026-12-11" }, (c) => `${c / 100} €`);
+    expect(t).toBe("Sachbezug über 30 € vom 11.12.2026 wird mit einer Gegenbuchung zurückgenommen. Beide Zeilen bleiben im Konto sichtbar, Zuordnungen zu Auszahlungen werden neu verteilt.");
+    expect(t).not.toMatch(/[—–]/);
+  });
+});

@@ -32,3 +32,9 @@ export function stundenZuMinuten(eingabe: string): number | null {
   if (min === null || min <= 0 || min > 24 * 60) return null;
   return min;
 }
+
+/** Rückfrage vor dem Storno einer freien Kontobuchung (Fixwelle 1). */
+export function kontoStornoText(z: { text: string; betragCents: number; datum: string }, euro: (cent: number) => string): string {
+  const [j, m, d] = z.datum.slice(0, 10).split("-");
+  return `${z.text} über ${euro(Math.abs(z.betragCents))} vom ${d}.${m}.${j} wird mit einer Gegenbuchung zurückgenommen. Beide Zeilen bleiben im Konto sichtbar, Zuordnungen zu Auszahlungen werden neu verteilt.`;
+}

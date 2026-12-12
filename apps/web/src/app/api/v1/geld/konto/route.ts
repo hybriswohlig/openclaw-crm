@@ -3,12 +3,15 @@
  * Lohn ohne Auftrag, Sachbezug oder Erstattung im Mitarbeiterkonto (Lohn P1b).
  *   `{ art: "lohn" | "sachbezug" | "erstattung", employeeId, firmaId, datum, betragCents?, arbeitMin?, dealId?, notiz? }`
  *   → 201 `{ ledgerId, betragCents, zugeordnetCents }`
- * Fehler mit deutschem Text: Eingabe 400, nicht eingerichtet 409.
+ *   `{ aktion: "stornieren", ledgerId, grund? }` → 201 `{ art, gegenId }`: Sachbezug,
+ *   Erstattung oder Lohn ohne Auftrag als Gegenbuchung (Fixwelle 1)
+ * Fehler mit deutschem Text: Eingabe 400, unbekannt 404, Zustand und nicht eingerichtet 409.
  */
 import { NextRequest, NextResponse } from "next/server";
 import { badRequest, forbidden, getAuthContext, isReadOnlyApiKey, success, unauthorized } from "@/lib/api-utils";
 import { LohnNichtEingerichtet } from "@/lib/geldorte";
 import { KONTO_BUCHUNG_ARTEN, KontoBuchungFehler, kontoBuchen, type KontoBuchungArt } from "@/services/konto-buchung";
+import { KontoStornoFehler, kontoBuchungStornieren } from "@/services/konto-storno";
 
 export const dynamic = "force-dynamic";
 
@@ -29,6 +32,23 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
   } catch {
     return badRequest("Ungültiger JSON-Inhalt.");
   }
+  if (b.aktion === "stornieren") {
+    if (!istId(b.ledgerId)) return badRequest("Welche Buchung soll storniert werden?");
+    if (b.grund !== undefined && b.grund !== null && (typeof b.grund !== "string" || b.grund.trim().length > 500)) {
+      return badRequest("Der Grund darf höchstens 500 Zeichen haben.");
+    }
+    try {
+      const r = await kontoBuchungStornieren(ctx.workspaceId, b.ledgerId, ctx.userId ?? null, { grund: typeof b.grund === "string" ? b.grund : null });
+      return success(r, 201);
+    } catch (err) {
+      if (err instanceof KontoStornoFehler) {
+        return NextResponse.json({ error: { code: err.code, message: err.message } }, { status: err.code === "NICHT_GEFUNDEN" ? 404 : 409 });
+      }
+      if (err instanceof LohnNichtEingerichtet) return NextResponse.json({ error: { code: err.code, message: err.message } }, { status: 409 });
+      throw err;
+    }
+  }
+  if (b.aktion !== undefined && b.aktion !== "buchen") return badRequest("aktion muss buchen oder stornieren sein.");
   if (typeof b.art !== "string" || !(KONTO_BUCHUNG_ARTEN as readonly string[]).includes(b.art)) return badRequest("Diese Art von Buchung gibt es nicht.");
   if (!istId(b.employeeId)) return badRequest("Bitte eine Person wählen.");
   if (!istId(b.firmaId)) return badRequest("Bitte eine Firma wählen.");

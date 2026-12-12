@@ -1,9 +1,10 @@
 import { NextRequest } from "next/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const m = vi.hoisted(() => ({ ctx: null as null | Record<string, unknown>, buchen: vi.fn() }));
+const m = vi.hoisted(() => ({ ctx: null as null | Record<string, unknown>, buchen: vi.fn(), storno: vi.fn() }));
 vi.mock("@/lib/api-utils", async (orig) => ({ ...(await orig<typeof import("@/lib/api-utils")>()), getAuthContext: async () => m.ctx }));
 vi.mock("@/services/konto-buchung", async (orig) => ({ ...(await orig<typeof import("@/services/konto-buchung")>()), kontoBuchen: m.buchen }));
+vi.mock("@/services/konto-storno", async (orig) => ({ ...(await orig<typeof import("@/services/konto-storno")>()), kontoBuchungStornieren: m.storno }));
 
 const { POST } = await import("./route");
 const { KontoBuchungFehler } = await import("@/services/konto-buchung");
@@ -48,5 +49,36 @@ describe("POST /api/v1/geld/konto", () => {
     expect((await r.json()).error.message).toBe("Für diese Person ist kein Stundensatz hinterlegt.");
     m.buchen.mockRejectedValueOnce(new LohnNichtEingerichtet());
     expect((await POST(req(lohn))).status).toBe(409);
+  });
+});
+
+describe("POST /api/v1/geld/konto, stornieren", () => {
+  beforeEach(() => {
+    m.ctx = { userId: "u1", workspaceId: "w1", authMethod: "cookie" };
+    m.storno.mockReset().mockResolvedValue({ art: "sachbezug", gegenId: "g1" });
+  });
+
+  it("nur Menschen, Gegenbuchung im Workspace mit Grund", async () => {
+    for (const access of ["read", "full"]) {
+      m.ctx = { userId: "u1", workspaceId: "w1", authMethod: "api_key", apiKeyAccess: access };
+      expect((await POST(req({ aktion: "stornieren", ledgerId: "l1" }))).status).toBe(403);
+    }
+    expect(m.storno).not.toHaveBeenCalled();
+    m.ctx = { userId: "u1", workspaceId: "w1", authMethod: "cookie" };
+    const r = await POST(req({ aktion: "stornieren", ledgerId: "l1", grund: "falsch getippt" }));
+    expect(r.status).toBe(201);
+    expect(m.storno).toHaveBeenCalledWith("w1", "l1", "u1", { grund: "falsch getippt" });
+  });
+
+  it("Fehler: ohne id 400, unbekannt 404, Zustand 409", async () => {
+    const { KontoStornoFehler } = await import("@/services/konto-storno");
+    expect((await POST(req({ aktion: "stornieren" }))).status).toBe(400);
+    expect((await POST(req({ aktion: "loeschen", ledgerId: "l1" }))).status).toBe(400);
+    m.storno.mockRejectedValueOnce(new KontoStornoFehler("NICHT_GEFUNDEN"));
+    expect((await POST(req({ aktion: "stornieren", ledgerId: "x" }))).status).toBe(404);
+    m.storno.mockRejectedValueOnce(new KontoStornoFehler("SCHON_STORNIERT"));
+    const r = await POST(req({ aktion: "stornieren", ledgerId: "x" }));
+    expect(r.status).toBe(409);
+    expect((await r.json()).error.message).toBe("Diese Buchung ist schon storniert.");
   });
 });

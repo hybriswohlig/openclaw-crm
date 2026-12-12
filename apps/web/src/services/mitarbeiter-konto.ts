@@ -28,6 +28,7 @@ export async function ladeKonto(ws: string, employeeId: string): Promise<Mitarbe
       erhaltenUeberEmployeeId: employeeLedger.erhaltenUeberEmployeeId,
       gespeicherteFirmaId: employeeLedger.operatingCompanyId,
       basis: employeeLedger.basis,
+      expenseId: employeeLedger.expenseId,
     })
     .from(employeeLedger)
     .where(and(eq(employeeLedger.workspaceId, ws), eq(employeeLedger.employeeId, employeeId)));
@@ -77,6 +78,7 @@ export async function ladeKonto(ws: string, employeeId: string): Promise<Mitarbe
       ueberName: z?.erhaltenUeberEmployeeId ? ueberName.get(z.erhaltenUeberEmployeeId) ?? null : null,
       storniertVonId: z?.storniertVonId ?? null,
       basis: (z?.basis as LohnBasis | null | undefined) ?? null,
+      hatAusgabe: !!z?.expenseId,
       // Ohne gespeicherte Firma wird nicht unter den offenen Forderungen gesucht: Rest unbekannt.
       offenCents: z?.gespeicherteFirmaId ? offen.get(r.id) : null,
     });
