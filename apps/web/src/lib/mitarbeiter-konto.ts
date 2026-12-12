@@ -40,7 +40,7 @@ export interface KontoZeile {
   storniert: boolean;
   /** Gegenzeile einer Korrektur oder eines Stornos. */
   gegenzeile: boolean;
-  /** Sachbezug, Erstattung ohne Ausgabe oder Lohn ohne Auftrag, noch nicht storniert: „Stornieren“ im Konto (Fixwelle 1). */
+  /** Sachbezug, Erstattung oder Auslage oder Lohn ohne Auftrag, noch nicht storniert: „Stornieren“ im Konto (Fixwelle 1, Lohn P2). */
   freiStornierbar?: boolean;
   /** Rechenbasis einer Lohnzeile (Stunden und Satz oder Pauschale), sonst null (P1b, für die Abrechnung). */
   basis?: LohnBasis | null;
@@ -189,7 +189,11 @@ export function kontoZeileAus(r: KontoRoh): KontoZeile {
   };
 }
 
-/** Welche Kontozeilen `kontoBuchungStornieren` storniert: Sachbezug, Erstattung ohne Ausgabe, Lohn ohne Auftrag (Fixwelle 1). */
+/**
+ * Welche Kontozeilen `kontoBuchungStornieren` storniert: Sachbezug, Erstattung
+ * (auch die Auslage mit Beleg aus dem Portal, dann mit ihrer Ausgabe, Lohn P2)
+ * und Lohn ohne Auftrag (Fixwelle 1).
+ */
 export function kontoZeileStornierbar(z: {
   quelle: string | null;
   kind: string;
@@ -200,7 +204,7 @@ export function kontoZeileStornierbar(z: {
 }): boolean {
   if (z.storniert || z.gespeichertCents <= 0) return false;
   if (z.quelle === "sachbezug" && z.kind === "in_kind") return true;
-  if (z.quelle === "auslage" && z.kind === "reimbursement" && !z.hatAusgabe) return true;
+  if (z.quelle === "auslage" && z.kind === "reimbursement") return true;
   return z.quelle === "lohn" && z.kind === "earning" && z.dealId === null;
 }
 

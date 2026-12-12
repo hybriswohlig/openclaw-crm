@@ -13,7 +13,8 @@
  * Anteile gespiegelt mit negativem Betrag. Nichts wird gelöscht oder
  * überschrieben, der Bestand des Geldorts und die Kosten je Auftrag heben
  * sich auf. Privat ausgelegte Ausgaben (Auslage im Mitarbeiterkonto) storniert
- * diese Funktion nicht: die Erstattung hängt daran.
+ * diese Funktion allein nicht: die Erstattung hängt daran. Das Storno im Konto
+ * (`kontoBuchungStornieren`) nimmt beide zusammen zurück (Lohn P2).
  *
  * Vor dem Start der Lohn- und Geldlogik (`featureStart` null) bucht nichts
  * (`LohnNichtEingerichtet`). Jede Abfrage ist auf den Workspace beschränkt.
@@ -285,7 +286,15 @@ export async function ausgabeStornieren(
   ws: string,
   expenseId: string,
   _userId: string | null,
-  opt: { grund?: string | null } = {},
+  opt: {
+    grund?: string | null;
+    /**
+     * Nur aus `kontoBuchungStornieren`: Storno einer Auslage, deren Gutschrift im
+     * Konto in derselben Transaktion zurückgebucht wird (Lohn P2). Sonst lehnt
+     * eine privat ausgelegte Ausgabe mit `AUSLAGE` ab.
+     */
+    auslageMitKonto?: boolean;
+  } = {},
   ex?: DbExecutor,
 ): Promise<{ id: string; belegnummer: string | null }> {
   const lauf = async (tx: DbExecutor) => {
@@ -304,7 +313,7 @@ export async function ausgabeStornieren(
       .where(eq(expenses.stornoVonExpenseId, alt.id))
       .limit(1);
     if (schon) throw new AusgabeFehler("SCHON_STORNIERT");
-    if (alt.bezahltVonEmployeeId) throw new AusgabeFehler("AUSLAGE");
+    if (alt.bezahltVonEmployeeId && !opt.auslageMitKonto) throw new AusgabeFehler("AUSLAGE");
 
     const anteile = await tx
       .select({ dealId: expenseAllocations.dealRecordId, betragCents: expenseAllocations.betragCents })
@@ -329,6 +338,8 @@ export async function ausgabeStornieren(
           payingOperatingCompanyId: alt.payingOperatingCompanyId,
           // Gleicher Geldort und gleiches Datum: Bestand und Zeiträume heben sich auf.
           geldortId: alt.geldortId,
+          // Auslage: auch die Gegenzeile ist privat ausgelegt (zählt in keinen Bestand).
+          bezahltVonEmployeeId: alt.bezahltVonEmployeeId,
           date: alt.date,
           amount: centZuDezimal(-betragCentAus(alt.amount)),
           category: alt.category,

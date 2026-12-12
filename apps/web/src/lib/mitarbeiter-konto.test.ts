@@ -107,7 +107,8 @@ describe("kontoZeileStornierbar (Fixwelle 1)", () => {
     const z = { quelle: "sachbezug", kind: "in_kind", dealId: null, hatAusgabe: false, storniert: false, gespeichertCents: 3000 };
     expect(kontoZeileStornierbar(z)).toBe(true);
     expect(kontoZeileStornierbar({ ...z, quelle: "auslage", kind: "reimbursement" })).toBe(true);
-    expect(kontoZeileStornierbar({ ...z, quelle: "auslage", kind: "reimbursement", hatAusgabe: true })).toBe(false);
+    // Lohn P2: Auslage mit Beleg storniert Gutschrift und Ausgabe zusammen.
+    expect(kontoZeileStornierbar({ ...z, quelle: "auslage", kind: "reimbursement", hatAusgabe: true })).toBe(true);
     expect(kontoZeileStornierbar({ ...z, quelle: "lohn", kind: "earning" })).toBe(true);
     expect(kontoZeileStornierbar({ ...z, quelle: "lohn", kind: "earning", dealId: "d1" })).toBe(false);
     expect(kontoZeileStornierbar({ ...z, storniert: true })).toBe(false);

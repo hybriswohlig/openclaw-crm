@@ -6,9 +6,13 @@
  * - Sachbezug (`in_kind`, `quelle` sachbezug) begleicht Forderungen wie eine
  *   Auszahlung: Gegenzeile, seine Zuordnungen fallen weg, die Forderungen
  *   sind wieder offen und werden mit anderem offenen Vorschuss verrechnet.
- * - Erstattung (`reimbursement`, `quelle` auslage, ohne verknüpfte Ausgabe)
- *   ist eine Forderung: Gegenzeile, die Zuordnungen auf sie fallen weg, die
- *   Auszahlungen werden zu Vorschuss und gehen auf andere offene Forderungen.
+ * - Erstattung (`reimbursement`, `quelle` auslage) ist eine Forderung:
+ *   Gegenzeile, die Zuordnungen auf sie fallen weg, die Auszahlungen werden
+ *   zu Vorschuss und gehen auf andere offene Forderungen. Hat sie eine
+ *   Ausgabe (Auslage mit Beleg aus dem Portal, Lohn P2), wird die Ausgabe in
+ *   derselben Transaktion storniert (`ausgabeStornieren`), die Gegenzeile im
+ *   Konto zeigt auf die Gegen-Ausgabe. So bleiben Kosten, Marge und Saldo gleich
+ *   und keine der beiden Seiten hängt allein.
  * - Lohn ohne Auftrag (`quelle` lohn, kein Auftrag): wie jeder Lohn über
  *   `lohnStornieren` (Gegenzeile, Zuordnungen umhängen).
  *
@@ -25,19 +29,19 @@ import { kontoZeileStornierbar } from "@/lib/mitarbeiter-konto";
 import { vorschussAnwenden, zuordnungSperren } from "./auszahlung";
 import type { DbExecutor } from "./einsatz-personen";
 import { betragCentAus } from "./geld-bewegungen";
+import { ausgabeStornieren } from "./ausgabe";
 import { startPruefen } from "./geldorte";
 import { lohnStornieren } from "./lohn";
 
 export { kontoZeileStornierbar };
 
-export type KontoStornoCode = "NICHT_GEFUNDEN" | "SCHON_STORNIERT" | "NICHT_STORNIERBAR" | "AUSLAGE_MIT_AUSGABE";
+export type KontoStornoCode = "NICHT_GEFUNDEN" | "SCHON_STORNIERT" | "NICHT_STORNIERBAR";
 
 export const KONTO_STORNO_TEXT: Record<KontoStornoCode, string> = {
   NICHT_GEFUNDEN: "Diese Buchung gibt es nicht.",
   SCHON_STORNIERT: "Diese Buchung ist schon storniert.",
   NICHT_STORNIERBAR:
     "Diese Buchung lässt sich hier nicht stornieren. Lohn am Auftrag änderst du in der Akte, Auszahlungen über „Auszahlung stornieren“.",
-  AUSLAGE_MIT_AUSGABE: "Zu dieser Auslage gehört eine Ausgabe mit Beleg. Bitte über die Ausgabe korrigieren.",
 };
 
 export class KontoStornoFehler extends Error {
@@ -84,7 +88,6 @@ export async function kontoBuchungStornieren(
     .limit(1);
   if (!kopf) throw new KontoStornoFehler("NICHT_GEFUNDEN");
   if (kopf.storniertVonId) throw new KontoStornoFehler("SCHON_STORNIERT");
-  if (kopf.quelle === "auslage" && kopf.expenseId) throw new KontoStornoFehler("AUSLAGE_MIT_AUSGABE");
   const erlaubt = kontoZeileStornierbar({
     quelle: kopf.quelle,
     kind: kopf.kind,
@@ -115,6 +118,11 @@ export async function kontoBuchungStornieren(
     if (!alt) throw new KontoStornoFehler("NICHT_GEFUNDEN");
     if (alt.storniertVonId) throw new KontoStornoFehler("SCHON_STORNIERT");
     const grund = opt.grund?.trim() || null;
+    // Auslage mit Beleg: erst die Ausgabe zurück (sperrt ihre Zeile), dann die Gutschrift.
+    const gegenAusgabe =
+      alt.quelle === "auslage" && alt.expenseId
+        ? await ausgabeStornieren(ws, alt.expenseId, userId, { grund, auslageMitKonto: true }, tx)
+        : null;
     const [gegen] = await tx
       .insert(employeeLedger)
       .values({
@@ -132,6 +140,7 @@ export async function kontoBuchungStornieren(
         isTaxDeductible: alt.isTaxDeductible,
         quelle: "korrektur",
         ersetztId: alt.id,
+        expenseId: gegenAusgabe?.id ?? null,
       })
       .returning({ id: employeeLedger.id });
     await tx
