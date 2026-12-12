@@ -51,17 +51,11 @@ import {
   type PruefEintrag,
 } from "./kosten-logik";
 import { LohnKorrekturDialog } from "./lohn-korrektur-dialog";
+import { anteilHinweis } from "@/components/neu/geld/ausgabe-logik";
+import type { AuftragsAusgabeZeile } from "@/services/ausgabe";
 
-/** Zeile aus `GET /api/v1/deals/[id]/expenses` (`listExpenses`), nur was die Akte zeigt. */
-interface AusgabeZeile {
-  id: string;
-  date: string;
-  amount: string;
-  category: string | null;
-  description: string | null;
-  recipient: string | null;
-  hasReceipt: boolean;
-}
+/** Zeile aus `GET /api/v1/geld/ausgabe?dealId=` (direkte Ausgaben und Anteile geteilter Ausgaben). */
+type AusgabeZeile = AuftragsAusgabeZeile;
 
 type Daten = {
   lohn: LohnDaten;
@@ -84,7 +78,8 @@ type Offen =
   | { art: "altauftrag"; buchen: Buchen };
 
 const KATEGORIE = new Map(EXPENSE_CATEGORIES.map((k) => [k.value, k.label]));
-const ausgabeCent = (betrag: string) => Math.round(Number(betrag) * 100) || 0;
+/** Betrag mit Vorzeichen: Storno „−45,90 €“. */
+const ausgabeBetragText = (cent: number) => (cent < 0 ? `−${euroText(-cent)}` : euroText(cent));
 
 const LEER_TEXT = "Noch keine Kosten. Lohn kommt mit „Durchgeführt“, Ausgaben kannst du hier eintragen.";
 
@@ -141,7 +136,7 @@ export function KostenPanel({
     const dieser = ++ladeLauf.current;
     const [l, a, p, q] = await Promise.all([
       apiAufruf<LohnDaten>(`/api/v1/deals/${dealId}/lohn?mit=team`),
-      apiAufruf<AusgabeZeile[]>(`/api/v1/deals/${dealId}/expenses`),
+      apiAufruf<AusgabeZeile[]>(`/api/v1/geld/ausgabe?dealId=${encodeURIComponent(dealId)}`),
       apiAufruf<ProfitKurz>(`/api/v1/deals/${dealId}/profit`),
       apiAufruf<LohnPruefung[]>(`/api/v1/geld/pruefen?dealId=${encodeURIComponent(dealId)}`),
     ]);
@@ -354,7 +349,7 @@ export function KostenPanel({
   // Nur neue Zeilen: erst nach dem ersten Lauf bucht „ist gefahren“ das Spritgeld per Lauf nach.
   const hatZeilen = lohn.zeilen.length > 0;
   const lohnSumme = lohnSummeCents(lohn.zeilen, alt);
-  const ausgabenSumme = ausgaben.reduce((s, a) => s + ausgabeCent(a.amount), 0);
+  const ausgabenSumme = ausgaben.reduce((s, a) => s + a.betragCents, 0);
   const fuss = profit ? fussAus(profit) : null;
   const kostenZusatz = fuss ? kostenAbweichungHinweis(lohnSumme, ausgabenSumme, fuss.kostenCents) : null;
   const gesperrt = beschaeftigt !== null;
@@ -577,18 +572,24 @@ export function KostenPanel({
         {ausgaben.length > 0 ? (
           <ul className="geld-zeilen">
             {ausgaben.map((a) => {
-              const kategorie = (a.category && KATEGORIE.get(a.category)) || "Ausgabe";
-              const zusatz = [a.description?.trim(), a.recipient?.trim()].filter(Boolean).join(" · ");
+              const kategorie = (a.kategorie && KATEGORIE.get(a.kategorie)) || "Ausgabe";
+              const zusatz = [
+                a.beschreibung?.trim(),
+                a.empfaenger?.trim(),
+                a.anteil ? anteilHinweis(a.anteil) : null,
+                a.storniert ? "storniert" : null,
+                a.hatBeleg || a.stornoVonId ? null : "ohne Beleg",
+              ]
+                .filter(Boolean)
+                .join(" · ");
               return (
-                <li key={a.id} className="geld-zeile kosten-ausgabe">
-                  <span className="geld-zeile-tag">{tagKurz(a.date)}</span>
+                <li key={`${a.id}-${a.betragCents}`} className="geld-zeile kosten-ausgabe">
+                  <span className="geld-zeile-tag">{tagKurz(a.datum)}</span>
                   <span className="geld-zeile-text">
-                    <span className="geld-zeile-details">{kategorie}</span>
-                    {zusatz || !a.hasReceipt ? (
-                      <span className="geld-zeile-notiz">{[zusatz, a.hasReceipt ? null : "ohne Beleg"].filter(Boolean).join(" · ")}</span>
-                    ) : null}
+                    <span className="geld-zeile-details">{a.anteil ? `${kategorie} (Anteil)` : kategorie}</span>
+                    {zusatz ? <span className="geld-zeile-notiz">{zusatz}</span> : null}
                   </span>
-                  <span className="geld-zeile-betrag">{euroText(ausgabeCent(a.amount))}</span>
+                  <span className="geld-zeile-betrag">{ausgabeBetragText(a.betragCents)}</span>
                 </li>
               );
             })}

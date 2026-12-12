@@ -10,6 +10,8 @@ import type { Bewegung, GeldortArt, GeldortAnsicht, GeldUebersicht, UmbuchungArt
 import type { Verteilung } from "@/lib/zuordnung";
 import type { OffeneForderungZeile } from "@/services/auszahlung";
 import type { AuszahlungGruppe as GruppeDienst, AuszahlungTeil as TeilDienst } from "@/services/auszahlung-gruppe";
+import type { Anteil } from "@/lib/ausgabe-anteile";
+import type { AuftragImZeitraum, AuftragsAusgabeZeile, AusgabeAnsicht } from "@/services/ausgabe";
 import { bewegungenSuche, type BewegungFilter } from "./geld-logik";
 
 /** Teil einer Auszahlung; `storniert` (dann Vorschuss 0) kommt mit dem Storno dazu, fehlt es, gilt false. */
@@ -118,46 +120,42 @@ export interface AusgabeEingabe {
   kategorie: string;
   datum: string;
   geldortId: string | null;
-  /** Nur ohne Auftrag; mit Auftrag gilt die Firma des Auftrags. */
+  /** Firma, die bezahlt hat; bei einem Auftrag nur, wenn der keine Firma hat. */
   firmaId: string | null;
   dealId: string | null;
+  /** Aufteilung auf mehrere Aufträge (Summe = Betrag). */
+  anteile: Anteil[] | null;
   beschreibung: string | null;
   beleg: { datei: string; name: string } | null;
 }
 
 /**
- * Ausgabe mit Auftrag über die Auftragsausgaben, ohne Auftrag als
- * Firmenbuchung (`POST /api/v1/financial/bookings`). Beide nehmen den
- * Geldort an und prüfen ihn (Workspace, aktiv).
+ * Ausgabe buchen über `POST /api/v1/geld/ausgabe` (Lohn P1b): an einem
+ * Auftrag, ohne Auftrag oder aufgeteilt. Der Server prüft Aufträge, Firma,
+ * Geldort und dass die Anteile genau aufgehen.
  */
-export function ausgabeBuchen(e: AusgabeEingabe): Promise<ApiAntwort<{ id: string }>> {
-  const amount = (e.betragCents / 100).toFixed(2);
-  if (e.dealId) {
-    return apiAufruf(
-      `/api/v1/deals/${encodeURIComponent(e.dealId)}/expenses`,
-      jsonAufruf("POST", {
-        date: e.datum,
-        amount,
-        category: e.kategorie,
-        description: e.beschreibung,
-        ...(e.beleg ? { receiptFile: e.beleg.datei } : {}),
-        ...(e.geldortId ? { geldortId: e.geldortId } : {}),
-      }),
-    );
-  }
-  return apiAufruf(
-    "/api/v1/financial/bookings",
-    jsonAufruf("POST", {
-      type: "expense",
-      operatingCompanyId: e.firmaId,
-      date: e.datum,
-      amount,
-      category: e.kategorie,
-      description: e.beschreibung,
-      ...(e.beleg ? { receiptFile: e.beleg.datei, receiptName: e.beleg.name } : {}),
-      ...(e.geldortId ? { geldortId: e.geldortId } : {}),
-    }),
-  );
+export function ausgabeBuchen(e: AusgabeEingabe): Promise<ApiAntwort<{ id: string; belegnummer: string | null }>> {
+  const { beleg, ...rest } = e;
+  return apiAufruf("/api/v1/geld/ausgabe", jsonAufruf("POST", { aktion: "buchen", ...rest, beleg: beleg?.datei ?? null }));
+}
+
+/** Ausgabe stornieren (Gegenbuchung, Anteile gehen mit). 409 schon storniert oder privat ausgelegt. */
+export function ausgabeStornieren(id: string, grund: string | null): Promise<ApiAntwort<{ id: string }>> {
+  return apiAufruf("/api/v1/geld/ausgabe", jsonAufruf("POST", { aktion: "stornieren", id, grund }));
+}
+
+export function ausgabeLaden(id: string): Promise<ApiAntwort<AusgabeAnsicht>> {
+  return apiAufruf<AusgabeAnsicht>(`/api/v1/geld/ausgabe?id=${encodeURIComponent(id)}`);
+}
+
+/** Aufträge, deren Termin den Zeitraum schneidet (Vorschlag für „mehrere Aufträge“). */
+export function auftraegeImZeitraumLaden(von: string, bis: string, signal?: AbortSignal): Promise<ApiAntwort<AuftragImZeitraum[]>> {
+  return apiAufruf<AuftragImZeitraum[]>(`/api/v1/geld/ausgabe?von=${von}&bis=${bis}`, { signal });
+}
+
+/** Ausgaben eines Auftrags für die Akte: direkt und Anteile geteilter Ausgaben. */
+export function ausgabenDesAuftragsLaden(dealId: string): Promise<ApiAntwort<AuftragsAusgabeZeile[]>> {
+  return apiAufruf<AuftragsAusgabeZeile[]>(`/api/v1/geld/ausgabe?dealId=${encodeURIComponent(dealId)}`);
 }
 
 // ─── Stammdaten der Dialoge ───────────────────────────────────────────────────

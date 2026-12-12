@@ -806,6 +806,51 @@
   border-radius: 6px;
 }
 
+/* ── Ausgabe aufteilen (P1b) ─────────────────────────── */
+
+[data-neu] .gs-anteil-wahl {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+[data-neu] .gs-anteil-wahl input[type="checkbox"] {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin: 1px 0 0;
+  accent-color: var(--blue);
+}
+
+[data-neu] .gs-anteil-wahl input[type="checkbox"]:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+}
+
+[data-neu] .gs-anteil-wahl > span {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+[data-neu] .gs-anteil-wahl small {
+  font-size: 12px;
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+}
+
+[data-neu] .gs-forderung[data-aus] .gs-anteil-wahl > span {
+  color: var(--ink-2);
+}
+
+[data-neu] .gs-summe-zeile[data-fehler] b {
+  color: var(--rose-ink);
+}
+
 /* ── Schmal ──────────────────────────────────────────── */
 
 @media (max-width: 760px) {

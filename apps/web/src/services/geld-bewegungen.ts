@@ -71,6 +71,10 @@ export interface AusgabeRoh {
   bezahltVonEmployeeId: string | null;
   employeeName: string | null;
   beleg: string | null;
+  /** Zu dieser Ausgabe gibt es eine Stornozeile (P1b). */
+  storniert?: boolean;
+  /** Anzahl Anteile einer geteilten Ausgabe (P1b). */
+  anteile?: number;
 }
 
 export interface AuszahlungRoh {
@@ -225,7 +229,9 @@ export function bewegungenAus(e: {
       beleg: a.beleg,
       sammelId: null,
       umbuchungArt: null,
-      storniert: false,
+      storniert: !!a.storniert,
+      anteile: a.anteile ?? 0,
+      privat: !!a.bezahltVonEmployeeId,
     });
   }
 
@@ -412,6 +418,8 @@ async function ladeRoh(ws: string, f: RohFilter, orte: Map<string, OrtInfo>) {
             bezahltVonEmployeeId: expenses.bezahltVonEmployeeId,
             employeeName: employees.name,
             beleg: expenses.receiptNumber,
+            storniert: sql<boolean>`exists (select 1 from expenses s where s.storno_von_expense_id = "expenses"."id" and s.workspace_id = ${ws})`,
+            anteile: sql<number>`(select count(*)::int from expense_allocations a where a.expense_id = "expenses"."id" and a.workspace_id = ${ws})`,
           })
           .from(expenses)
           .leftJoin(employees, and(eq(employees.id, expenses.bezahltVonEmployeeId), eq(employees.workspaceId, ws)))

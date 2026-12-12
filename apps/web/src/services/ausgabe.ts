@@ -450,6 +450,7 @@ export interface AuftragsAusgabeZeile {
   datum: string;
   kategorie: string;
   beschreibung: string | null;
+  empfaenger: string | null;
   belegnummer: string | null;
   /** Was dieser Auftrag trägt: direkt der Betrag, sonst der Anteil (mit Vorzeichen). */
   betragCents: number;
@@ -486,6 +487,7 @@ export async function ausgabenDesAuftrags(ws: string, dealId: string): Promise<A
       datum: a.datum,
       kategorie: a.kategorie,
       beschreibung: a.beschreibung,
+      empfaenger: a.empfaenger,
       belegnummer: a.belegnummer,
       betragCents: meins ? meins.betragCents : a.betragCents,
       anteil: meins ? { gesamtCents: a.betragCents, auftraege: a.anteile.length } : null,

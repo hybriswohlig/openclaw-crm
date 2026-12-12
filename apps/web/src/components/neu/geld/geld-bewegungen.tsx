@@ -14,9 +14,12 @@ import { GlassPanel } from "@/components/glassyui/glass-panel";
 import { euroText, tagKurz } from "@/lib/anzeige";
 import { berlinDateString } from "@/lib/berlin-date";
 import type { Bewegung } from "@/lib/geldorte";
+import { ausgabeAufklappbar, ausgabeStornierbar } from "./ausgabe-logik";
+import { AusgabeStornoFrage } from "./ausgabe-storno";
 import { AuszahlungStornoFrage } from "./auszahlung-storno";
 import {
   alleOrteLaden,
+  ausgabeLaden,
   bewegungenLaden,
   gruppeLaden,
   umbuchungStornieren,
@@ -25,6 +28,7 @@ import {
   type GeldortRoh,
   type PersonKurz,
 } from "./geld-api";
+import type { AusgabeAnsicht } from "@/services/ausgabe";
 import {
   ART_FILTER,
   ART_TEXT,
@@ -46,6 +50,7 @@ import {
 
 type Liste = { art: "laden" } | { art: "fehler"; meldung: string } | { art: "fertig"; bewegungen: Bewegung[] };
 type Auf = { art: "laden" } | { art: "fehler"; meldung: string } | { art: "fertig"; gruppe: AuszahlungGruppe };
+type AusgabeAuf = { art: "laden" } | { art: "fehler"; meldung: string } | { art: "fertig"; ausgabe: AusgabeAnsicht };
 /** Offene Rückfrage „Auszahlung stornieren“. */
 type AuszahlungStorno = {
   ledgerId: string;
@@ -98,6 +103,8 @@ export function GeldBewegungen({
   const [auf, setAuf] = useState<Record<string, Auf>>({});
   const [storno, setStorno] = useState<Bewegung | null>(null);
   const [auszahlungStorno, setAuszahlungStorno] = useState<AuszahlungStorno | null>(null);
+  const [ausgabeAuf, setAusgabeAuf] = useState<Record<string, AusgabeAuf>>({});
+  const [ausgabeStorno, setAusgabeStorno] = useState<Bewegung | null>(null);
   const lauf = useRef(0);
 
   // Alle Geldorte (auch stillgelegte) für Namen und Filter; ein Fehler lässt nur die Namen weg.
@@ -124,6 +131,7 @@ export function GeldBewegungen({
       if (r.ok) {
         setListe({ art: "fertig", bewegungen: r.data });
         setAuf({});
+        setAusgabeAuf({});
       } else if (still) toast.error("Bewegungen konnten nicht neu geladen werden.", { description: r.message });
       else setListe({ art: "fehler", meldung: r.message });
     },
@@ -166,7 +174,18 @@ export function GeldBewegungen({
     setAuf((a) => (a[b.id] ? { ...a, [b.id]: r.ok ? { art: "fertig", gruppe: r.data } : { art: "fehler", meldung: r.message } } : a));
   }
 
+  async function ausgabeDetailsLaden(b: Bewegung) {
+    setAusgabeAuf((a) => ({ ...a, [b.id]: { art: "laden" } }));
+    const r = await ausgabeLaden(b.id);
+    setAusgabeAuf((a) => (a[b.id] ? { ...a, [b.id]: r.ok ? { art: "fertig", ausgabe: r.data } : { art: "fehler", meldung: r.message } } : a));
+  }
+
   function aufklappen(b: Bewegung) {
+    if (b.art === "ausgabe") {
+      if (ausgabeAuf[b.id]) setAusgabeAuf(({ [b.id]: _weg, ...rest }) => rest);
+      else void ausgabeDetailsLaden(b);
+      return;
+    }
     if (auf[b.id]) {
       setAuf(({ [b.id]: _weg, ...rest }) => rest);
       return;
@@ -288,8 +307,9 @@ export function GeldBewegungen({
             <ul className="gs-zeilen" aria-label="Bewegungen">
               {zeilen.map((b) => {
                 const ort = ortText(b, ortNamen);
-                const zustand = auf[b.id];
-                const kannAuf = istAufklappbar(b) || istStornierbar(b);
+                const ausgabeZustand = b.art === "ausgabe" ? ausgabeAuf[b.id] : undefined;
+                const zustand = b.art === "ausgabe" ? ausgabeZustand : auf[b.id];
+                const kannAuf = istAufklappbar(b) || istStornierbar(b) || ausgabeAufklappbar(b);
                 const detailsId = `${id}-details-${b.id}`;
                 return (
                   <li key={b.id} className="gs-zeile">
@@ -300,10 +320,11 @@ export function GeldBewegungen({
                         {bewegungText(b)}
                         {b.storniert ? <span className="gs-marke">storniert</span> : null}
                       </span>
-                      {b.dealId || b.beleg ? (
+                      {b.dealId || b.beleg || b.anteile ? (
                         <span className="gs-zeile-meta">
                           {b.dealId ? <Link href={`/app/leads/${b.dealId}`}>{b.dealName ?? "Auftrag"}</Link> : null}
-                          {b.dealId && b.beleg ? " · " : null}
+                          {b.anteile ? `aufgeteilt auf ${b.anteile} Aufträge` : null}
+                          {(b.dealId || b.anteile) && b.beleg ? " · " : null}
                           {b.beleg ? `Beleg ${b.beleg}` : null}
                         </span>
                       ) : null}
@@ -320,7 +341,7 @@ export function GeldBewegungen({
                         className="gs-auf"
                         aria-expanded={!!zustand}
                         aria-controls={zustand ? detailsId : undefined}
-                        aria-label={`${zustand ? "Zuklappen" : b.art === "umbuchung" ? "Mehr zur Umbuchung" : "Zuordnung zeigen"}: ${textOhneOrtHinweis(b.text)}, ${tagKurz(b.datum)}`}
+                        aria-label={`${zustand ? "Zuklappen" : b.art === "umbuchung" ? "Mehr zur Umbuchung" : b.art === "ausgabe" ? "Mehr zur Ausgabe" : "Zuordnung zeigen"}: ${textOhneOrtHinweis(b.text)}, ${tagKurz(b.datum)}`}
                         onClick={() => aufklappen(b)}
                       >
                         <svg viewBox="0 0 16 16" aria-hidden="true">
@@ -334,9 +355,16 @@ export function GeldBewegungen({
                       <div className="gs-details" id={detailsId}>
                         {b.art === "umbuchung" ? (
                           <UmbuchungDetails b={b} onStornieren={() => setStorno(b)} />
+                        ) : b.art === "ausgabe" && ausgabeZustand ? (
+                          <AusgabeDetails
+                            b={b}
+                            zustand={ausgabeZustand}
+                            onNochmal={() => void ausgabeDetailsLaden(b)}
+                            onStornieren={() => setAusgabeStorno(b)}
+                          />
                         ) : (
                           <AuszahlungDetails
-                            zustand={zustand}
+                            zustand={zustand as Auf}
                             zeileStorniert={!!b.storniert}
                             onNochmal={() => void zuordnungLaden(b)}
                             onStornieren={setAuszahlungStorno}
@@ -365,6 +393,21 @@ export function GeldBewegungen({
           }}
         />
       ) : null}
+      {ausgabeStorno ? (
+        <AusgabeStornoFrage
+          expenseId={ausgabeStorno.id}
+          betragCents={ausgabeStorno.betragCents}
+          datum={ausgabeStorno.datum}
+          anteile={ausgabeStorno.anteile ?? 0}
+          portalZiel={portalZiel}
+          onSchliessen={() => setAusgabeStorno(null)}
+          onFertig={() => {
+            setAusgabeStorno(null);
+            onGeaendert();
+            void laden(true);
+          }}
+        />
+      ) : null}
       {auszahlungStorno ? (
         <AuszahlungStornoFrage
           {...auszahlungStorno}
@@ -378,6 +421,64 @@ export function GeldBewegungen({
         />
       ) : null}
     </GlassPanel>
+  );
+}
+
+function AusgabeDetails({
+  b,
+  zustand,
+  onNochmal,
+  onStornieren,
+}: {
+  b: Bewegung;
+  zustand: AusgabeAuf;
+  onNochmal: () => void;
+  onStornieren: () => void;
+}) {
+  if (zustand.art === "laden") return <span className="lg-skeleton gs-skelett-zeile" aria-label="Ausgabe wird geladen" />;
+  if (zustand.art === "fehler") {
+    return (
+      <p role="alert">
+        Ausgabe konnte nicht geladen werden. {zustand.meldung}{" "}
+        <button type="button" className="gs-link-knopf" onClick={onNochmal}>
+          Erneut versuchen
+        </button>
+      </p>
+    );
+  }
+  const a = zustand.ausgabe;
+  const stornierbar = ausgabeStornierbar({ ...b, storniert: b.storniert || a.storniert });
+  return (
+    <>
+      {a.anteile.length > 0 ? (
+        <div className="gs-teil">
+          <div className="gs-teil-kopf">
+            <span>Aufgeteilt auf {a.anteile.length} Aufträge</span>
+            <span>{euroText(Math.abs(a.betragCents))}</span>
+          </div>
+          {a.anteile.map((t) => (
+            <div key={t.dealId} className="gs-teil-zeile">
+              <span>
+                <Link href={`/app/leads/${t.dealId}`}>{t.dealName ?? "Auftrag"}</Link>
+              </span>
+              <span>{euroText(Math.abs(t.betragCents))}</span>
+            </div>
+          ))}
+        </div>
+      ) : (
+        <p>{a.dealId ? "Gehört zu einem Auftrag." : "Gemeinkosten, ohne Auftrag."}</p>
+      )}
+      {a.storniert ? <p>Diese Ausgabe ist storniert.</p> : null}
+      {b.privat ? <p>Privat ausgelegt. Korrigieren geht über das Konto der Person.</p> : null}
+      {stornierbar ? (
+        <div className="gs-details-zeile">
+          <span>Falsch gebucht? Ein Storno nimmt die Ausgabe zurück{a.anteile.length > 0 ? ", auch an den Aufträgen" : ""}.</span>
+          <GlassButton type="button" size="sm" variant="ghost" onClick={onStornieren}>
+            Ausgabe stornieren
+          </GlassButton>
+        </div>
+      ) : null}
+    </>
   );
 }
 

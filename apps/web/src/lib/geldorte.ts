@@ -79,9 +79,13 @@ export interface Bewegung {
   umbuchungArt?: UmbuchungArt | null;
   /**
    * Schon zurückgebucht: Umbuchung oder Auszahlung mit Gegenzeile
-   * (`storniertVonId`), Zahlung mit Stornozeile.
+   * (`storniertVonId`), Zahlung oder Ausgabe mit Stornozeile.
    */
   storniert?: boolean;
+  /** Ausgabe: auf so viele Aufträge aufgeteilt (P1b); sonst fehlt das Feld oder ist 0. */
+  anteile?: number;
+  /** Ausgabe: ein Mitarbeiter hat privat ausgelegt (Storno nur über sein Konto). */
+  privat?: boolean;
 }
 
 /** Start plus Zugänge minus Abgänge, nur Flüsse ab dem Startdatum des Geldorts. */
