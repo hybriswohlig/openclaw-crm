@@ -1179,3 +1179,19 @@
     flex: 1 1 auto;
   }
 }
+
+/* Vier Reiter (P4): am Handy in zwei Reihen statt abgeschnitten (Fixwelle 1 K10). */
+@media (max-width: 480px) {
+  [data-neu] .gs-reiter {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    width: 100%;
+    border-radius: 18px;
+    overflow-x: visible;
+  }
+
+  [data-neu] .gs-reiter button {
+    padding: 8px 6px;
+    border-radius: 15px;
+  }
+}
