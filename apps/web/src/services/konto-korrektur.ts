@@ -8,7 +8,11 @@
  *   kleineren Betrag; es fließt kein Geld aus einem Geldort.
  * - Auszahlung, Vorschuss: nur `auszahlungStornieren` (eine falsche Auszahlung
  *   wird storniert und neu gebucht).
- * - Alles andere (Gegenzeilen, Altzeilen ohne Herkunft, Auslagen): abgelehnt.
+ * - Sachbezug, Erstattung (Auslage ohne Ausgabe) und Lohn ohne Auftrag
+ *   stornieren: `kontoBuchungStornieren` (P1b, `konto-storno.ts`). Sachbezug
+ *   und Erstattung lassen sich nur stornieren; Lohn ohne Auftrag korrigiert
+ *   `lohnKorrigieren` wie jeden Lohn.
+ * - Alles andere (Gegenzeilen, Altzeilen ohne Herkunft, Auslage mit Ausgabe): abgelehnt.
  */
 import { and, eq } from "drizzle-orm";
 import { db } from "@/db";
@@ -16,15 +20,17 @@ import { employeeLedger } from "@/db/schema";
 import type { LohnBasis } from "@/lib/lohn";
 import { auszahlungStornieren } from "./auszahlung";
 import type { DbExecutor } from "./einsatz-personen";
+import { kontoBuchungStornieren } from "./konto-storno";
 import { altsaldoKorrigieren, lohnKorrigieren, lohnStornieren } from "./lohn";
 
-export type KontoKorrekturCode = "NICHT_GEFUNDEN" | "NICHT_KORRIGIERBAR" | "NUR_STORNO" | "EINGABE_FEHLT";
+export type KontoKorrekturCode = "NICHT_GEFUNDEN" | "NICHT_KORRIGIERBAR" | "NUR_STORNO" | "NUR_STORNO_FREI" | "EINGABE_FEHLT";
 
 export const KONTO_KORREKTUR_TEXT: Record<KontoKorrekturCode, string> = {
   NICHT_GEFUNDEN: "Diese Buchung gibt es nicht.",
   NICHT_KORRIGIERBAR:
-    "Diese Buchung lässt sich so nicht ändern. Korrigieren geht bei Lohn, Spritgeld und Altsaldo, Stornieren zusätzlich bei Auszahlungen.",
+    "Diese Buchung lässt sich so nicht ändern. Korrigieren geht bei Lohn, Spritgeld und Altsaldo, Stornieren zusätzlich bei Auszahlungen, Sachbezug und Erstattung.",
   NUR_STORNO: "Eine Auszahlung lässt sich nur stornieren. Buch sie danach neu.",
+  NUR_STORNO_FREI: "Sachbezug und Erstattung lassen sich nur stornieren. Buch sie danach neu.",
   EINGABE_FEHLT: "Zum Korrigieren fehlt der neue Wert: bei Lohn die Rechenbasis, bei Spritgeld und Altsaldo der Betrag.",
 };
 
@@ -41,7 +47,7 @@ export type KontoKorrektur =
 
 export interface KontoKorrekturErgebnis {
   /** Herkunft der korrigierten Zeile. */
-  art: "lohn" | "spritgeld" | "altsaldo" | "auszahlung";
+  art: "lohn" | "spritgeld" | "altsaldo" | "auszahlung" | "sachbezug" | "erstattung";
   /** Ersatzzeile bei einer Korrektur, sonst null. */
   neuId: string | null;
   /** Anzahl stornierter Auszahlungszeilen (Sammelauszahlung mit `gruppe`). */
@@ -49,9 +55,9 @@ export interface KontoKorrekturErgebnis {
 }
 
 /** Herkunft der Zeile im Workspace; null, wenn es sie nicht gibt. */
-async function herkunft(ex: DbExecutor, ws: string, ledgerId: string): Promise<{ quelle: string | null; kind: string } | null> {
+async function herkunft(ex: DbExecutor, ws: string, ledgerId: string): Promise<{ quelle: string | null; kind: string; dealId: string | null } | null> {
   const [row] = await ex
-    .select({ quelle: employeeLedger.quelle, kind: employeeLedger.kind })
+    .select({ quelle: employeeLedger.quelle, kind: employeeLedger.kind, dealId: employeeLedger.dealRecordId })
     .from(employeeLedger)
     .where(and(eq(employeeLedger.id, ledgerId), eq(employeeLedger.workspaceId, ws)))
     .limit(1);
@@ -60,8 +66,8 @@ async function herkunft(ex: DbExecutor, ws: string, ledgerId: string): Promise<{
 
 /**
  * Wirft `KontoKorrekturFehler` oder die Fehler der Dienste (`LohnFehler`,
- * `AuszahlungFehler`). `notiz` (Grund) steht an der Gegenzeile von Lohn,
- * Spritgeld und Altsaldo. Mit `ex` in der Transaktion des Aufrufers.
+ * `AuszahlungFehler`, `KontoStornoFehler`). `notiz` (Grund) steht an der
+ * Gegenzeile. Mit `ex` in der Transaktion des Aufrufers.
  */
 export async function kontoBuchungKorrigieren(
   ws: string,
@@ -79,6 +85,11 @@ export async function kontoBuchungKorrigieren(
     case "lohn":
     case "spritgeld": {
       const art = zeile.quelle;
+      if (k.aktion === "stornieren" && art === "lohn" && zeile.dealId === null) {
+        // Lohn ohne Auftrag (P1b): über das Storno der freien Kontobuchungen.
+        await kontoBuchungStornieren(ws, ledgerId, userId, { grund: notiz }, ex);
+        return { art, neuId: null, storniert: 1 };
+      }
       if (k.aktion === "stornieren") {
         await lohnStornieren(ws, ledgerId, userId, opts, ex);
         return { art, neuId: null, storniert: 1 };
@@ -100,6 +111,12 @@ export async function kontoBuchungKorrigieren(
       if (k.aktion !== "stornieren") throw new KontoKorrekturFehler("NUR_STORNO");
       const { storniert } = await auszahlungStornieren(ws, ledgerId, userId, { gruppe: k.gruppe === true }, ex);
       return { art: "auszahlung", neuId: null, storniert };
+    }
+    case "sachbezug":
+    case "auslage": {
+      if (k.aktion !== "stornieren") throw new KontoKorrekturFehler("NUR_STORNO_FREI");
+      const r = await kontoBuchungStornieren(ws, ledgerId, userId, { grund: notiz }, ex);
+      return { art: r.art === "lohn" ? "lohn" : r.art, neuId: null, storniert: 1 };
     }
     default:
       throw new KontoKorrekturFehler("NICHT_KORRIGIERBAR");

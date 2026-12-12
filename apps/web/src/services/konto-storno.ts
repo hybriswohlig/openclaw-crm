@@ -57,8 +57,8 @@ export interface KontoStornoErgebnis {
 
 /**
  * Storno einer freien Kontobuchung (siehe Kopf). `grund` steht an der
- * Gegenzeile. Mit `ex` in der Transaktion des Aufrufers (bei Lohn ohne Auftrag
- * läuft `lohnStornieren` in seiner eigenen, bis P3 `ex` dort durchreicht).
+ * Gegenzeile. Mit `ex` in der Transaktion des Aufrufers, auch bei Lohn ohne
+ * Auftrag (`lohnStornieren` nimmt `ex` seit P3).
  */
 export async function kontoBuchungStornieren(
   ws: string,
@@ -97,7 +97,8 @@ export async function kontoBuchungStornieren(
 
   if (kopf.quelle === "lohn") {
     await startPruefen(ws, ex);
-    await lohnStornieren(ws, ledgerId, userId);
+    // Mit `ex` in der Transaktion des Aufrufers (sonst schriebe die Vorschau der Claude-Werkzeuge wirklich).
+    await lohnStornieren(ws, ledgerId, userId, { notiz: opt.grund ?? null }, ex);
     return { art: "lohn", gegenId: null };
   }
 
