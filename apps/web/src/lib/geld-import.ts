@@ -267,7 +267,7 @@ export function importPlanen(text: string, stamm: ImportStamm, schonImportiert: 
       const kat = werte.kategorie ? KATEGORIEN.find((k) => csvNorm(k.label) === csvNorm(werte.kategorie) || k.value === werte.kategorie.trim()) : null;
       if (!werte.kategorie) fehler.push("Bei einer Ausgabe fehlt die Kategorie.");
       else if (!kat) fehler.push(`Kategorie „${werte.kategorie}“ gibt es nicht.`);
-      if (dealIds.length !== 1 && !firmaId) fehler.push("Ohne genau einen Auftrag braucht eine Ausgabe die Firma, die bezahlt hat.");
+      if (dealIds.length !== 1 && !firmaId) fehler.push("Ohne genau einen Auftrag braucht eine Ausgabe die Firma, zu der die Kosten gehören.");
       if (werte.nach || werte.person) fehler.push("Bei einer Ausgabe bleiben Nach-Geldort und Person leer.");
       if (fehler.length === 0) {
         const anteile = dealIds.length > 1 ? anteileGleichmaessig(betragCents!, dealIds) : null;

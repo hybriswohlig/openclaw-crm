@@ -32,6 +32,7 @@ import {
 } from "./ausgabe-logik";
 import { centsToEuroInputValue } from "@/lib/work-ui";
 import { auftraegeImZeitraumLaden, ausgabeBuchen, useGeldStamm, type GeldStamm } from "./geld-api";
+import { verrechnungHinweis } from "./verrechnung-logik";
 import { FirmaAuswahl, OrtAuswahl, StammHinweis } from "./geld-felder";
 
 /**
@@ -301,6 +302,11 @@ function Formular({
     setZeilen((alle) => gleichVerteilt(betragCents, alle));
   }
 
+  // W2: Geldort einer anderen Firma als „Kosten gehören zu“: wird zwischen den Firmen verrechnet.
+  const ortFirmaId = stamm.orte.find((o) => o.id === geldortId)?.firmaId ?? null;
+  const firmaVon = (fid: string | null) => (fid ? (stamm.firmen.find((f) => f.id === fid) ?? null) : null);
+  const verrechnungsHinweis = verrechnungHinweis(firmaVon(firmaId || null), firmaVon(ortFirmaId));
+
   const grund = gehoertZu === "mehrere" ? sperrGrund(betrag, stand) : null;
   const gesperrt = grund !== null;
 
@@ -313,7 +319,7 @@ function Formular({
     if (!kategorie) return setFehler("Bitte wähle eine Kategorie.");
     if (!/^\d{4}-\d{2}-\d{2}$/.test(datum)) return setFehler("Bitte ein Datum wählen.");
     if (gehoertZu === "auftrag" && !deal) return setFehler("Bitte wähle den Auftrag oder stell auf „Kein Auftrag“.");
-    if (mitFirma && !firmaId) return setFehler("Bitte wähle die Firma, die bezahlt hat.");
+    if (mitFirma && !firmaId) return setFehler(gehoertZu === "mehrere" ? "Bitte wähle die Firma der Ausgabe." : "Bitte wähle die Firma, zu der die Kosten gehören.");
     if (gehoertZu === "mehrere" && !stand.ok) return setFehler(stand.fehler);
     setFehler(null);
     laeuft.current = true;
@@ -551,7 +557,7 @@ function Formular({
 
       {mitFirma ? (
         <label className="akte-dialog-feld">
-          Firma, die bezahlt hat
+          {gehoertZu === "mehrere" ? "Firma der Ausgabe (Beleg)" : "Kosten gehören zu"}
           <FirmaAuswahl
             firmen={stamm.firmen}
             wert={firmaId}
@@ -561,8 +567,12 @@ function Formular({
             }}
             disabled={beschaeftigt}
           />
+          {gehoertZu === "mehrere" ? (
+            <span className="akte-dialog-hilfe">Die Anteile zählen bei den Firmen ihrer Aufträge.</span>
+          ) : null}
         </label>
       ) : null}
+      {gehoertZu === "keiner" && verrechnungsHinweis ? <p className="akte-dialog-info">{verrechnungsHinweis}</p> : null}
 
       <label className="akte-dialog-feld">
         Beschreibung

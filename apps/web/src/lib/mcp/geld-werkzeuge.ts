@@ -1000,7 +1000,7 @@ async function ausgabeBuchenWerkzeug(ctx: GeldKontext, a: Args) {
       firmaId ??= f.id;
     }
   } else {
-    // Gemeinkosten und Aufteilung: die Firma, die bezahlt hat (Standard die des Geldorts).
+    // Gemeinkosten: Firma, zu der die Kosten gehören; Aufteilung: Firma des Belegs (Standard die des Geldorts).
     firmaId = text(a.firma) ? (await firmaAufloesen(ws, text(a.firma)!)).id : ort.operatingCompanyId;
   }
   // Die zahlende Firma folgt dem Geldort; eine abweichende Angabe ist ein Fehler.

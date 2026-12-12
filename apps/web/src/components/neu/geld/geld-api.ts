@@ -131,7 +131,7 @@ export interface AusgabeEingabe {
   kategorie: string;
   datum: string;
   geldortId: string | null;
-  /** Firma, die bezahlt hat; bei einem Auftrag nur, wenn der keine Firma hat. */
+  /** Firma, zu der die Kosten gehören (bei Aufteilung die Firma der Ausgabe); bei einem Auftrag nur, wenn der keine Firma hat. */
   firmaId: string | null;
   dealId: string | null;
   /** Aufteilung auf mehrere Aufträge (Summe = Betrag). */

@@ -11,6 +11,7 @@ import type { AboVorlageAnsicht, FaelligesAboAnsicht } from "@/services/abo-vorl
 import { Abschnitt, useSpeichern } from "./abschnitt";
 import { aboAenderung, aboEntwurfAus, aboEntwurfNeu, aboKoerper, type AboEntwurf, type AboFeld } from "./abo-logik";
 import type { GeldortEinstellung } from "./geld-logik";
+import { verrechnungHinweis } from "@/components/neu/geld/verrechnung-logik";
 
 const MONATE = ["Januar", "Februar", "März", "April", "Mai", "Juni", "Juli", "August", "September", "Oktober", "November", "Dezember"];
 
@@ -209,7 +210,8 @@ function AboFormular({
   const s = useSpeichern(onGespeichert);
   const sperre = useRef(false);
   const wahlOrte = orte.filter((o) => o.aktiv && o.art !== "person");
-  const firmaName = (id: string) => firmen.find((f) => f.id === id)?.name ?? "Unbekannte Firma";
+  const firmaVon = (id: string | null | undefined) => (id ? (firmen.find((f) => f.id === id) ?? null) : null);
+  const verrechnung = verrechnungHinweis(firmaVon(e.firmaId), firmaVon(orte.find((o) => o.id === e.geldortId)?.operatingCompanyId));
   const setz = (k: AboFeld) => (ev: React.ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>) => setE({ ...e, [k]: ev.target.value });
 
   function geldortWaehlen(id: string) {
@@ -284,7 +286,7 @@ function AboFormular({
         </div>
         <div className="einst-feld">
           <label className="einst-label" htmlFor={id("firma")}>
-            Firma, die bezahlt
+            Kosten gehören zu
           </label>
           <select id={id("firma")} className="lg-input einst-auswahl" value={e.firmaId} onChange={setz("firmaId")} disabled={s.laeuft} aria-invalid={ungueltig("firmaId")}>
             <option value="">Bitte wählen</option>
@@ -334,11 +336,7 @@ function AboFormular({
           <GlassInput label="Notiz (optional)" maxLength={500} value={e.notiz} onChange={setz("notiz")} disabled={s.laeuft} aria-invalid={ungueltig("notiz")} />
         </div>
       </div>
-      {e.firmaId && e.geldortId && orte.find((o) => o.id === e.geldortId)?.operatingCompanyId !== e.firmaId ? (
-        <p className="einst-satz">
-          Der Geldort gehört nicht zu {firmaName(e.firmaId)}. Jede Buchung zählt dann in der Verrechnung zwischen den Firmen.
-        </p>
-      ) : null}
+      {verrechnung ? <p className="einst-satz">{verrechnung}</p> : null}
       {falsch ? (
         <p className="einst-fehler" role="alert">
           {falsch.fehler}

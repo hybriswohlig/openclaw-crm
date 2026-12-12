@@ -75,3 +75,15 @@ export function ausgleichVorbelegung(
   if (!s.schuldnerFirmaId || !s.glaeubigerFirmaId || s.betragCents <= 0) return { art: "firmenausgleich", vonId: "", nachId: "", betragCents: null };
   return { art: "firmenausgleich", vonId: ausgleichOrt(orte, s.schuldnerFirmaId), nachId: ausgleichOrt(orte, s.glaeubigerFirmaId), betragCents: s.betragCents };
 }
+
+/**
+ * Hinweis unter „Kosten gehören zu“ (Fixwelle 1 W2): gehört der Geldort einer
+ * anderen Firma, wird die Ausgabe zwischen den Firmen verrechnet. Sonst null.
+ */
+export function verrechnungHinweis(
+  kostenFirma: { id: string; name: string } | null,
+  geldortFirma: { id: string; name: string } | null,
+): string | null {
+  if (!kostenFirma || !geldortFirma || kostenFirma.id === geldortFirma.id) return null;
+  return `Bezahlt aus einem Geldort von ${geldortFirma.name}. Das wird zwischen den Firmen verrechnet: ${kostenFirma.name} schuldet ${geldortFirma.name} diesen Betrag.`;
+}

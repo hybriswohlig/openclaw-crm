@@ -190,7 +190,7 @@ export const ausgabeVorlagen = pgTable(
     geldortId: text("geldort_id")
       .notNull()
       .references(() => geldorte.id, { onDelete: "restrict" }),
-    /** Firma der Ausgabe (die zahlende Firma im Dialog). */
+    /** Firma, zu der die Kosten gehören; die zahlende Firma folgt beim Buchen dem Geldort. */
     operatingCompanyId: text("operating_company_id")
       .notNull()
       .references(() => records.id, { onDelete: "restrict" }),

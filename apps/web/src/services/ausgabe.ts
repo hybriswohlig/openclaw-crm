@@ -56,7 +56,7 @@ export const AUSGABE_FEHLER_TEXT: Record<AusgabeFehlerCode, string> = {
   BETRAG_UNGUELTIG: "Der Betrag muss größer als 0 sein.",
   KATEGORIE_UNGUELTIG: "Diese Kategorie gibt es nicht.",
   DATUM_UNGUELTIG: "Das Datum muss JJJJ-MM-TT sein.",
-  FIRMA_FEHLT: "Bitte wähle die Firma, die bezahlt hat.",
+  FIRMA_FEHLT: "Bitte wähle die Firma, zu der die Kosten gehören.",
   FIRMA_UNBEKANNT: "Diese Firma gibt es nicht.",
   AUFTRAG_UNBEKANNT: "Diesen Auftrag gibt es nicht.",
   AUFTRAG_UND_ANTEILE: "Entweder ein Auftrag oder eine Aufteilung, nicht beides.",
@@ -99,8 +99,11 @@ export interface AusgabeBuchenEingabe {
   /** Woraus bezahlt (aktiv, im Workspace); null = unbekannt. */
   geldortId: string | null;
   /**
-   * Firma der Ausgabe. Pflicht ohne Auftrag und bei einer Aufteilung (die
-   * Firma, die bezahlt hat). Bei einem Auftrag gilt die Firma des Auftrags,
+   * Firma der Ausgabe (`operating_company_id`): bei Gemeinkosten die Firma, zu
+   * der die Kosten gehören, bei einer Aufteilung die Firma des Belegs (die
+   * Anteile zählen bei den Firmen ihrer Aufträge). Die zahlende Firma
+   * (`paying_operating_company_id`) folgt immer dem Geldort. Pflicht ohne
+   * Auftrag und bei einer Aufteilung. Bei einem Auftrag gilt die Firma des Auftrags,
    * nur wenn der keine hat, diese.
    */
   firmaId: string | null;

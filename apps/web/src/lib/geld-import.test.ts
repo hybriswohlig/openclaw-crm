@@ -127,7 +127,7 @@ describe("importPlanen", () => {
     expect(f[2]).toContain("Art muss Einnahme");
     expect(f[3]).toBe("Person „Ali“ ist nicht eindeutig.");
     expect(f[4]).toBe("Geldort „Alte Kasse“ ist stillgelegt.");
-    expect(f[5]).toBe("Auftrag „Umzug“ ist nicht eindeutig, bitte die Auftragsnummer nehmen. | Ohne genau einen Auftrag braucht eine Ausgabe die Firma, die bezahlt hat.");
+    expect(f[5]).toBe("Auftrag „Umzug“ ist nicht eindeutig, bitte die Auftragsnummer nehmen. | Ohne genau einen Auftrag braucht eine Ausgabe die Firma, zu der die Kosten gehören.");
     expect(f[6]).toBe("Eine Einnahme gehört zu höchstens einem Auftrag.");
     expect(f[7]).toBe("Geldort und Nach-Geldort müssen verschieden sein.");
     expect(p.zeilen.every((z) => z.buchung === null)).toBe(true);

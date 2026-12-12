@@ -24,7 +24,7 @@ export interface AboVorlageKern {
   betragCents: number;
   kategorie: string;
   geldortId: string;
-  /** Firma der Ausgabe (zahlende Firma im Dialog). */
+  /** Firma, zu der die Kosten gehören (`operating_company_id` der Ausgabe); die zahlende Firma folgt dem Geldort. */
   firmaId: string;
   rhythmus: AboRhythmus;
   tag: number;
@@ -167,7 +167,7 @@ export function pruefeAboVorlage(b: unknown, opt: { teilweise?: boolean } = {}):
     w.geldortId = e.geldortId;
   }
   if (hat("firmaId")) {
-    if (!istId(e.firmaId)) return { ok: false, fehler: "Bitte wähle die Firma, die bezahlt." };
+    if (!istId(e.firmaId)) return { ok: false, fehler: "Bitte wähle die Firma, zu der die Kosten gehören." };
     w.firmaId = e.firmaId;
   }
   if (hat("rhythmus")) {

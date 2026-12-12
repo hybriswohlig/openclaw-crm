@@ -100,7 +100,7 @@ describe("pruefeAboVorlage", () => {
     [{ betragCents: 12.5 }, "Der Betrag muss eine ganze Zahl in Cent über 0 sein."],
     [{ kategorie: "quatsch" }, "Diese Kategorie gibt es nicht."],
     [{ geldortId: "" }, "Bitte wähle den Geldort, aus dem das Abo bezahlt wird."],
-    [{ firmaId: null }, "Bitte wähle die Firma, die bezahlt."],
+    [{ firmaId: null }, "Bitte wähle die Firma, zu der die Kosten gehören."],
     [{ rhythmus: "woechentlich" }, "Der Rhythmus muss monatlich oder jährlich sein."],
     [{ tag: 32 }, "Der Tag muss zwischen 1 und 31 liegen."],
     [{ rhythmus: "jaehrlich" }, "Bei jährlich fehlt der Monat (1 bis 12)."],

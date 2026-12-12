@@ -112,3 +112,17 @@ describe("ausgleichVorbelegung", () => {
     expect(ausgleichVorbelegung(saldo({ schuldnerFirmaId: null, glaeubigerFirmaId: null, betragCents: 0 }), orte)).toEqual({ art: "firmenausgleich", vonId: "", nachId: "", betragCents: null });
   });
 });
+
+describe("verrechnungHinweis (W2)", () => {
+  it("Geldort einer anderen Firma: Satz mit Richtung; gleiche Firma oder unbekannt: nichts", async () => {
+    const { verrechnungHinweis } = await import("./verrechnung-logik");
+    const kottke = { id: K, name: "Kottke-Umzüge" };
+    const ceylan = { id: C, name: "Ceylan Operations" };
+    expect(verrechnungHinweis(ceylan, kottke)).toBe(
+      "Bezahlt aus einem Geldort von Kottke-Umzüge. Das wird zwischen den Firmen verrechnet: Ceylan Operations schuldet Kottke-Umzüge diesen Betrag.",
+    );
+    expect(verrechnungHinweis(kottke, kottke)).toBeNull();
+    expect(verrechnungHinweis(null, kottke)).toBeNull();
+    expect(verrechnungHinweis(ceylan, null)).toBeNull();
+  });
+});
