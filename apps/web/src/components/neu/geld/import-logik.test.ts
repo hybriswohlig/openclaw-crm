@@ -16,6 +16,11 @@ describe("importZusammenfassung", () => {
       importZusammenfassung({ zeilen: [{ fehler: ["x"], schonImportiert: false }, { fehler: [], schonImportiert: true }], neu: 0, uebersprungen: 1 }),
     ).toBe("0 neu, 1 schon importiert, 1 mit Fehler");
   });
+  it("nennt Zeilen, die es so schon gibt (Abschlussreview K1)", () => {
+    expect(
+      importZusammenfassung({ zeilen: [{ fehler: [], schonImportiert: false, warnungen: ["x"] }, { fehler: [], schonImportiert: false }], neu: 2, uebersprungen: 0 }),
+    ).toBe("2 neu, 1 vielleicht schon gebucht");
+  });
 });
 
 describe("importHinweis (K3)", () => {

@@ -23,6 +23,7 @@ import { GeldortBuchungFehler, LohnNichtEingerichtet, type GeldortArt } from "@/
 import { AusgabeFehler, ausgabeBuchen } from "./ausgabe";
 import { AuszahlungFehler, auszahlungBuchen } from "./auszahlung";
 import type { DbExecutor } from "./einsatz-personen";
+import { ausgabeDubletten, auszahlungDubletten, umbuchungDubletten } from "./dubletten";
 import { assignReceiptNumber, createPayment } from "./financial";
 import { geldortFuerBuchung, ladeFirmen, listeGeldorte, startPruefen } from "./geldorte";
 import { UmbuchungAbgelehnt, umbuchungBuchen } from "./umbuchung";
@@ -98,11 +99,58 @@ export interface ImportVorschau extends ImportPlan {
   pruefcode: string;
 }
 
-/** Vorschau: liest nur. */
+/** TT.MM.JJJJ aus JJJJ-MM-TT. */
+const datumDe = (iso: string) => `${iso.slice(8, 10)}.${iso.slice(5, 7)}.${iso.slice(0, 4)}`;
+
+/**
+ * Gleiche Buchung, die es schon gibt (von Hand, per Claude oder aus einem
+ * anderen Import), mit derselben Dublettensuche wie die Claude-Werkzeuge
+ * (`services/dubletten.ts`). Nur ein Hinweis: gebucht wird trotzdem.
+ * Einnahmen haben keine solche Suche.
+ */
+async function vorhandeneBuchung(ws: string, b: ImportBuchung): Promise<boolean> {
+  switch (b.art) {
+    case "ausgabe":
+      if (!b.geldortId) return false;
+      return (
+        (
+          await ausgabeDubletten(ws, {
+            firmaId: b.firmaId,
+            betragCents: b.betragCents,
+            datum: b.datum,
+            geldortId: b.geldortId,
+            kategorie: b.kategorie,
+            dealId: b.dealId,
+            anteilDealIds: b.anteile?.map((a) => a.dealId) ?? null,
+          })
+        ).length > 0
+      );
+    case "auszahlung":
+      return (await auszahlungDubletten(ws, { employeeId: b.employeeId, firmaId: b.firmaId, betragCents: b.betragCents, datum: b.datum, geldortId: b.geldortId })).length > 0;
+    case "umbuchung":
+      return (
+        (await umbuchungDubletten(ws, { art: b.umbuchungArt, betragCents: b.betragCents, datum: b.datum, vonGeldortId: b.vonGeldortId, nachGeldortId: b.nachGeldortId }))
+          .length > 0
+      );
+    default:
+      return false;
+  }
+}
+
+/** Vorschau: liest nur. Zeilen, die es so schon gibt, bekommen eine Warnung (kein Fehler). */
 export async function importPruefen(ws: string, text: string): Promise<ImportVorschau> {
   const [stamm, schon] = await Promise.all([importStammLaden(ws), schonImportiert(db, ws)]);
   const plan = importPlanen(text, stamm, schon);
-  return { ...plan, pruefcode: planPruefcode(text, plan) };
+  // Prüfcode vor den Warnungen: er hängt nur an Datei und Auflösung (importBuchen rechnet ihn ohne sie neu).
+  const pruefcode = planPruefcode(text, plan);
+  const zeilen = await Promise.all(
+    plan.zeilen.map(async (z) => {
+      if (!z.buchung || z.schonImportiert || z.fehler.length > 0 || !(await vorhandeneBuchung(ws, z.buchung))) return z;
+      const warnung = `Sieht aus wie eine schon vorhandene Buchung vom ${datumDe(z.buchung.datum)} (gleicher Betrag, gleiche Art und gleicher Geldort). Prüf, ob sie doppelt wäre; buchen geht trotzdem.`;
+      return { ...z, warnungen: [...(z.warnungen ?? []), warnung] };
+    }),
+  );
+  return { ...plan, zeilen, pruefcode };
 }
 
 const zahlweg = (art: GeldortArt | null): string | null =>

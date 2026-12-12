@@ -75,6 +75,11 @@ export interface ImportZeile {
   /** Schon früher importiert (gleiche Prüfsumme): wird übersprungen. */
   schonImportiert: boolean;
   buchung: ImportBuchung | null;
+  /**
+   * Hinweise ohne Sperre (nur die Vorschau setzt sie, nicht Teil des Prüfcodes):
+   * etwa eine gleiche Buchung, die es schon von Hand oder per Claude gibt.
+   */
+  warnungen?: string[];
 }
 
 export interface ImportPlan {

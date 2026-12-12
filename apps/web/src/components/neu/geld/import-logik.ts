@@ -25,10 +25,22 @@ export async function dateiAlsText(datei: Blob): Promise<string> {
   return textAusBytes(new Uint8Array(await datei.arrayBuffer()));
 }
 
-/** „3 neu, 1 schon importiert, 2 mit Fehler“. */
-export function importZusammenfassung(v: { zeilen: { fehler: string[]; schonImportiert: boolean }[]; neu: number; uebersprungen: number }): string {
+/** „3 neu, 1 schon importiert, 2 mit Fehler, 1 vielleicht schon gebucht“. */
+export function importZusammenfassung(v: {
+  zeilen: { fehler: string[]; schonImportiert: boolean; warnungen?: string[] }[];
+  neu: number;
+  uebersprungen: number;
+}): string {
   const fehler = v.zeilen.filter((z) => z.fehler.length > 0).length;
-  return [`${v.neu} neu`, v.uebersprungen > 0 ? `${v.uebersprungen} schon importiert` : null, fehler > 0 ? `${fehler} mit Fehler` : null].filter(Boolean).join(", ");
+  const vielleicht = v.zeilen.filter((z) => (z.warnungen?.length ?? 0) > 0).length;
+  return [
+    `${v.neu} neu`,
+    v.uebersprungen > 0 ? `${v.uebersprungen} schon importiert` : null,
+    fehler > 0 ? `${fehler} mit Fehler` : null,
+    vielleicht > 0 ? `${vielleicht} vielleicht schon gebucht` : null,
+  ]
+    .filter(Boolean)
+    .join(", ");
 }
 
 /** Satz unter der Vorschau, wenn nicht gebucht werden kann (Fixwelle 1, K3); null, wenn es gebucht werden kann. */

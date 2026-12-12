@@ -138,6 +138,11 @@ export function ImportDialog({ portalZiel, onFertig, onSchliessen }: { portalZie
                           {f}
                         </span>
                       ))}
+                      {(z.warnungen ?? []).map((w) => (
+                        <span key={w} className="gs-import-warnung">
+                          {w}
+                        </span>
+                      ))}
                       {z.schonImportiert ? <span className="gs-marke">schon importiert, wird übersprungen</span> : null}
                     </span>
                     <span className="gs-import-betrag">{z.betragCents !== null ? euroText(z.betragCents) : ""}</span>

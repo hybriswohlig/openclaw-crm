@@ -871,6 +871,11 @@
   color: var(--rose-ink);
 }
 
+/* Hinweis ohne Sperre: gleiche Buchung gibt es schon (Abschlussreview K1). */
+[data-neu] .gs-import-text > .gs-import-warnung {
+  color: var(--gold-ink);
+}
+
 [data-neu] .gs-import-betrag {
   font-weight: 600;
   color: var(--ink);

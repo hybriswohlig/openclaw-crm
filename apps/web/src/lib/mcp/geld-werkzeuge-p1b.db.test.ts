@@ -46,12 +46,12 @@ describe.skipIf(!url)("Geld-Werkzeuge mit den P1b-Diensten", { timeout: 60_000 }
   const [ocObj, dealObj, ocName] = [randomUUID(), randomUUID(), randomUUID()];
   const [aName, aFirma, aDatum] = [randomUUID(), randomUUID(), randomUUID()];
   const firmaK = randomUUID();
-  const barK = randomUUID();
+  const [barK, bankK] = [randomUUID(), randomUUID()];
   const [dealA, dealB, dealC] = [randomUUID(), randomUUID(), randomUUID()];
   const [ali, bea] = [randomUUID(), randomUUID()];
   const lohnAli = randomUUID();
   /** Alle Ids dieses Tests: jede Zeile, die zu ihm gehört, enthält mindestens eine davon. */
-  const eigeneIds = [ws, firmaK, barK, dealA, dealB, dealC, ali, bea, lohnAli];
+  const eigeneIds = [ws, firmaK, barK, bankK, dealA, dealB, dealC, ali, bea, lohnAli];
 
   /**
    * Abdruck aller Tabellen des Schemas `public`: je Tabelle Anzahl und md5 der
@@ -120,6 +120,7 @@ describe.skipIf(!url)("Geld-Werkzeuge mit den P1b-Diensten", { timeout: 60_000 }
       await sql`delete from ledger_zuordnungen where workspace_id = ${ws}`;
       await sql`delete from employee_ledger where workspace_id = ${ws}`;
       await sql`delete from expense_allocations where workspace_id = ${ws}`;
+      await sql`delete from geld_umbuchungen where workspace_id = ${ws}`;
       await sql`update expenses set storno_von_expense_id = null where workspace_id = ${ws}`;
       await sql`delete from expenses where workspace_id = ${ws}`;
       await sql`delete from geld_import_zeilen where workspace_id = ${ws}`;
@@ -327,5 +328,28 @@ describe.skipIf(!url)("Geld-Werkzeuge mit den P1b-Diensten", { timeout: 60_000 }
     // Umgekehrt: dieselbe Datei nochmal importiert bucht nichts Neues.
     const p2 = await importPruefen(ws, text);
     expect(p2).toMatchObject({ neu: 0, uebersprungen: 1 });
+  });
+
+  it("Import-Vorschau warnt je Zeile vor Buchungen, die es von Hand oder per Claude schon gibt; Buchen bleibt möglich (K1)", async () => {
+    const { IMPORT_SPALTEN } = await import("@/lib/geld-import");
+    const { importBuchen, importPruefen } = await import("@/services/geld-import");
+    await sql`insert into geldorte (id, workspace_id, operating_company_id, art, name, start_datum, startbestand_cents, created_at) values
+      (${bankK}, ${ws}, ${firmaK}, 'bank', 'Bank Kottke', '2026-11-01', 0, '2026-11-01T00:00:00Z')`;
+    await buchen("crm_ausgabe_buchen", { betragCents: 777, kategorie: "fuel", geldort: "Barkasse Kottke", datum: "2026-12-10" });
+    await buchen("crm_auszahlung_buchen", { person: "Ali", betragCents: 2000, geldort: "Barkasse Kottke", datum: "2026-12-10" });
+    await buchen("crm_umbuchung_buchen", { art: "einzahlung", betragCents: 5000, von: "Barkasse Kottke", nach: "Bank Kottke", datum: "2026-12-10" });
+    const text = `\ufeff${IMPORT_SPALTEN.join(";")}\r\n${[
+      "10.12.2026;Ausgabe;7,77;Kottke-Umzüge;Barkasse Kottke;;;;Kraftstoff;",
+      "10.12.2026;Auszahlung;20,00;Kottke-Umzüge;Barkasse Kottke;;Ali;;;",
+      "10.12.2026;Umbuchung;50,00;;Barkasse Kottke;Bank Kottke;;;;",
+      "10.12.2026;Ausgabe;8,88;Kottke-Umzüge;Barkasse Kottke;;;;Kraftstoff;",
+    ].join("\r\n")}\r\n`;
+    const v = await importPruefen(ws, text);
+    expect(v.ok).toBe(true);
+    const w = v.zeilen.map((z) => z.warnungen ?? []);
+    for (const i of [0, 1, 2]) expect(w[i].join(" "), String(i)).toContain("Sieht aus wie eine schon vorhandene Buchung vom 10.12.2026");
+    expect(w[3]).toEqual([]);
+    const r = await importBuchen(ws, text, v.pruefcode, null);
+    expect(r.gebucht).toBe(4);
   });
 });
