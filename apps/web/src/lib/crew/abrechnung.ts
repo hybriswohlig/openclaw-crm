@@ -232,7 +232,9 @@ export function eintraegeAus(zeilen: readonly AbrZeile[], zuordnungen: readonly 
     let art = artAus(z);
 
     let payout: CrewMoneyEntry["payout"] = null;
-    if (istZahlung && art !== "correction" && art !== "carryover") {
+    // Negativer Altsaldo („zu viel gezahlt“, `payment` uebertrag) wirkt wie ein Vorschuss (K3): seine Zuordnungen zeigen, womit er verrechnet wurde.
+    const altsaldoMinus = art === "carryover" && z.kind === "payment" && !storniert && z.betragCents > 0;
+    if ((istZahlung && art !== "correction" && art !== "carryover") || altsaldoMinus) {
       const liste = legacy ? [] : (jeAuszahlung.get(z.id) ?? []);
       const covers: CrewMoneyCover[] = [];
       for (const zu of liste) {
@@ -244,10 +246,11 @@ export function eintraegeAus(zeilen: readonly AbrZeile[], zuordnungen: readonly 
       }
       covers.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
       const gedeckt = liste.reduce((s, zu) => s + zu.betragCents, 0);
-      const advanceCents = legacy || storniert || !ZAHLUNG_QUELLEN.has(z.quelle ?? "") ? 0 : Math.max(0, z.betragCents - gedeckt);
+      const advanceCents =
+        legacy || storniert || !(ZAHLUNG_QUELLEN.has(z.quelle ?? "") || altsaldoMinus) ? 0 : Math.max(0, z.betragCents - gedeckt);
       if (art === "advance" && covers.length > 0) art = "payout";
       payout = {
-        method: art === "in_kind" ? null : zahlwegAus(z, k.ich),
+        method: art === "in_kind" || art === "carryover" ? null : zahlwegAus(z, k.ich),
         via: z.ueberEmployeeId && z.ueberEmployeeId !== k.ich && z.ueberName ? vornameAus(z.ueberName) : null,
         covers,
         advanceCents,

@@ -273,7 +273,7 @@ export const CrewMoneyEntry = z.object({
   expenseCategory: CrewExpenseCategory.nullable(),
   /** Only for kind "carryover": the old balance up to this day. */
   until: IsoDay.nullable(),
-  /** Only for payout, advance and in_kind. */
+  /** For payout, advance and in_kind; also for a negative carryover (what it was set off against). */
   payout: z
     .object({
       /** firmengeld = you took it from company cash you held. null = unknown (old entries, in_kind). */

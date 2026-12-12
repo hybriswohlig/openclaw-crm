@@ -156,7 +156,21 @@ describe("eintraegeAus", () => {
     const ueb = zeile({ id: "u", quelle: "uebertrag", kind: "payment", betragCents: 5000, angelegt: "2026-12-12T20:00:00.000Z", datum: "2026-12-12" });
     const e = eintraegeAus([alt, gegen, ueb], [], ctx);
     expect(e).toHaveLength(1);
-    expect(e[0]).toMatchObject({ id: "u", kind: "carryover", amountCents: -5000, openCents: null, payout: null });
+    expect(e[0]).toMatchObject({ id: "u", kind: "carryover", amountCents: -5000, openCents: null, payout: { covers: [], advanceCents: 5000 } });
+  });
+
+  it("K3: negativer Altsaldo verrechnet sich mit späterem Lohn; die Zeile zeigt, womit", () => {
+    const gegen = zeile({ quelle: "korrektur", kind: "payment", betragCents: -5000, angelegt: "2026-12-12T20:00:00.000Z", datum: "2026-12-12" });
+    const ueb = zeile({ id: "u", quelle: "uebertrag", kind: "payment", betragCents: 5000, angelegt: "2026-12-12T20:00:00.000Z", datum: "2026-12-12" });
+    const alt = zeile({ quelle: null, kind: "payment", betragCents: 5000, angelegt: "2026-11-01T00:00:00.000Z" });
+    const lohn = zeile({ id: "l", datum: "2026-12-14", dealId: "d1", betragCents: 3000 });
+    const e = eintraegeAus([alt, gegen, ueb, lohn], [{ auszahlungId: "u", forderungId: "l", betragCents: 3000 }], ctx);
+    expect(e.find((x) => x.id === "u")).toMatchObject({
+      kind: "carryover",
+      amountCents: -5000,
+      payout: { method: null, via: null, advanceCents: 2000, covers: [{ kind: "wage", date: "2026-12-14", job, amountCents: 3000 }] },
+    });
+    expect(e.find((x) => x.id === "l")!.openCents).toBe(0);
   });
 
   it("Altsaldo geht nicht ganz auf: eine Zeile „ältere Buchungen“ mit dem Rest", () => {
