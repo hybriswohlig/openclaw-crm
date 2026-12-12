@@ -27,15 +27,18 @@ const MAX_TREFFER = 40;
 
 /**
  * Genau ein Eintrag zu `eingabe`: gleiche ID, sonst jedes Wort der Eingabe ist
- * Anfang eines Wortes im Namen. Ein genau gleicher Name gewinnt nicht still:
- * passt die Eingabe auch auf andere Namen („Mehmet“ und „Mehmet Kaya“), ist sie
- * mehrdeutig (dann die ID nehmen). `zusatz` ergänzt die Trefferliste.
+ * Anfang eines Wortes im Namen. Standard (Personen): ein genau gleicher Name
+ * gewinnt nicht still; passt die Eingabe auch auf andere Namen („Mehmet“ und
+ * „Mehmet Kaya“), ist sie mehrdeutig (dann die ID nehmen). Mit `genauGewinnt`
+ * (Geldorte, Firmen) gewinnt ein einziger genau gleicher Name. `zusatz`
+ * ergänzt die Trefferliste.
  */
 export function eindeutig<T extends { id: string; name: string }>(
   liste: readonly T[],
   eingabe: string,
   was: string,
-  zusatz: (t: T) => Record<string, unknown> = () => ({})
+  zusatz: (t: T) => Record<string, unknown> = () => ({}),
+  opts: { genauGewinnt?: boolean } = {}
 ): T {
   const q = eingabe.trim();
   const zeige = (ts: readonly T[]) =>
@@ -55,6 +58,10 @@ export function eindeutig<T extends { id: string; name: string }>(
     return woerter.every((w) => teile.some((x) => x.startsWith(w)));
   });
   if (kandidaten.length === 1) return kandidaten[0];
+  if (kandidaten.length > 1 && opts.genauGewinnt) {
+    const genau = kandidaten.filter((t) => nameNorm(t.name) === nameNorm(q));
+    if (genau.length === 1) return genau[0];
+  }
   if (kandidaten.length > 1) {
     throw new ToolAntwortFehler({
       error: true,
@@ -76,8 +83,13 @@ export interface Firma {
   name: string;
 }
 
+/** Firma aus der Liste: der genaue Name gewinnt (anders als bei Personen). */
+export function firmaAusListe(firmen: readonly Firma[], eingabe: string): Firma {
+  return eindeutig(firmen, eingabe, "Firma", () => ({}), { genauGewinnt: true });
+}
+
 export async function firmaAufloesen(ws: string, eingabe: string): Promise<Firma> {
-  return eindeutig(await ladeFirmen(ws), eingabe, "Firma");
+  return firmaAusListe(await ladeFirmen(ws), eingabe);
 }
 
 export type Geldort = GeldortZeile & { firmaName: string };
@@ -90,7 +102,10 @@ export async function geldorteMitFirma(ws: string): Promise<Geldort[]> {
 }
 
 export async function geldortAufloesen(ws: string, eingabe: string, orte?: Geldort[]): Promise<Geldort> {
-  return eindeutig(orte ?? (await geldorteMitFirma(ws)), eingabe, "Geldort", (o) => ({ firma: o.firmaName, art: o.art, aktiv: o.aktiv }));
+  // Der genaue Name gewinnt („Barkasse Kottke“ neben „Barkasse Kottke Lager“); die Antworten nennen ID und vollen Namen.
+  return eindeutig(orte ?? (await geldorteMitFirma(ws)), eingabe, "Geldort", (o) => ({ firma: o.firmaName, art: o.art, aktiv: o.aktiv }), {
+    genauGewinnt: true,
+  });
 }
 
 export interface Person {

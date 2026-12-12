@@ -337,6 +337,15 @@ async function geldBewegungen(ctx: GeldKontext, a: Args) {
   );
   return {
     einheit: "Cent",
+    // Angewandter Filter mit ID und vollem Namen (Namen werden auch per Teil aufgelöst).
+    filter: {
+      ...(firma ? { firma: { id: firma.id, name: firma.name } } : {}),
+      ...(geldort ? { geldort: { id: geldort.id, name: geldort.name, firma: geldort.firmaName } } : {}),
+      ...(person ? { person: personKurz(person) } : {}),
+      ...(art ? { art } : {}),
+      ...(von ? { von } : {}),
+      ...(bis ? { bis } : {}),
+    },
     anzahl: liste.length,
     gezeigt: gezeigt.length,
     bewegungen: gezeigt.map((b) => ({
@@ -1000,11 +1009,13 @@ async function ausgabeBuchenWerkzeug(ctx: GeldKontext, a: Args) {
     );
     return { ...r, bestandDanach: await geldortBestandCents(tx, ws, ort.id) };
   });
+  const firmaName = firmaId ? ((await ladeFirmen(ws)).find((f) => f.id === firmaId)?.name ?? null) : null;
   return {
     ...kopf(vorschau),
     id: g.ergebnis.id,
     belegnummer: g.ergebnis.belegnummer,
     gehoertZu: auftrag ? { auftrag } : anteile ? "aufgeteilt" : "Gemeinkosten",
+    firma: firmaId ? { id: firmaId, name: firmaName } : null,
     anteile: g.ergebnis.anteile.map((x) => ({ auftrag: anteilAuftraege.get(x.dealId) ?? { id: x.dealId, name: null }, betragCents: x.betragCents })),
     firmaId,
     geldort: ortKurz(ort),

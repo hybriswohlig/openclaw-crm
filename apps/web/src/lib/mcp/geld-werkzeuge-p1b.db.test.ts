@@ -199,6 +199,9 @@ describe.skipIf(!url)("Geld-Werkzeuge mit den P1b-Diensten", { timeout: 60_000 }
     const g = await vorschauOhneSpur("crm_ausgabe_buchen", { betragCents: 2500, kategorie: "fuel", geldort: "Barkasse Kottke", datum: "2026-12-07" });
     expect(g.gehoertZu).toBe("Gemeinkosten");
     expect(g.firmaId).toBe(firmaK);
+    // K2: Antworten nennen Firma und Geldort mit ID und vollem Namen.
+    expect(g.firma).toEqual({ id: firmaK, name: "Kottke-Umzüge" });
+    expect(g.geldort).toMatchObject({ id: barK, name: "Barkasse Kottke" });
     // Bußgeld bleibt nicht abziehbar, auch mit steuer voll; dann keine Belegnummer.
     const bus = await vorschauOhneSpur("crm_ausgabe_buchen", { betragCents: 3000, kategorie: "fines", geldort: "Barkasse Kottke", datum: "2026-12-07", steuer: "voll" });
     expect(bus.steuer).toBe("nicht");
@@ -211,7 +214,8 @@ describe.skipIf(!url)("Geld-Werkzeuge mit den P1b-Diensten", { timeout: 60_000 }
     const zeile = k.ausgaben.find((a: { id: string }) => a.id === geteilt);
     expect(zeile).toMatchObject({ betragCents: 3333, anteil: { gesamtCents: 10000, auftraege: 3 }, storniert: false });
     expect(k.marge.ausgabenCents).toBe(3333);
-    const bew = (await w.geldWerkzeug(ctx, "crm_geld_bewegungen", { art: "ausgabe" })) as Record<string, any>;
+    const bew = (await w.geldWerkzeug(ctx, "crm_geld_bewegungen", { art: "ausgabe", geldort: "barkasse kottke", firma: "kottke-umzüge" })) as Record<string, any>;
+    expect(bew.filter).toMatchObject({ art: "ausgabe", geldort: { id: barK, name: "Barkasse Kottke" }, firma: { id: firmaK, name: "Kottke-Umzüge" } });
     const b = bew.bewegungen.find((x: { id: string }) => x.id === geteilt);
     expect(b.anteile).toEqual([
       { auftrag: { id: dealA, name: "Umzug Meier" }, betragCents: 3334 },

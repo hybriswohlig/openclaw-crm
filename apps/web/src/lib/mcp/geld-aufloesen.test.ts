@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { eindeutig, nameNorm, personAusListe } from "./geld-aufloesen";
+import { eindeutig, firmaAusListe, geldortAufloesen, nameNorm, personAusListe } from "./geld-aufloesen";
 import { ToolAntwortFehler } from "./tool-antwort-fehler";
 
 const orte = [
@@ -105,3 +105,48 @@ describe("personAusListe: nur aktive per Name", () => {
     expect(fehler(() => personAusListe(personen, "Mehmet", { auchInaktive: true })).code).toBe("MEHRDEUTIG");
   });
 });
+
+describe("Geldorte und Firmen: der genaue Name gewinnt (Abschlussreview K2)", () => {
+  const orte = [
+    { id: "o1", name: "Barkasse Kottke", operatingCompanyId: "fK", firmaName: "Kottke", art: "bar", aktiv: true },
+    { id: "o2", name: "Barkasse Kottke Lager", operatingCompanyId: "fK", firmaName: "Kottke", art: "bar", aktiv: true },
+  ] as unknown as Parameters<typeof geldortAufloesen>[2];
+
+  it("„Barkasse Kottke“ neben „Barkasse Kottke Lager“: genau gleich gewinnt, ein Wortanfang bleibt mehrdeutig", async () => {
+    expect((await geldortAufloesen("w1", "barkasse kottke", orte)).id).toBe("o1");
+    expect((await geldortAufloesen("w1", "Barkasse Kottke Lager", orte)).id).toBe("o2");
+    expect((await fehlerAsync(geldortAufloesen("w1", "Barkasse Kot", orte))).code).toBe("MEHRDEUTIG");
+  });
+
+  it("Firma „Kottke“ neben „Kottke Logistik“: genau gleich gewinnt", () => {
+    const firmen = [
+      { id: "f1", name: "Kottke" },
+      { id: "f2", name: "Kottke Logistik" },
+    ];
+    expect(firmaAusListe(firmen, "kottke").id).toBe("f1");
+    expect(fehler(() => firmaAusListe(firmen, "Kot")).code).toBe("MEHRDEUTIG");
+  });
+
+  it("zwei genau gleiche Namen bleiben mehrdeutig; Personen bleiben streng", () => {
+    const doppelt = [
+      { id: "f1", name: "Kottke" },
+      { id: "f2", name: "kottke" },
+    ];
+    expect(fehler(() => firmaAusListe(doppelt, "Kottke")).code).toBe("MEHRDEUTIG");
+    const leute = [
+      { id: "a", name: "Mehmet", aktiv: true },
+      { id: "b", name: "Mehmet Kaya", aktiv: true },
+    ];
+    expect(fehler(() => personAusListe(leute, "Mehmet")).code).toBe("MEHRDEUTIG");
+  });
+});
+
+async function fehlerAsync(p: Promise<unknown>): Promise<Record<string, unknown>> {
+  try {
+    await p;
+  } catch (err) {
+    if (err instanceof ToolAntwortFehler) return err.antwort;
+    throw err;
+  }
+  throw new Error("kein Fehler");
+}
