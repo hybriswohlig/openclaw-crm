@@ -28,6 +28,7 @@ import { geldortBestandCents } from "./geld-bewegungen";
 import { umbuchungBuchen, umbuchungStornieren } from "./umbuchung";
 import { personalkostenFilter } from "./auftragskosten";
 import { aktualisiereWartet } from "./wartet";
+import { mitTransaktion } from "./probelauf";
 import {
   GeldFehler,
   berlinTag,
@@ -1127,22 +1128,28 @@ async function ausgabeGeldort(
   return { zahlendeFirmaId: r.zahlendeFirmaId };
 }
 
+/**
+ * Ausgabe an einem Auftrag. Bußgelder (`fines`) sind nie abziehbar
+ * (`taxTreatment` "nicht", gilt für jeden Aufrufer). Mit `ex` läuft alles in
+ * der Transaktion des Aufrufers (Probelauf, MCP).
+ */
 export async function createExpense(
   workspaceId: string,
   dealRecordId: string,
-  input: CreateExpenseInput
+  input: CreateExpenseInput,
+  ex?: DbExecutor
 ) {
   const operatingCompanyId =
     input.operatingCompanyId ??
     (await resolveDealOperatingCompany(workspaceId, dealRecordId));
   const taxTreatment: ExpenseTaxTreatment =
-    input.taxTreatment ?? (input.isTaxDeductible === false ? "nicht" : "voll");
+    input.category === "fines" ? "nicht" : input.taxTreatment ?? (input.isTaxDeductible === false ? "nicht" : "voll");
   const deductiblePercent =
     taxTreatment === "teilweise"
       ? input.deductiblePercent ?? DEFAULT_PARTIAL_PERCENT
       : null;
 
-  return db.transaction(async (tx) => {
+  return mitTransaktion(ex, async (tx) => {
     const { zahlendeFirmaId } = await ausgabeGeldort(tx, workspaceId, {
       geldortId: input.geldortId ?? null,
       bezahltVonEmployeeId: input.bezahltVonEmployeeId ?? null,
@@ -1428,7 +1435,8 @@ export interface CompanyBookingPatch {
  */
 export async function createCompanyBooking(
   workspaceId: string,
-  input: CompanyBookingInput
+  input: CompanyBookingInput,
+  ex?: DbExecutor
 ) {
   if (input.type === "income") {
     const notes =
@@ -1439,7 +1447,7 @@ export async function createCompanyBooking(
       input.taxTreatment === "nicht_steuerbar"
         ? "nicht_steuerbar"
         : "betriebseinnahme";
-    return db.transaction(async (tx) => {
+    return mitTransaktion(ex, async (tx) => {
       // Geldort prüfen (Workspace, aktiv), bevor eine Belegnummer vergeben wird.
       const geldortId = input.geldortId
         ? (await geldortFuerBuchung(workspaceId, input.geldortId, tx)).id
@@ -1477,18 +1485,20 @@ export async function createCompanyBooking(
     input.description && input.notes
       ? `${input.description} / ${input.notes}`
       : input.description ?? input.notes ?? null;
-  const taxTreatment: ExpenseTaxTreatment = isExpenseTreatment(
-    input.taxTreatment
-  )
-    ? input.taxTreatment
-    : input.isTaxDeductible === false
+  // Bußgelder sind nie abziehbar (Regel im Dienst, gilt für jeden Aufrufer).
+  const taxTreatment: ExpenseTaxTreatment =
+    (input.category ?? "other") === "fines"
       ? "nicht"
-      : "voll";
+      : isExpenseTreatment(input.taxTreatment)
+        ? input.taxTreatment
+        : input.isTaxDeductible === false
+          ? "nicht"
+          : "voll";
   const deductiblePercent =
     taxTreatment === "teilweise"
       ? input.deductiblePercent ?? DEFAULT_PARTIAL_PERCENT
       : null;
-  return db.transaction(async (tx) => {
+  return mitTransaktion(ex, async (tx) => {
     // Geldort wie bei `createExpense`: prüfen und die zahlende Firma ableiten
     // (Firmenbuchungen kennen kein „privat ausgelegt“ und keine eigene zahlende Firma).
     const geldortId = input.geldortId || null;

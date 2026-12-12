@@ -78,7 +78,10 @@ export async function geldortAnlegen(
   return row;
 }
 
-/** Firma und Art bleiben fest. `null`, wenn der Geldort nicht in diesem Workspace liegt. */
+/**
+ * Firma und Art bleiben fest. `null`, wenn der Geldort nicht in diesem
+ * Workspace liegt. Mit `ex` in der Transaktion des Aufrufers.
+ */
 export async function geldortAendern(
   ws: string,
   id: string,
@@ -89,7 +92,8 @@ export async function geldortAendern(
     startbestandCents?: number;
     startDatum?: string;
     aktiv?: boolean;
-  }
+  },
+  ex: DbExecutor = db
 ): Promise<GeldortZeile | null> {
   const werte: Partial<typeof geldorte.$inferInsert> = { updatedAt: new Date() };
   if (patch.name !== undefined) werte.name = patch.name;
@@ -98,7 +102,7 @@ export async function geldortAendern(
   if (patch.startbestandCents !== undefined) werte.startbestandCents = patch.startbestandCents;
   if (patch.startDatum !== undefined) werte.startDatum = patch.startDatum;
   if (patch.aktiv !== undefined) werte.aktiv = patch.aktiv;
-  const [row] = await db
+  const [row] = await ex
     .update(geldorte)
     .set(werte)
     .where(and(eq(geldorte.id, id), eq(geldorte.workspaceId, ws)))
