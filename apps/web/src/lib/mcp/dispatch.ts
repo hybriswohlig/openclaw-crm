@@ -25,6 +25,8 @@ import {
 } from "@/lib/kottke-crm-renderer";
 import { dealBlocksInRepoCrmRenderer } from "@/lib/kottke-crm-renderer-deal";
 import { MCP_WERKZEUG_HEADER, QUOTATION_GESPERRT } from "@/lib/dunkel-abschaltung";
+import { ToolAntwortFehler } from "./tool-antwort-fehler";
+import { geldWerkzeug, type GeldWerkzeug } from "./geld-werkzeuge";
 
 type Args = Record<string, unknown>;
 
@@ -139,13 +141,6 @@ async function refuseKottkeInRepoRenderer(
   }
 }
 
-/** Fertige Fehlerantwort eines Werkzeugs: wird so ausgegeben, wie sie ist, mit isError. */
-class ToolAntwortFehler extends Error {
-  constructor(readonly antwort: Record<string, unknown>) {
-    super(String(antwort.message ?? antwort.error ?? "Tool error"));
-    this.name = "ToolAntwortFehler";
-  }
-}
 
 export type ToolContent =
   | { type: "text"; text: string }
@@ -1477,6 +1472,24 @@ async function dispatch(client: CrmClient, name: string, args: Args): Promise<un
         body,
       });
     }
+
+    // P3, Lohn und Geld: Dienste direkt, ohne HTTP (die Routen bleiben „nur Menschen“).
+    case "crm_geld_uebersicht":
+    case "crm_geld_bewegungen":
+    case "crm_mitarbeiter_konto":
+    case "crm_auftrag_kosten":
+    case "crm_zeiten_eintragen":
+    case "crm_lohn_buchen":
+    case "crm_auszahlung_buchen":
+    case "crm_konto_buchung_korrigieren":
+    case "crm_umbuchung_buchen":
+    case "crm_ausgabe_buchen":
+    case "crm_geldort_startbestand":
+      return geldWerkzeug(
+        { workspaceId: client.context.workspaceId, userId: client.context.userId, workspaceRole: client.context.workspaceRole },
+        name as GeldWerkzeug,
+        args
+      );
 
     case "crm_api": {
       const path = str(args.path);

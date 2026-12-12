@@ -83,6 +83,11 @@ export const MCP_READ_TOOL_NAMES = new Set<string>([
   "crm_list_task_comments",
   "crm_work_dashboard",
   "crm_sprint_timeline",
+  // P3: Lohn und Geld lesen.
+  "crm_geld_uebersicht",
+  "crm_geld_bewegungen",
+  "crm_mitarbeiter_konto",
+  "crm_auftrag_kosten",
 ]);
 
 export const MCP_MUTATING_TOOL_NAMES = new Set<string>([
@@ -151,6 +156,14 @@ export const MCP_MUTATING_TOOL_NAMES = new Set<string>([
   "crm_create_subtask",
   "crm_create_task_comment",
   "crm_generate_project_plan",
+  // P3: Lohn und Geld buchen (auch die Vorschau mit dryRun ist ein schreibendes Werkzeug).
+  "crm_zeiten_eintragen",
+  "crm_lohn_buchen",
+  "crm_auszahlung_buchen",
+  "crm_konto_buchung_korrigieren",
+  "crm_umbuchung_buchen",
+  "crm_ausgabe_buchen",
+  "crm_geldort_startbestand",
 ]);
 
 /**

@@ -173,7 +173,7 @@ export async function zeitEintragen(ws: string, e: ZeitEingabe, userId: string |
       breakMinutes: e.pauseMinuten,
       status: "approved",
       notes: e.notiz?.trim() || null,
-      approvedByUserId: userId,
+      approvedByUserId: userId || null,
       approvedAt: jetzt,
     })
     .returning({ id: employeeTimeEntries.id });

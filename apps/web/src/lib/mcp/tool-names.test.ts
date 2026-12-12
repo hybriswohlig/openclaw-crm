@@ -16,8 +16,10 @@ import {
   MCP_MUTATING_TOOL_NAMES,
   MCP_READ_TOOL_NAMES,
 } from "./read-only-tools";
+import { GELD_LESE_WERKZEUGE, GELD_SCHREIB_WERKZEUGE, GELD_WERKZEUGE } from "./geld-werkzeuge";
 import {
   CRM_TOOL_NAMES,
+  GELD_WERKZEUG_NAMEN,
   LEGACY_DESCRIPTION_DRIFT,
   STDIO_ONLY_TOOL_NAMES,
   TOOLS_AT_GUARD_CREATION,
@@ -64,7 +66,7 @@ const sorted = (names: readonly string[]) => [...names].sort();
 
 /** Names that must agree between the two registries. */
 function sharedNames(): string[] {
-  const webOnly = new Set<string>([...WEB_ONLY_TOOL_NAMES, ...WEB_ONLY_BY_DESIGN]);
+  const webOnly = new Set<string>([...WEB_ONLY_TOOL_NAMES, ...WEB_ONLY_BY_DESIGN, ...GELD_WERKZEUG_NAMEN]);
   return CRM_TOOL_NAMES.filter((n) => !webOnly.has(n));
 }
 
@@ -223,7 +225,8 @@ describe("MCP route parity", () => {
   it("finds a REST path for every tool that is not on the allowlist", () => {
     // Catches a registered case that never calls client.request at all.
     const web = casePaths(DISPATCH);
-    const exempt = TOOLS_WITHOUT_FIXED_PATH as readonly string[];
+    // Die Geld-Werkzeuge (P3) rufen Dienste direkt auf, siehe eigenen Block unten.
+    const exempt = [...TOOLS_WITHOUT_FIXED_PATH, ...GELD_WERKZEUG_NAMEN] as readonly string[];
     const missing = CRM_TOOL_NAMES.filter(
       (n) => !exempt.includes(n) && !web.has(n)
     );
@@ -460,5 +463,55 @@ describe("calculation tools", () => {
     expect(description).toContain(
       "Replace a deal's quotation (PUT semantics — omitted fields are cleared, so read crm_get_deal_quotation first and merge). Saving also mints the customer portal link and anchors the scope baseline."
     );
+  });
+});
+
+describe("Lohn- und Geld-Werkzeuge (P3)", () => {
+  it("die Namensliste ist genau die des Werkzeugmoduls", () => {
+    expect([...GELD_WERKZEUG_NAMEN]).toEqual([...GELD_WERKZEUGE]);
+  });
+
+  it("stehen in CRM_TOOL_NAMES, sind neu und nur auf dem App-Server", () => {
+    const guard = new Set<string>(TOOLS_AT_GUARD_CREATION);
+    const stdio = new Set(definitionNames(STDIO_DEFS));
+    for (const name of GELD_WERKZEUG_NAMEN) {
+      expect(CRM_TOOL_NAMES, name).toContain(name);
+      expect(guard.has(name), name).toBe(false);
+      expect(WEB_ONLY_TOOL_NAMES as readonly string[], name).not.toContain(name);
+      expect(WEB_ONLY_BY_DESIGN as readonly string[], name).not.toContain(name);
+      expect(stdio.has(name), name).toBe(false);
+    }
+  });
+
+  it("gehen nie über einen REST-Pfad (die HTTP-Routen bleiben nur für Menschen)", () => {
+    const pfade = casePaths(DISPATCH);
+    for (const name of GELD_WERKZEUG_NAMEN) expect(pfade.has(name), name).toBe(false);
+  });
+
+  it("lesende sind Lese-Werkzeuge, schreibende sind gesperrt für Nur-Lese-Schlüssel", () => {
+    for (const name of GELD_LESE_WERKZEUGE) {
+      expect(MCP_READ_TOOL_NAMES.has(name), name).toBe(true);
+      expect(MCP_MUTATING_TOOL_NAMES.has(name), name).toBe(false);
+    }
+    for (const name of GELD_SCHREIB_WERKZEUGE) {
+      expect(MCP_MUTATING_TOOL_NAMES.has(name), name).toBe(true);
+      expect(MCP_READ_TOOL_NAMES.has(name), name).toBe(false);
+    }
+  });
+
+  it("Beschreibungen auf Deutsch, ohne Gedankenstrich; schreibende nennen dryRun und Cent", () => {
+    const web = webRegistry();
+    for (const name of GELD_WERKZEUG_NAMEN) {
+      const text = web.get(name) ?? "";
+      expect(text, name).not.toMatch(/[\u2013\u2014]/);
+      expect(text.length, name).toBeGreaterThan(80);
+    }
+    for (const name of GELD_SCHREIB_WERKZEUGE) {
+      const text = web.get(name) ?? "";
+      expect(text, name).toContain("dryRun");
+    }
+    for (const name of ["crm_auszahlung_buchen", "crm_umbuchung_buchen", "crm_ausgabe_buchen", "crm_geldort_startbestand"]) {
+      expect(web.get(name), name).toContain("Cent");
+    }
   });
 });
