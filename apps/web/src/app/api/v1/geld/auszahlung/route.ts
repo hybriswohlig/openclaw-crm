@@ -22,26 +22,12 @@ import {
 } from "@/services/auszahlung";
 import { mitarbeiterImWorkspace } from "@/services/einsatz-personen";
 import { betriebsfirmaImWorkspace } from "@/services/kasse";
-import { TEXT_BETRAG, TEXT_TEILE, pruefeAuszahlung } from "./eingabe";
+import { AUSZAHLUNG_FEHLER_TEXT, pruefeAuszahlung } from "./eingabe";
 
 export const dynamic = "force-dynamic";
 
-const FEHLER_TEXT: Record<AuszahlungFehlerCode, string> = {
-  UEBER_OFFEN: "Zuordnung ist höher als der offene Betrag.",
-  SUMME_UEBER_BETRAG: "Die Zuordnungen sind zusammen höher als die Auszahlung.",
-  FORDERUNG_UNBEKANNT: "Eine Zuordnung passt zu keiner offenen Forderung dieser Person und Firma. Lad den Vorschlag neu.",
-  DOPPELT: "Eine Forderung ist doppelt zugeordnet.",
-  BETRAG_UNGUELTIG: TEXT_BETRAG,
-  GELDORT_UNBEKANNT: "Den Geldort gibt es nicht.",
-  GELDORT_INAKTIV: "Dieser Geldort ist stillgelegt.",
-  TEILE_UNGUELTIG: TEXT_TEILE,
-  NICHT_GEFUNDEN: "Diese Auszahlung gibt es nicht.",
-  SCHON_STORNIERT: "Diese Auszahlung ist schon storniert.",
-  NICHT_STORNIERBAR: "Diese Buchung lässt sich hier nicht stornieren.",
-};
-
 function fehlerAntwort(code: AuszahlungFehlerCode): NextResponse {
-  const text = FEHLER_TEXT[code];
+  const text = AUSZAHLUNG_FEHLER_TEXT[code];
   if (code === "NICHT_GEFUNDEN") return notFound(text);
   if (code === "SCHON_STORNIERT" || code === "NICHT_STORNIERBAR") {
     return NextResponse.json({ error: { code, message: text } }, { status: 409 });

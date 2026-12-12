@@ -4,9 +4,23 @@
  * (`pruefeUmbuchung`).
  */
 import { UMBUCHUNG_ARTEN, UMBUCHUNG_MAX_CENTS } from "@/lib/geldorte";
-import type { UmbuchungEingabe } from "@/services/umbuchung";
+import type { UmbuchungAbgelehnt, UmbuchungEingabe } from "@/services/umbuchung";
 
 export const NOTIZ_MAX = 500;
+
+/** Texte zu den Fehlern des Umbuchungsdienstes (Route und MCP-Werkzeug). */
+export const UMBUCHUNG_FEHLER_TEXT: Record<UmbuchungAbgelehnt["code"], string> = {
+  BETRAG_UNGUELTIG: "Der Betrag muss eine ganze Zahl in Cent über 0 sein.",
+  ORT_FEHLT: "Es fehlt ein Geldort.",
+  ORTE_GLEICH: "Von und nach müssen verschiedene Geldorte sein.",
+  ORT_UNBEKANNT: "Diesen Geldort gibt es nicht.",
+  ORT_INAKTIV: "Dieser Geldort ist stillgelegt.",
+  AUSGLEICH_GLEICHE_FIRMA: "Ein Ausgleich zwischen den Firmen geht nur zwischen Geldorten verschiedener Firmen.",
+  ART_UNGUELTIG: "Diese Art von Umbuchung gibt es nicht.",
+  NICHT_GEFUNDEN: "Diese Umbuchung gibt es nicht.",
+  SCHON_STORNIERT: "Diese Umbuchung ist schon storniert.",
+  IST_STORNO: "Ein Storno lässt sich nicht stornieren.",
+};
 
 export type UmbuchungAktion = ({ aktion: "buchen" } & Omit<UmbuchungEingabe, "paymentId">) | { aktion: "stornieren"; id: string };
 

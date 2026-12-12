@@ -8,22 +8,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { badRequest, forbidden, getAuthContext, isReadOnlyApiKey, notFound, success, unauthorized } from "@/lib/api-utils";
 import { UmbuchungAbgelehnt, umbuchungBuchen, umbuchungStornieren } from "@/services/umbuchung";
-import { pruefeUmbuchungEingabe } from "./eingabe";
+import { UMBUCHUNG_FEHLER_TEXT as FEHLER_TEXT, pruefeUmbuchungEingabe } from "./eingabe";
 
 export const dynamic = "force-dynamic";
-
-const FEHLER_TEXT: Record<UmbuchungAbgelehnt["code"], string> = {
-  BETRAG_UNGUELTIG: "Der Betrag muss eine ganze Zahl in Cent über 0 sein.",
-  ORT_FEHLT: "Es fehlt ein Geldort.",
-  ORTE_GLEICH: "Von und nach müssen verschiedene Geldorte sein.",
-  ORT_UNBEKANNT: "Diesen Geldort gibt es nicht.",
-  ORT_INAKTIV: "Dieser Geldort ist stillgelegt.",
-  AUSGLEICH_GLEICHE_FIRMA: "Ein Ausgleich zwischen den Firmen geht nur zwischen Geldorten verschiedener Firmen.",
-  ART_UNGUELTIG: "Diese Art von Umbuchung gibt es nicht.",
-  NICHT_GEFUNDEN: "Diese Umbuchung gibt es nicht.",
-  SCHON_STORNIERT: "Diese Umbuchung ist schon storniert.",
-  IST_STORNO: "Ein Storno lässt sich nicht stornieren.",
-};
 
 export async function POST(req: NextRequest): Promise<NextResponse> {
   const ctx = await getAuthContext(req);

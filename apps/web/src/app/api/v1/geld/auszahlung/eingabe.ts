@@ -4,7 +4,7 @@
  * Geldort im Workspace prüfen Route und Dienst danach.
  */
 import type { Zuordnung } from "@/lib/zuordnung";
-import { AUSZAHLUNG_MAX_CENTS, type AuszahlungEingabe, type SammelEingabe } from "@/services/auszahlung";
+import { AUSZAHLUNG_MAX_CENTS, type AuszahlungEingabe, type AuszahlungFehlerCode, type SammelEingabe } from "@/services/auszahlung";
 
 export const NOTIZ_MAX = 500;
 export const TEILE_MAX = 50;
@@ -12,6 +12,21 @@ export const ZUORDNUNGEN_MAX = 200;
 
 export const TEXT_BETRAG = "Der Betrag muss eine ganze Zahl in Cent über 0 sein.";
 export const TEXT_TEILE = "Die Aufteilung ist unvollständig.";
+
+/** Texte zu den Fehlern des Auszahlungsdienstes (Route und MCP-Werkzeug). */
+export const AUSZAHLUNG_FEHLER_TEXT: Record<AuszahlungFehlerCode, string> = {
+  UEBER_OFFEN: "Zuordnung ist höher als der offene Betrag.",
+  SUMME_UEBER_BETRAG: "Die Zuordnungen sind zusammen höher als die Auszahlung.",
+  FORDERUNG_UNBEKANNT: "Eine Zuordnung passt zu keiner offenen Forderung dieser Person und Firma. Lad den Vorschlag neu.",
+  DOPPELT: "Eine Forderung ist doppelt zugeordnet.",
+  BETRAG_UNGUELTIG: TEXT_BETRAG,
+  GELDORT_UNBEKANNT: "Den Geldort gibt es nicht.",
+  GELDORT_INAKTIV: "Dieser Geldort ist stillgelegt.",
+  TEILE_UNGUELTIG: TEXT_TEILE,
+  NICHT_GEFUNDEN: "Diese Auszahlung gibt es nicht.",
+  SCHON_STORNIERT: "Diese Auszahlung ist schon storniert.",
+  NICHT_STORNIERBAR: "Diese Buchung lässt sich hier nicht stornieren.",
+};
 
 export type AuszahlungAktion =
   | ({ art: "einzeln" } & AuszahlungEingabe)
