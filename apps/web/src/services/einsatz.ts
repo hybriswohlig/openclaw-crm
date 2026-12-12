@@ -213,13 +213,15 @@ export interface TeamLohnPatch {
 /**
  * Lohn P1a: „ist gefahren“ und die Abweichungen von Lohnart und Pauschale je
  * Einsatz. Ändert nur diese Felder; null, wenn die Person nicht im Team des
- * Deals ist oder nicht zu diesem Workspace gehört.
+ * Deals ist oder nicht zu diesem Workspace gehört. Mit `ex` in der
+ * Transaktion des Aufrufers.
  */
 export async function teamLohnSetzen(
   ws: string,
   deal: string,
   employeeId: string,
   patch: TeamLohnPatch,
+  ex: DbExecutor = db,
 ): Promise<{ employeeId: string; istGefahren: boolean; lohnartOverride: "stunden" | "pauschale" | null; pauschaleOverrideCents: number | null } | null> {
   const werte: Partial<typeof dealEmployees.$inferInsert> = {};
   if (patch.istGefahren !== undefined) werte.istGefahren = patch.istGefahren;
@@ -235,8 +237,8 @@ export async function teamLohnSetzen(
   };
   const [row] =
     Object.keys(werte).length === 0
-      ? await db.select(felder).from(dealEmployees).where(wo).limit(1)
-      : await db.update(dealEmployees).set(werte).where(wo).returning(felder);
+      ? await ex.select(felder).from(dealEmployees).where(wo).limit(1)
+      : await ex.update(dealEmployees).set(werte).where(wo).returning(felder);
   return row ?? null;
 }
 

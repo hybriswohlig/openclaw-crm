@@ -16,9 +16,9 @@
  *
  * Gegenzeilen (Korrektur, Storno) haben dieselbe Art und einen negativen
  * Betrag; die Summe hebt stornierte Zeilen also auf. Darum gibt es bewusst
- * keine Bedingung auf `storniert_von_id` oder `storno_von_expense_id`. Gleiches
- * gilt für den Übertrag beim Livegang: Altsaldo und seine `korrektur`-Gegenzeile
- * ergeben zusammen 0.
+ * keine Bedingung auf `storniert_von_id` oder `storno_von_expense_id`. Die
+ * Altsaldo-Kette (Übertrag beim Livegang, seine Gegenbuchung und Korrekturen
+ * darauf) zählt nie, siehe `altsaldoKette`.
  */
 import { and, eq, inArray, isNull, or, sql, sum, type SQL } from "drizzle-orm";
 import { db } from "@/db";
@@ -30,11 +30,32 @@ export interface KostenZeile {
   betragCents: number;
 }
 
+/**
+ * Altsaldo-Kette (P3): der Übertrag (`uebertrag`), seine Gegenbuchung beim Start
+ * (`korrektur` ohne `ersetzt_id` und ohne Auftrag, `lib/geld-uebertrag.ts`) und jede Korrektur oder jedes Storno, das auf
+ * einen Übertrag zeigt. Die echten Kosten stecken schon in den Altzeilen; diese
+ * Zeilen verschieben nur den Saldo im Konto. Zählten sie mit, senkte etwa
+ * „längst bezahlt, Altsaldo storniert“ die Personalkosten des Stichtags.
+ */
+function altsaldoKette(): SQL {
+  return sql`(
+    ${employeeLedger.quelle} = 'uebertrag'
+    OR (${employeeLedger.quelle} = 'korrektur' AND (
+      (${employeeLedger.ersetztId} IS NULL AND ${employeeLedger.dealRecordId} IS NULL)
+      OR EXISTS (SELECT 1 FROM employee_ledger u WHERE u.id = ${employeeLedger.ersetztId} AND u.quelle = 'uebertrag')
+    ))
+  )`;
+}
+
 /** Bedingung auf `employee_ledger`: welche Zeilen als Personalkosten zählen. */
 export function personalkostenFilter(): SQL {
-  return or(
-    eq(employeeLedger.kind, "earning"),
-    and(eq(employeeLedger.kind, "reimbursement"), isNull(employeeLedger.expenseId))
+  return and(
+    or(
+      eq(employeeLedger.kind, "earning"),
+      and(eq(employeeLedger.kind, "reimbursement"), isNull(employeeLedger.expenseId))
+    ),
+    // coalesce: Altzeilen haben `quelle` null, dann wäre der ganze Ausdruck null und die Zeile fiele weg.
+    sql`NOT coalesce(${altsaldoKette()}, false)`
   )!;
 }
 

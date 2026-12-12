@@ -183,6 +183,18 @@ export const CRM_TOOL_NAMES = [
   "crm_work_dashboard",
   "crm_sprint_timeline",
   "crm_generate_project_plan",
+  // ── Lohn und Geld (P3, nur App-Server, siehe GELD_WERKZEUG_NAMEN) ──
+  "crm_geld_uebersicht",
+  "crm_geld_bewegungen",
+  "crm_mitarbeiter_konto",
+  "crm_auftrag_kosten",
+  "crm_zeiten_eintragen",
+  "crm_lohn_buchen",
+  "crm_auszahlung_buchen",
+  "crm_konto_buchung_korrigieren",
+  "crm_umbuchung_buchen",
+  "crm_ausgabe_buchen",
+  "crm_geldort_startbestand",
   // ── Escape hatch ──────────────────────────────────────────────────
   "crm_api",
 ] as const;
@@ -404,6 +416,27 @@ export const LEGACY_DESCRIPTION_DRIFT = [
   "crm_list_agent_drafts",
   "crm_get_agent_settings",
   "crm_api",
+] as const;
+
+/**
+ * Lohn und Geld (P3, Entwurf Abschnitt 7). Bewusst nur auf dem App-Server und
+ * ohne REST-Pfad: die HTTP-Routen für Auszahlung, Umbuchung und Lohn sind
+ * „nur Menschen“ (jeder API-Schlüssel 403) und bleiben es. Die Werkzeuge rufen
+ * die Dienste in `geld-werkzeuge.ts` direkt auf; der stdio-Server kann das
+ * nicht (er spricht nur HTTP). Kein Teil der eingefrorenen Ausnahmelisten.
+ */
+export const GELD_WERKZEUG_NAMEN = [
+  "crm_geld_uebersicht",
+  "crm_geld_bewegungen",
+  "crm_mitarbeiter_konto",
+  "crm_auftrag_kosten",
+  "crm_zeiten_eintragen",
+  "crm_lohn_buchen",
+  "crm_auszahlung_buchen",
+  "crm_konto_buchung_korrigieren",
+  "crm_umbuchung_buchen",
+  "crm_ausgabe_buchen",
+  "crm_geldort_startbestand",
 ] as const;
 
 /**

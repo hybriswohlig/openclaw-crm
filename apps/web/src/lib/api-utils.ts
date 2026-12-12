@@ -6,6 +6,8 @@ import type { MemberPermissions } from "@/db/schema/workspace";
 import { eq, and, isNull } from "drizzle-orm";
 import { createHash } from "crypto";
 import {
+  API_KEY_GELD_SCOPE,
+  hasApiKeyScope,
   isReadOnlyApiKeyScopes,
   isSafeHttpMethod,
 } from "@/lib/api-key-scopes";
@@ -34,6 +36,8 @@ export interface AuthContext {
   apiKeyAccess?: "full" | "read";
   /** `api_keys.id` bei Anmeldung mit API-Schlüssel (Zählung PUT /quotation, Plan 14). */
   apiKeyId?: string;
+  /** Schlüssel trägt den Scope „geld“ (Lohn und Geld über MCP, P3). Sitzungen: nie. */
+  apiKeyGeld?: boolean;
 }
 
 /**
@@ -242,6 +246,7 @@ async function getApiKeyAuthContext(
     authMethod: "api_key",
     apiKeyAccess: readOnly ? "read" : "full",
     apiKeyId: key.id,
+    apiKeyGeld: hasApiKeyScope(key.scopes, API_KEY_GELD_SCOPE),
   };
 }
 

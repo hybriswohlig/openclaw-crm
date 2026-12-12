@@ -82,9 +82,9 @@ describe("MCP tools/list freshness", () => {
     );
     expect(web).toContain(`export const MCP_SERVER_VERSION = "${MCP_SERVER_VERSION}"`);
     expect(stdio).toContain(`export const MCP_SERVER_VERSION = "${MCP_SERVER_VERSION}"`);
-    expect(web).toContain('export const MCP_SERVER_VERSION = "0.3.0"');
-    expect(stdio).toContain('export const MCP_SERVER_VERSION = "0.3.0"');
-    expect(MCP_SERVER_VERSION).toBe("0.3.0");
+    expect(web).toContain('export const MCP_SERVER_VERSION = "0.4.0"');
+    expect(stdio).toContain('export const MCP_SERVER_VERSION = "0.4.0"');
+    expect(MCP_SERVER_VERSION).toBe("0.4.0");
   });
 
   it("registers tools on every POST and returns Kontaktart schemas", async () => {
@@ -218,5 +218,59 @@ describe("MCP tools/list freshness", () => {
     expect(res.status).not.toBe(401);
     expect(res.headers.get("www-authenticate")).toBeNull();
     expect(res.headers.get("x-mcp-server-version")).toBe(MCP_SERVER_VERSION);
+  });
+});
+
+describe("Lohn und Geld nur mit Scope „geld“ am Schlüssel", () => {
+  const GELD_LESEN = ["crm_geld_uebersicht", "crm_geld_bewegungen", "crm_mitarbeiter_konto", "crm_auftrag_kosten"];
+  const GELD_BUCHEN = [
+    "crm_zeiten_eintragen",
+    "crm_lohn_buchen",
+    "crm_auszahlung_buchen",
+    "crm_konto_buchung_korrigieren",
+    "crm_umbuchung_buchen",
+    "crm_ausgabe_buchen",
+    "crm_geldort_startbestand",
+  ];
+  async function werkzeuge(): Promise<string[]> {
+    const body = await readRpc(await POST(rpc("tools/list", 1)));
+    return (body.result as { tools: Array<{ name: string }> }).tools.map((t) => t.name);
+  }
+  async function aufruf(name: string): Promise<{ isError?: boolean; text: string }> {
+    const body = await readRpc(await POST(rpc("tools/call", 2, { name, arguments: {} })));
+    const result = body.result as { isError?: boolean; content: Array<{ text: string }> };
+    return { isError: result.isError, text: result.content[0].text };
+  }
+
+  it("voller Schlüssel ohne Scope: keine Geld-Werkzeuge in der Liste, Aufruf deutsch abgelehnt", async () => {
+    const namen = await werkzeuge();
+    expect(namen).toContain("crm_search");
+    for (const n of [...GELD_LESEN, ...GELD_BUCHEN]) expect(namen).not.toContain(n);
+    const r = await aufruf("crm_auszahlung_buchen");
+    expect(r.isError).toBe(true);
+    expect(JSON.parse(r.text)).toMatchObject({ code: "KEIN_GELD_ZUGRIFF" });
+    expect(r.text).toContain("Lohn und Geld");
+  });
+
+  it("Sitzung im Browser hat keinen Scope", async () => {
+    auth.getAuthContext.mockResolvedValue({ ...AUTH_CTX, authMethod: "cookie", apiKeyAccess: undefined });
+    const namen = await werkzeuge();
+    for (const n of GELD_LESEN) expect(namen).not.toContain(n);
+  });
+
+  it("voller Schlüssel mit Scope: alle elf", async () => {
+    auth.getAuthContext.mockResolvedValue({ ...AUTH_CTX, apiKeyGeld: true });
+    const namen = await werkzeuge();
+    for (const n of [...GELD_LESEN, ...GELD_BUCHEN]) expect(namen).toContain(n);
+  });
+
+  it("Nur-Lese-Schlüssel mit Scope: nur die lesenden, Buchen deutsch abgelehnt", async () => {
+    auth.getAuthContext.mockResolvedValue({ ...AUTH_CTX, apiKeyAccess: "read", apiKeyGeld: true });
+    const namen = await werkzeuge();
+    for (const n of GELD_LESEN) expect(namen).toContain(n);
+    for (const n of GELD_BUCHEN) expect(namen).not.toContain(n);
+    const r = await aufruf("crm_umbuchung_buchen");
+    expect(r.isError).toBe(true);
+    expect(JSON.parse(r.text)).toMatchObject({ code: "NUR_LESEN" });
   });
 });

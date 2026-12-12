@@ -3,7 +3,9 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   API_KEY_FULL_SCOPES,
+  API_KEY_GELD_SCOPE,
   API_KEY_READ_SCOPES,
+  hasApiKeyScope,
   isReadOnlyApiKeyScopes,
   isSafeHttpMethod,
   isWriteCapableScope,
@@ -107,5 +109,24 @@ describe("API key scope semantics", () => {
     expect(hits.sort()).toEqual(
       ["db/schema/api-keys.ts", "lib/api-utils.ts", "services/api-keys.ts"].sort()
     );
+  });
+});
+
+describe("Scope „geld“ (Lohn und Geld über MCP)", () => {
+  it("gilt nur, wenn er ausdrücklich in der Liste steht, auch nicht über *", () => {
+    expect(API_KEY_GELD_SCOPE).toBe("geld");
+    for (const raw of [undefined, null, "", "not-json", ["*"], '["*"]', '"[\\"*\\"]"', ["read"], [], ["geldx"], ["crm:geld"]]) {
+      expect(hasApiKeyScope(raw, "geld"), JSON.stringify(raw)).toBe(false);
+    }
+    expect(hasApiKeyScope(["*", "geld"], "geld")).toBe(true);
+    expect(hasApiKeyScope(["read", " Geld "], "geld")).toBe(true);
+    expect(hasApiKeyScope('["read","geld"]', "geld")).toBe(true);
+    expect(hasApiKeyScope(JSON.stringify(JSON.stringify(["*", "geld"])), "geld")).toBe(true);
+  });
+
+  it("ändert nichts an voll oder nur lesen", () => {
+    expect(isWriteCapableScope("geld")).toBe(false);
+    expect(isReadOnlyApiKeyScopes(["read", "geld"])).toBe(true);
+    expect(isReadOnlyApiKeyScopes(["*", "geld"])).toBe(false);
   });
 });

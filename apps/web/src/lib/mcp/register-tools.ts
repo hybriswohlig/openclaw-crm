@@ -5,6 +5,7 @@ import { CrmClient, type McpAuthContext, resolveBaseUrl } from "./client";
 import { handleTool } from "./dispatch";
 import { OPERATIVE_AREAS } from "@/lib/project-constants";
 import { SERVICE_TYPES } from "@/lib/dunkel-abschaltung";
+import { geldWerkzeugErlaubt, type GeldWerkzeug, type GeldZugriff } from "./geld-werkzeuge";
 
 type Extra = { authInfo?: AuthInfo };
 
@@ -22,6 +23,7 @@ function clientFromExtra(extra: Extra, req?: Request): CrmClient {
   const bag = (info?.extra ?? {}) as Partial<McpAuthContext> & {
     authorizationHeader?: string | null;
     readOnly?: boolean;
+    geld?: boolean;
   };
 
   if (!info?.extra || !bag.userId || !bag.workspaceId) {
@@ -44,6 +46,7 @@ function clientFromExtra(extra: Extra, req?: Request): CrmClient {
     workspaceRole: bag.workspaceRole ?? "member",
     baseUrl: bag.baseUrl || resolveBaseUrl(req),
     readOnly: bag.readOnly === true,
+    geld: bag.geld === true,
   });
 }
 
@@ -66,7 +69,7 @@ const empty = {};
  * Register all CRM MCP tools on an McpServer instance.
  * `req` is used only to resolve base URL fallbacks.
  */
-export function registerCrmTools(server: McpServer, req?: Request): void {
+export function registerCrmTools(server: McpServer, req?: Request, zugriff: GeldZugriff = { geld: false, readOnly: true }): void {
   tool(server, "crm_status", "Connection/auth status for this MCP request (no secrets).", empty, req);
   tool(server, "crm_whoami", "Current workspace context.", empty, req);
 
@@ -1462,6 +1465,169 @@ export function registerCrmTools(server: McpServer, req?: Request): void {
       scopeOut: z.array(z.string()).optional(),
     },
     req
+  );
+
+  // ── Lohn und Geld (P3) ─────────────────────────────────────────────
+  // Rufen die Dienste direkt auf (geld-werkzeuge.ts); die HTTP-Routen bleiben „nur Menschen“.
+  // Nur für Schlüssel mit Scope „geld“ in der Liste; schreibende nur mit Schreibrecht.
+  const geldTool = (name: GeldWerkzeug, description: string, shape: z.ZodRawShape) => {
+    if (geldWerkzeugErlaubt(name, zugriff)) tool(server, name, description, shape, req);
+  };
+  const dryRun = z
+    .boolean()
+    .optional()
+    .describe("Standard true: Vorschau, schreibt nichts. Erst dryRun: false bucht wirklich.");
+  const PERSON =
+    "Person per ID oder Name; per Name nur aktive (Ausgeschiedene per ID oder mit auchInaktive: true). Passt der Name auf mehrere, auch „Mehmet“ neben „Mehmet Kaya“, kommt eine Liste zurück: dann die ID nehmen";
+  const auchInaktive = z.boolean().optional().describe("true: auch ausgeschiedene Personen per Name finden.");
+  const GELDORT = "Geldort per ID oder eindeutigem Namen, etwa „Barkasse Kottke“ (Liste in crm_geld_uebersicht)";
+  const FIRMA = "Firma per ID oder eindeutigem Namen";
+
+  geldTool(
+    "crm_geld_uebersicht",
+    "Geldübersicht: je Firma die Geldorte (Bank, PayPal, Barkasse, Bargeld bei Mitarbeitern, Inhaber, Fremdkonto) mit Bestand, dazu offene Löhne gesamt und die Schuld gegenüber dem Inhaber. Alle Beträge in Cent. eingerichtet false heißt: die Lohnabrechnung ist noch nicht gestartet, dann buchen die Geld-Werkzeuge nichts.",
+    empty
+  );
+  geldTool(
+    "crm_geld_bewegungen",
+    "Bewegungen lesen: Kundenzahlungen (einnahme), Ausgaben, Auszahlungen an Mitarbeiter und Umbuchungen, neueste zuerst, Beträge in Cent. Filter optional: firma und geldort (ID oder Name), art (einnahme, ausgabe, auszahlung, umbuchung), von und bis (JJJJ-MM-TT), person (ID oder Name, per Name nur aktive). limit Standard 50, höchstens 500; anzahl nennt alle Treffer. Der Übertrag des Altsaldos und seine Korrekturen sind keine Bewegung.",
+    {
+      firma: z.string().optional(),
+      geldort: z.string().optional(),
+      art: z.enum(["einnahme", "ausgabe", "auszahlung", "umbuchung"]).optional(),
+      von: z.string().optional(),
+      bis: z.string().optional(),
+      person: z.string().optional(),
+      auchInaktive,
+      limit: z.number().optional(),
+    }
+  );
+  geldTool(
+    "crm_mitarbeiter_konto",
+    `Mitarbeiterkonto einer Person (${PERSON}): Saldo je Firma und gesamt (plus heißt, die Firma schuldet der Person), offene Forderungen je Firma (Lohn, Spritgeld, Auslage, Altsaldo, älteste zuerst) und die Buchungen, neueste zuerst, mit Rechenbasis (Stunden und Sätze oder Pauschale) und bei Auszahlungen der Zuordnung auf die Forderungen. Beträge in Cent. Die IDs der Buchungen brauchst du für crm_konto_buchung_korrigieren. limit Standard 100.`,
+    { person: z.string(), auchInaktive, limit: z.number().optional() }
+  );
+  geldTool(
+    "crm_auftrag_kosten",
+    "Kosten eines Auftrags (auftrag = Deal-ID, finden mit crm_search): Lohn je Person mit Rechenbasis und Stand (offen, teilweise bezahlt, bezahlt mit Datum und Geldort), Spritgeld, Team mit „ist gefahren“, alte Lohnbuchungen, Ausgaben, Marge (Erlös, Kosten, Gewinn, Prozent) und die Liste „Zu prüfen“ für diesen Auftrag. Beträge in Cent. altauftrag true: Auftragsdatum vor dem Start der Lohnabrechnung.",
+    { auftrag: z.string() }
+  );
+  geldTool(
+    "crm_zeiten_eintragen",
+    `Arbeitszeit einer Person an einem Auftrag eintragen (auftrag = Deal-ID, person: ${PERSON}). Entweder von und bis (HH:MM, Ortszeit Berlin) oder minuten (Arbeitszeit ohne Pause; Beginn von, sonst 08:00). datum JJJJ-MM-TT, Standard das Auftragsdatum; pauseMinuten Standard 0. Die Person muss im Team des Auftrags sein. Ist der Auftrag durchgeführt oder bezahlt, rechnet der Lohnlauf danach neu: ohne Lohnzeile wird gebucht (Fahrt = geplante Fahrtminuten, Rest Arbeit), eine vorhandene Lohnzeile wird nur als „neue Zeiten, bitte prüfen“ markiert, nie still geändert. Altauftrag: Lohn nur mit altauftragBestaetigt: true. Gibt es schon Zeiten der Person am Auftrag, bucht dryRun: false nur mit trotzVorhandenerZeiten: true. dryRun Standard true (Vorschau mit Lohn danach).`,
+    {
+      auftrag: z.string(),
+      person: z.string(),
+      datum: z.string().optional(),
+      von: z.string().optional(),
+      bis: z.string().optional(),
+      minuten: z.number().optional(),
+      pauseMinuten: z.number().optional(),
+      notiz: z.string().optional(),
+      altauftragBestaetigt: z.boolean().optional(),
+      trotzVorhandenerZeiten: z.boolean().optional(),
+      auchInaktive,
+      dryRun,
+    }
+  );
+  geldTool(
+    "crm_lohn_buchen",
+    `Lohn einer Person an einem Auftrag nachbuchen oder korrigieren (auftrag = Deal-ID, person: ${PERSON}, muss im bestätigten Team sein). stunden {arbeitMinuten, fahrtMinuten, satzArbeitCents?, satzFahrtCents?} (Sätze fehlen: die der Person) oder pauschaleCents (ganze Cent; Grenzen: Pauschale 1 bis 2000 Euro, Minuten 0 bis 1440, Sätze 1 bis 200 Euro je Stunde). Gibt es schon Lohn, wird er per Gegenbuchung korrigiert (notiz = Grund). Gibt es noch keinen, wird nur gebucht, wenn der Auftrag durchgeführt oder bezahlt ist, sonst nur mit nachbuchen: true (dann mit Warnung); nachbuchen: true ohne Basis rechnet aus Stempel oder Plan. istGefahren allein setzt nur den Schalter wie in der Akte; steht der Lohn schon, bucht der Lauf des Auftrags dann das Spritgeld (er gilt dem ganzen Auftrag, Warnung und angelegt zeigen alles). Altauftrag (Auftragsdatum vor dem Start, Lohn vielleicht schon alt bezahlt): nur mit altauftragBestaetigt: true. dryRun Standard true.`,
+    {
+      auftrag: z.string(),
+      person: z.string(),
+      stunden: z
+        .object({
+          arbeitMinuten: z.number(),
+          fahrtMinuten: z.number().optional(),
+          satzArbeitCents: z.number().optional(),
+          satzFahrtCents: z.number().optional(),
+        })
+        .optional(),
+      pauschaleCents: z.number().optional(),
+      istGefahren: z.boolean().optional(),
+      nachbuchen: z.boolean().optional(),
+      altauftragBestaetigt: z.boolean().optional(),
+      notiz: z.string().optional(),
+      auchInaktive,
+      dryRun,
+    }
+  );
+  geldTool(
+    "crm_auszahlung_buchen",
+    `Auszahlung an eine Person buchen. person (${PERSON}), betragCents (ganze Cent, 200 € = 20000), geldort (${GELDORT}; bar aus der Kasse, Überweisung von Bank, PayPal oder Inhaber), datum JJJJ-MM-TT (Standard heute), notiz. firma (${FIRMA}) ist die Firma des Lohns, Standard die Firma des Geldorts; ein Geldort der anderen Firma läuft als Verrechnung zwischen den Firmen. Ohne zuordnungen wird auf die offenen Forderungen verteilt, älteste zuerst; zuordnungen [{forderungId, betragCents}] legt sie fest, [] heißt alles Vorschuss; der Rest ist immer Vorschuss. Sammelauszahlung: empfaenger (Person, die das Geld für alle bekommt) und teile [{person, betragCents}] statt person und betragCents. Die Vorschau zeigt je Person Zuordnung, Vorschuss, Saldo und offene Beträge vorher und danach und den Bestand des Geldorts. Gleiche Auszahlung am selben Tag (Person, Firma, Betrag, Geldort): Warnung, gebucht wird dann nur mit trotzDublette: true. dryRun Standard true.`,
+    {
+      person: z.string().optional(),
+      betragCents: z.number().optional(),
+      geldort: z.string(),
+      firma: z.string().optional(),
+      datum: z.string().optional(),
+      notiz: z.string().optional(),
+      zuordnungen: z.array(z.object({ forderungId: z.string(), betragCents: z.number() })).optional(),
+      empfaenger: z.string().optional(),
+      teile: z.array(z.object({ person: z.string(), betragCents: z.number() })).optional(),
+      trotzDublette: z.boolean().optional(),
+      auchInaktive,
+      dryRun,
+    }
+  );
+  geldTool(
+    "crm_konto_buchung_korrigieren",
+    "Buchung im Mitarbeiterkonto stornieren oder korrigieren, immer als Gegenbuchung, nichts wird gelöscht. buchungId aus crm_mitarbeiter_konto, aktion stornieren oder korrigieren, notiz = Grund (steht an der Gegenzeile). Lohn: korrigieren mit stunden {arbeitMinuten, fahrtMinuten, satzArbeitCents?, satzFahrtCents?} oder pauschaleCents. Spritgeld: korrigieren mit betragCents (1 bis 2000 Euro). Grenzen der Lohnbasis: Pauschale 1 bis 2000 Euro, Minuten 0 bis 1440, Sätze 1 bis 200 Euro je Stunde. Altsaldo („Altsaldo bis …“, etwa wenn die Person längst bezahlt war): stornieren nimmt ihn ganz weg, korrigieren mit betragCents setzt einen kleineren Betrag (nur verringern, nie erhöhen); dabei fließt kein Geld aus einem Geldort, und es erscheint nicht in den Bewegungen. Auszahlung: nur stornieren (gruppe: true storniert die ganze Sammelauszahlung), danach neu buchen. Zuordnungen wandern mit oder werden wieder offen. Die Vorschau zeigt Saldo und offene Beträge vorher und danach. dryRun Standard true.",
+    {
+      buchungId: z.string(),
+      aktion: z.enum(["stornieren", "korrigieren"]),
+      stunden: z
+        .object({
+          arbeitMinuten: z.number(),
+          fahrtMinuten: z.number().optional(),
+          satzArbeitCents: z.number().optional(),
+          satzFahrtCents: z.number().optional(),
+        })
+        .optional(),
+      pauschaleCents: z.number().optional(),
+      betragCents: z.number().optional(),
+      gruppe: z.boolean().optional(),
+      notiz: z.string().optional(),
+      dryRun,
+    }
+  );
+  geldTool(
+    "crm_umbuchung_buchen",
+    `Umbuchung: Geld wechselt nur den Ort. art abhebung (Bank → Kasse), einzahlung (Kasse → Bank), abgabe (Bargeld eines Mitarbeiters → Kasse), inhaber (Rückzahlung an oder Einlage vom Inhaber), firmenausgleich (zwischen Geldorten verschiedener Firmen), sonstiges. von und nach: ${GELDORT}; eins davon darf fehlen (Einlage oder Entnahme von außen). betragCents ganze Cent, datum JJJJ-MM-TT (Standard heute), notiz. Die Vorschau zeigt den Bestand beider Geldorte vorher und danach. Gleiche Umbuchung am selben Tag: Warnung, gebucht wird dann nur mit trotzDublette: true. dryRun Standard true.`,
+    {
+      art: z.enum(["abhebung", "einzahlung", "abgabe", "inhaber", "firmenausgleich", "sonstiges"]),
+      betragCents: z.number(),
+      von: z.string().optional(),
+      nach: z.string().optional(),
+      datum: z.string().optional(),
+      notiz: z.string().optional(),
+      trotzDublette: z.boolean().optional(),
+      dryRun,
+    }
+  );
+  geldTool(
+    "crm_ausgabe_buchen",
+    `Ausgabe buchen, an einem Auftrag (auftrag = Deal-ID; Firma ist die des Auftrags) oder als Gemeinkosten (ohne auftrag; firma: ${FIRMA}, Standard die Firma des Geldorts). betragCents ganze Cent, kategorie als Wert oder Name (etwa fuel oder Kraftstoff, toll oder Maut, truck_rental oder LKW-Miete; eine falsche nennt alle), geldort (${GELDORT}), datum JJJJ-MM-TT (Standard heute), beschreibung, empfaenger. zahlendeFirma optional, muss zur Firma des Geldorts passen. Bußgelder sind nie abziehbar. Eine Ausgabe auf mehrere Aufträge aufteilen (anteile) geht hier noch nicht. Gleiche Ausgabe am selben Tag: Warnung, gebucht wird dann nur mit trotzDublette: true. Die Vorschau zeigt Belegnummer und Bestand des Geldorts. dryRun Standard true.`,
+    {
+      betragCents: z.number(),
+      kategorie: z.string(),
+      geldort: z.string(),
+      auftrag: z.string().optional(),
+      firma: z.string().optional(),
+      zahlendeFirma: z.string().optional(),
+      datum: z.string().optional(),
+      beschreibung: z.string().optional(),
+      empfaenger: z.string().optional(),
+      anteile: z.unknown().optional(),
+      trotzDublette: z.boolean().optional(),
+      dryRun,
+    }
+  );
+  geldTool(
+    "crm_geldort_startbestand",
+    `Startbestand eines Geldorts setzen (nur Admins): geldort (${GELDORT}), startbestandCents (ganze Cent, auch negativ, etwa beim Inhaber), startDatum JJJJ-MM-TT optional (ab dann zählen Zu- und Abgänge). Die Vorschau zeigt Startbestand und Bestand vorher und danach. dryRun Standard true.`,
+    { geldort: z.string(), startbestandCents: z.number(), startDatum: z.string().optional(), dryRun }
   );
 
   tool(

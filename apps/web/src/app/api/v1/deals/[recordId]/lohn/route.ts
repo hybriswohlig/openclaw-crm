@@ -26,7 +26,7 @@ import { dealImWorkspace } from "@/lib/kalkulation-versionen-antwort";
 import { LohnAltauftrag } from "@/lib/lohn";
 import { teamLohnSetzen } from "@/services/einsatz";
 import {
-  LOHN_GEAENDERT_TEXT,
+  LOHN_FEHLER_TEXT,
   LohnFehler,
   ladeLohnZeilen,
   lohnErneutBuchen,
@@ -46,17 +46,18 @@ export const dynamic = "force-dynamic";
 
 function fehlerAntwort(err: unknown): NextResponse {
   if (!(err instanceof LohnFehler)) throw err;
+  const text = LOHN_FEHLER_TEXT[err.code];
   switch (err.code) {
     case "NICHT_GEFUNDEN":
-      return notFound("Lohnzeile nicht gefunden.");
+      return notFound(text);
     case "SCHON_STORNIERT":
-      return conflict("Die Buchung wurde schon storniert.");
-    case "NICHT_KORRIGIERBAR":
-      return badRequest("Diese Zeile kannst du so nicht korrigieren. Spritgeld geht nur als Pauschale.");
-    case "BETRAG_UNGUELTIG":
-      return badRequest("Der neue Betrag muss über 0 liegen. Zum Streichen nimm Stornieren.");
     case "GEAENDERT":
-      return conflict(LOHN_GEAENDERT_TEXT);
+      return conflict(text);
+    case "NICHT_KORRIGIERBAR":
+    case "BETRAG_UNGUELTIG":
+    case "AUSSER_RAHMEN":
+    case "NUR_VERRINGERN":
+      return badRequest(text);
   }
 }
 

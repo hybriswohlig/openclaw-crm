@@ -103,12 +103,8 @@ export async function POST(
   if (resolvedTreatment === "teilweise" && resolvedPercent === undefined) {
     resolvedPercent = 70;
   }
-  // Bußgelder sind nie abziehbar (serverseitige Regel).
+  // Bußgelder sind nie abziehbar: die Regel steht im Dienst (createExpense).
   const effectiveCategory: Category = (category as Category) ?? "other";
-  if (effectiveCategory === "fines") {
-    resolvedTreatment = "nicht";
-    resolvedPercent = undefined;
-  }
 
   // Snapshot the deal's operating company at booking time (Phase 0 Punkt 5).
   const operatingCompanyId = await resolveDealOperatingCompany(

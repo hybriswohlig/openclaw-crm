@@ -20,6 +20,26 @@ export type LohnErgebnis =
   | { ok: true; betragCents: number; basis: LohnBasis; pruefen: "ABWEICHUNG" | null }
   | { ok: false; grund: "KEINE_ZEITEN" | "KEIN_SATZ" };
 
+/** Grenzen einer Rechenbasis (Route `deals/[id]/lohn` und Claude-Werkzeuge, im Dienst geprüft). */
+export const MINUTEN_MAX = 1440;
+export const SATZ_MIN_CENTS = 100;
+export const SATZ_MAX_CENTS = 20_000;
+export const PAUSCHALE_MIN_CENTS = 100;
+export const PAUSCHALE_MAX_CENTS = 200_000;
+
+const ganzZwischen = (n: unknown, min: number, max: number) => typeof n === "number" && Number.isInteger(n) && n >= min && n <= max;
+
+/** Liegt die Rechenbasis in den Grenzen (Pauschale 1 bis 2000 Euro, Minuten 0 bis 1440, Sätze 1 bis 200 Euro je Stunde)? */
+export function basisImRahmen(b: LohnBasis): boolean {
+  if (b.art === "pauschale") return ganzZwischen(b.betragCents, PAUSCHALE_MIN_CENTS, PAUSCHALE_MAX_CENTS);
+  return (
+    ganzZwischen(b.arbeitMin, 0, MINUTEN_MAX) &&
+    ganzZwischen(b.fahrtMin, 0, MINUTEN_MAX) &&
+    ganzZwischen(b.satzArbeitCents, SATZ_MIN_CENTS, SATZ_MAX_CENTS) &&
+    ganzZwischen(b.satzFahrtCents, SATZ_MIN_CENTS, SATZ_MAX_CENTS)
+  );
+}
+
 const teil = (min: number, satzCents: number) => Math.round((min * satzCents) / 60);
 
 export function stundenBetragCents(b: Extract<LohnBasis, { art: "stunden" }>): number {

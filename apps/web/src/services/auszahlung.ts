@@ -26,6 +26,7 @@ import { betragCentAus } from "./geld-bewegungen";
 import { pruefeZuordnung, verteile, type OffeneForderung, type Zuordnung, type ZuordnungFehler } from "@/lib/zuordnung";
 import type { DbExecutor } from "./einsatz-personen";
 import { geldortImWorkspace, startPruefen, type GeldortZeile } from "./geldorte";
+import { mitTransaktion } from "./probelauf";
 
 /** Obergrenze je Betrag, passt sicher in die integer-Spalte `betrag_cents`. */
 export const AUSZAHLUNG_MAX_CENTS = 1_000_000_000;
@@ -251,29 +252,35 @@ async function buchenInTx(
  * Auszahlung buchen. Ohne `zuordnungen` verteilt sie sich auf die offenen
  * Forderungen (älteste zuerst), sonst wird die Zuordnung geprüft. Der nicht
  * zugeordnete Rest ist Vorschuss. Person und Firma prüft die Route. Vor dem
- * Start der neuen Logik (kein echter Geldort): `LohnNichtEingerichtet`.
+ * Start der neuen Logik (kein echter Geldort): `LohnNichtEingerichtet`. Mit
+ * `ex` läuft die Buchung in der Transaktion des Aufrufers (Probelauf, MCP).
  */
 export async function auszahlungBuchen(
   ws: string,
   e: AuszahlungEingabe,
   _userId: string | null,
-  /** Transaktion des Aufrufers (etwa der Import, alles oder nichts). */
-  ex?: DbExecutor,
+  /** Transaktion des Aufrufers (Import: alles oder nichts; Probelauf, MCP). */
+  ex?: DbExecutor
 ): Promise<{ ledgerId: string; vorschussCents: number }> {
   if (!betragGueltig(e.betragCents)) throw new AuszahlungFehler("BETRAG_UNGUELTIG");
   // Erst der Start: vor dem Start gibt es keinen Geldort, „Den Geldort gibt es nicht.“ wäre irreführend.
   await startPruefen(ws, ex);
   const ort = await geldortFuerAuszahlung(ws, e.geldortId);
-  return ex ? buchenInTx(ex, ws, e, ort, null) : db.transaction((tx) => buchenInTx(tx, ws, e, ort, null));
+  return mitTransaktion(ex, (tx) => buchenInTx(tx, ws, e, ort, null));
 }
 
 /**
  * Sammelauszahlung: eine Person (Empfänger) nimmt das Geld für mehrere
  * entgegen. Je Teil eine Auszahlung (automatisch verteilt) mit derselben
  * `sammelId`; `erhaltenUeberEmployeeId` nur bei Teilen anderer Personen.
- * Alles in einer Transaktion.
+ * Alles in einer Transaktion (mit `ex` in der des Aufrufers).
  */
-export async function sammelAuszahlungBuchen(ws: string, e: SammelEingabe, _userId: string | null): Promise<{ sammelId: string; ledgerIds: string[] }> {
+export async function sammelAuszahlungBuchen(
+  ws: string,
+  e: SammelEingabe,
+  _userId: string | null,
+  ex?: DbExecutor
+): Promise<{ sammelId: string; ledgerIds: string[] }> {
   const teile = Array.isArray(e.teile) ? e.teile : [];
   const personen = teile.map((t) => t.employeeId);
   if (
@@ -283,11 +290,11 @@ export async function sammelAuszahlungBuchen(ws: string, e: SammelEingabe, _user
   ) {
     throw new AuszahlungFehler("TEILE_UNGUELTIG");
   }
-  await startPruefen(ws);
+  await startPruefen(ws, ex);
   const ort = await geldortFuerAuszahlung(ws, e.geldortId);
   const sammelId = crypto.randomUUID();
 
-  return db.transaction(async (tx) => {
+  return mitTransaktion(ex, async (tx) => {
     // Alle Sperren vorab in fester Reihenfolge (wie der Lohnlauf), sonst warten zwei Transaktionen im Kreis.
     await zuordnungenSperren(tx, ws, personen, e.firmaId);
     const ledgerIds: string[] = [];
@@ -397,7 +404,7 @@ const STORNIERBAR: ReadonlySet<string> = new Set(["auszahlung", "vorschuss"]);
  * gleiche Person, Firma, zahlende Firma, Geldort, Datum und `sammelId`), die
  * Zeile bekommt `storniertVonId`, ihre Zuordnungen fallen weg, danach
  * `vorschussAnwenden` je Person und Firma (andere Vorschussreste verrechnen
- * die wieder offenen Forderungen). Alles in einer Transaktion, die
+ * die wieder offenen Forderungen). Alles in einer Transaktion (mit `ex` in der des Aufrufers), die
  * Zuordnungssperren aller betroffenen Personen zuerst (je Firma sortiert).
  *
  * `gruppe`: bei einer Zeile mit `sammelId` alle noch nicht stornierten
@@ -409,9 +416,10 @@ export async function auszahlungStornieren(
   ws: string,
   ledgerId: string,
   _userId: string | null,
-  opts: { gruppe?: boolean } = {}
+  opts: { gruppe?: boolean } = {},
+  ex?: DbExecutor
 ): Promise<{ storniert: number }> {
-  const [kopf] = await db
+  const [kopf] = await (ex ?? db)
     .select({ kind: employeeLedger.kind, quelle: employeeLedger.quelle, sammelId: employeeLedger.sammelId, storniertVonId: employeeLedger.storniertVonId })
     .from(employeeLedger)
     .where(and(eq(employeeLedger.id, ledgerId), eq(employeeLedger.workspaceId, ws)))
@@ -430,7 +438,7 @@ export async function auszahlungStornieren(
       )
     : and(eq(employeeLedger.id, ledgerId), eq(employeeLedger.workspaceId, ws));
 
-  return db.transaction(async (tx) => {
+  return mitTransaktion(ex, async (tx) => {
     // Erst Person und Firma lesen und alle Zuordnungssperren nehmen (wie Lauf und Sammelauszahlung),
     // dann die Zeilen sperren und neu lesen.
     const vorab = await tx.select({ employeeId: employeeLedger.employeeId, firmaId: employeeLedger.operatingCompanyId }).from(employeeLedger).where(welche);

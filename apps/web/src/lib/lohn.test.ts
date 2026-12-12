@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { lohnRechnen } from "./lohn";
+import { basisImRahmen, lohnRechnen } from "./lohn";
 
 const basis = { lohnart: "stunden" as const, pauschaleCents: null, satzArbeitCents: 2000, satzFahrtCents: 1500, planFahrtMin: 60, planArbeitMin: 300, stempelMin: null };
 
@@ -44,5 +44,19 @@ describe("lohnRechnen", () => {
   it("rundet je Teil auf ganze Cent", () => {
     const r = lohnRechnen({ ...basis, satzArbeitCents: 1999, planFahrtMin: 0, planArbeitMin: 0, stempelMin: 7 });
     expect(r.ok && r.betragCents).toBe(233);
+  });
+});
+
+describe("basisImRahmen (Grenzen wie die Route, für Route und Claude-Werkzeuge)", () => {
+  it("Pauschale 1 bis 2000 Euro, Minuten 0 bis 1440, Sätze 1 bis 200 Euro", () => {
+    expect(basisImRahmen({ art: "pauschale", betragCents: 100 })).toBe(true);
+    expect(basisImRahmen({ art: "pauschale", betragCents: 200_000 })).toBe(true);
+    expect(basisImRahmen({ art: "pauschale", betragCents: 200_001 })).toBe(false);
+    expect(basisImRahmen({ art: "pauschale", betragCents: 99 })).toBe(false);
+    const s = { art: "stunden" as const, arbeitMin: 300, fahrtMin: 60, satzArbeitCents: 2000, satzFahrtCents: 1500, herkunft: "manuell" as const };
+    expect(basisImRahmen(s)).toBe(true);
+    expect(basisImRahmen({ ...s, arbeitMin: 1441 })).toBe(false);
+    expect(basisImRahmen({ ...s, satzArbeitCents: 20_001 })).toBe(false);
+    expect(basisImRahmen({ ...s, fahrtMin: 1.5 })).toBe(false);
   });
 });
