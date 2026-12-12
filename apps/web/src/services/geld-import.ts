@@ -15,6 +15,8 @@ import { and, eq, isNull, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { attributes, dealNumbers, employees, geldImportZeilen, objects, payments, records } from "@/db/schema";
 import { importPlanen, planPruefcode, type ImportBuchung, type ImportPlan, type ImportStamm } from "@/lib/geld-import";
+import { AUSZAHLUNG_FEHLER_TEXT } from "@/app/api/v1/geld/auszahlung/eingabe";
+import { UMBUCHUNG_FEHLER_TEXT } from "@/app/api/v1/geld/umbuchung/eingabe";
 import { centZuDezimal } from "@/lib/kosten-aufteilen";
 import { GeldFehler } from "@/lib/geld";
 import { GeldortBuchungFehler, LohnNichtEingerichtet, type GeldortArt } from "@/lib/geldorte";
@@ -25,23 +27,12 @@ import { assignReceiptNumber, createPayment } from "./financial";
 import { geldortFuerBuchung, ladeFirmen, listeGeldorte, startPruefen } from "./geldorte";
 import { UmbuchungAbgelehnt, umbuchungBuchen } from "./umbuchung";
 
-/** Deutsche Texte der Dienstfehler, die beim Import vorkommen können (Auszahlung und Umbuchung tragen nur Codes). */
-const DIENST_CODE_TEXT: Record<string, string> = {
-  BETRAG_UNGUELTIG: "Der Betrag ist ungültig.",
-  GELDORT_UNBEKANNT: "Den Geldort gibt es nicht.",
-  GELDORT_INAKTIV: "Dieser Geldort ist stillgelegt.",
-  ORT_FEHLT: "Es fehlt ein Geldort.",
-  ORTE_GLEICH: "Von und nach müssen verschiedene Geldorte sein.",
-  ORT_UNBEKANNT: "Diesen Geldort gibt es nicht.",
-  ORT_INAKTIV: "Dieser Geldort ist stillgelegt.",
-  AUSGLEICH_GLEICHE_FIRMA: "Ein Ausgleich zwischen den Firmen geht nur zwischen Geldorten verschiedener Firmen.",
-  ART_UNGUELTIG: "Diese Art von Umbuchung gibt es nicht.",
-};
-
 /** Text eines abgelehnten Dienstaufrufs oder null (dann ist es kein Regelfehler, sondern unerwartet). */
 export function dienstFehlerText(err: unknown): string | null {
   if (err instanceof AusgabeFehler || err instanceof GeldortBuchungFehler || err instanceof LohnNichtEingerichtet || err instanceof GeldFehler) return err.message;
-  if (err instanceof AuszahlungFehler || err instanceof UmbuchungAbgelehnt) return DIENST_CODE_TEXT[err.code] ?? "Die Buchung wurde abgelehnt.";
+  // Dieselben Texte wie Route und Claude-Werkzeuge (Abschlussreview K3).
+  if (err instanceof AuszahlungFehler) return AUSZAHLUNG_FEHLER_TEXT[err.code] ?? "Die Auszahlung wurde abgelehnt.";
+  if (err instanceof UmbuchungAbgelehnt) return UMBUCHUNG_FEHLER_TEXT[err.code] ?? "Die Umbuchung wurde abgelehnt.";
   return null;
 }
 
