@@ -111,6 +111,9 @@ export function KontoPanel({ personId, personName, onGeaendert }: { personId: st
       <div className="ma-abschnitt-kopf">
         <h3 id={`konto-${personId}`}>Konto</h3>
         <span className="ma-konto-knoepfe">
+          <Link className="ez-link ma-konto-abrechnung" href={`/app/mitarbeiter/${encodeURIComponent(personId)}/abrechnung`}>
+            Abrechnung
+          </Link>
           <GlassButton type="button" size="sm" variant="ghost" onClick={() => setBuchen(true)} disabled={zustand.art === "laden"}>
             Buchen
           </GlassButton>

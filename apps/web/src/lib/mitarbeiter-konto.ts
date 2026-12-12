@@ -8,6 +8,7 @@
  * ist (Auszahlung, Vorschuss, Sachbezug) oder eine Gegenzeile zurücknimmt.
  */
 import type { EmployeeLedgerKind } from "./employee-ledger";
+import type { LohnBasis } from "./lohn";
 import { ledgerDelta } from "./employee-ledger";
 import { zahlungsartText } from "./zahlungsart";
 
@@ -39,6 +40,8 @@ export interface KontoZeile {
   storniert: boolean;
   /** Gegenzeile einer Korrektur oder eines Stornos. */
   gegenzeile: boolean;
+  /** Rechenbasis einer Lohnzeile (Stunden und Satz oder Pauschale), sonst null (P1b, für die Abrechnung). */
+  basis?: LohnBasis | null;
 }
 
 export interface KontoSaldo {
@@ -99,6 +102,8 @@ export interface KontoRoh {
   geldortName: string | null;
   ueberName: string | null;
   storniertVonId: string | null;
+  /** Rechenbasis (nur Lohn und Spritgeld der neuen Logik). */
+  basis?: LohnBasis | null;
   /**
    * Offener Rest aus `offeneForderungen`; fehlt die Zeile dort, ist sie beglichen.
    * `null`: nicht zu ermitteln (Zeile ohne gespeicherte Firma, dort wird nicht gesucht).
@@ -168,6 +173,7 @@ export function kontoZeileAus(r: KontoRoh): KontoZeile {
     offenCents: istForderung && r.offenCents !== null ? Math.max(0, r.offenCents ?? 0) : null,
     storniert,
     gegenzeile: quelle === "korrektur" || gespeichertCents < 0,
+    basis: r.basis ?? null,
   };
 }
 

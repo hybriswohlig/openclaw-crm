@@ -1885,8 +1885,14 @@
 [data-neu] .ma-konto-knoepfe {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   justify-content: flex-end;
   gap: 6px;
+}
+
+[data-neu] .ma-konto-abrechnung {
+  padding: 0 6px;
+  font-size: 13px;
 }
 
 [data-neu] .ma-konto-salden {

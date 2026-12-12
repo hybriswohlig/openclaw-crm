@@ -1,0 +1,206 @@
+/* Abrechnung einer Person (Lohn P1b): Bildschirm im Stil der neuen Oberfläche, Druck schlicht schwarz auf weiß. */
+
+[data-neu] .ab-seite {
+  max-width: 920px;
+}
+
+[data-neu] .ab-steuerung {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+[data-neu] .ab-steuerung label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink-2);
+}
+
+[data-neu] .ab-blatt {
+  padding: 22px;
+}
+
+[data-neu] .ab-kopf {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px 20px;
+  margin-bottom: 16px;
+}
+
+[data-neu] .ab-kopf h2 {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+[data-neu] .ab-kopf p {
+  margin: 2px 0 0;
+  font-size: 13px;
+  color: var(--ink-2);
+}
+
+[data-neu] .ab-firma + .ab-firma {
+  margin-top: 22px;
+}
+
+[data-neu] .ab-firma h3 {
+  margin: 0 0 8px;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+[data-neu] .ab-tabelle {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+[data-neu] .ab-tabelle th,
+[data-neu] .ab-tabelle td {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--rim);
+  text-align: left;
+  vertical-align: top;
+}
+
+[data-neu] .ab-tabelle th {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-2);
+}
+
+[data-neu] .ab-tabelle td.ab-betrag,
+[data-neu] .ab-tabelle th.ab-betrag {
+  text-align: right;
+  white-space: nowrap;
+}
+
+[data-neu] .ab-tabelle small {
+  display: block;
+  color: var(--ink-2);
+  font-size: 12px;
+}
+
+[data-neu] .ab-tabelle tr[data-storniert] td {
+  color: var(--ink-2);
+  text-decoration: line-through;
+}
+
+[data-neu] .ab-tabelle tr[data-gegen] td {
+  color: var(--ink-2);
+}
+
+[data-neu] .ab-tabelle tr.ab-saldo td {
+  font-weight: 600;
+  border-bottom: 0;
+}
+
+[data-neu] .ab-summen {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 8px;
+  margin: 10px 0 0;
+}
+
+[data-neu] .ab-summen div {
+  padding: 8px 10px;
+  border-radius: 12px;
+  background: var(--fill-3);
+  box-shadow: inset 0 0 0 1px var(--rim);
+}
+
+[data-neu] .ab-summen dt {
+  font-size: 12px;
+  color: var(--ink-2);
+}
+
+[data-neu] .ab-summen dd {
+  margin: 2px 0 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+[data-neu] .ab-fuss {
+  margin-top: 18px;
+  font-size: 12px;
+  color: var(--ink-2);
+}
+
+@media (max-width: 600px) {
+  [data-neu] .ab-blatt {
+    padding: 14px;
+  }
+
+  [data-neu] .ab-tabelle .ab-schmal-weg {
+    display: none;
+  }
+}
+
+/* ── Druck: nur das Blatt, ohne Hülle, schwarz auf weiß ── */
+
+@media print {
+  @page {
+    size: A4;
+    margin: 14mm;
+  }
+
+  [data-neu] .neu-hintergrund,
+  [data-neu] .neu-seitenleiste,
+  [data-neu] .neu-handy-dock,
+  [data-neu] .neu-banner,
+  [data-neu] .ab-steuerung,
+  [data-neu] .ab-nicht-drucken {
+    display: none !important;
+  }
+
+  [data-neu] .neu-geruest {
+    display: block;
+    padding: 0;
+  }
+
+  [data-neu] .ab-seite {
+    max-width: none;
+  }
+
+  [data-neu] .ab-blatt {
+    padding: 0;
+    background: none !important;
+    box-shadow: none !important;
+    backdrop-filter: none !important;
+  }
+
+  [data-neu] .ab-blatt,
+  [data-neu] .ab-blatt * {
+    color: #000 !important;
+  }
+
+  [data-neu] .ab-tabelle th,
+  [data-neu] .ab-tabelle td {
+    border-bottom-color: #bbb;
+  }
+
+  [data-neu] .ab-summen div {
+    background: none;
+    box-shadow: inset 0 0 0 1px #bbb;
+  }
+
+  [data-neu] .ab-tabelle .ab-schmal-weg {
+    display: table-cell;
+  }
+
+  [data-neu] .ab-firma {
+    break-inside: avoid-page;
+  }
+}

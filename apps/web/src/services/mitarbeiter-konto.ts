@@ -8,6 +8,7 @@
 import { and, eq, inArray } from "drizzle-orm";
 import { db } from "@/db";
 import { employeeLedger, employees, geldorte } from "@/db/schema";
+import type { LohnBasis } from "@/lib/lohn";
 import { kontoSalden, kontoZeileAus, type MitarbeiterKonto } from "@/lib/mitarbeiter-konto";
 import { offeneForderungen } from "./auszahlung";
 import { getEmployeeDetailExtras } from "./employees";
@@ -26,6 +27,7 @@ export async function ladeKonto(ws: string, employeeId: string): Promise<Mitarbe
       geldortId: employeeLedger.geldortId,
       erhaltenUeberEmployeeId: employeeLedger.erhaltenUeberEmployeeId,
       gespeicherteFirmaId: employeeLedger.operatingCompanyId,
+      basis: employeeLedger.basis,
     })
     .from(employeeLedger)
     .where(and(eq(employeeLedger.workspaceId, ws), eq(employeeLedger.employeeId, employeeId)));
@@ -74,6 +76,7 @@ export async function ladeKonto(ws: string, employeeId: string): Promise<Mitarbe
       geldortName: z?.geldortId ? ortName.get(z.geldortId) ?? null : null,
       ueberName: z?.erhaltenUeberEmployeeId ? ueberName.get(z.erhaltenUeberEmployeeId) ?? null : null,
       storniertVonId: z?.storniertVonId ?? null,
+      basis: (z?.basis as LohnBasis | null | undefined) ?? null,
       // Ohne gespeicherte Firma wird nicht unter den offenen Forderungen gesucht: Rest unbekannt.
       offenCents: z?.gespeicherteFirmaId ? offen.get(r.id) : null,
     });
