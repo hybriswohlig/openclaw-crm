@@ -81,6 +81,29 @@ export const GELD_SCHREIB_WERKZEUGE = [
 export const GELD_WERKZEUGE = [...GELD_LESE_WERKZEUGE, ...GELD_SCHREIB_WERKZEUGE] as const;
 export type GeldWerkzeug = (typeof GELD_WERKZEUGE)[number];
 
+/** Was ein Schlüssel bei Lohn und Geld darf: Scope „geld“ und ob er nur lesen darf. */
+export interface GeldZugriff {
+  geld: boolean;
+  readOnly: boolean;
+}
+
+export const KEIN_GELD_ZUGRIFF_TEXT =
+  "Dieser API-Schlüssel darf Lohn und Geld nicht sehen. Dafür braucht es einen eigenen Schlüssel mit „Lohn und Geld“ (Einstellungen › API-Schlüssel).";
+export const NUR_LESEN_TEXT = "Dieser API-Schlüssel darf Lohn und Geld nur lesen, nicht buchen.";
+
+/** Darf ein Werkzeug angeboten werden? Lesende mit Scope, schreibende nur mit Scope und Schreibrecht. */
+export function geldWerkzeugErlaubt(name: GeldWerkzeug, z: GeldZugriff): boolean {
+  if (!z.geld) return false;
+  return !(z.readOnly && (GELD_SCHREIB_WERKZEUGE as readonly string[]).includes(name));
+}
+
+/** null, wenn der Aufruf erlaubt ist; sonst die deutsche Ablehnung. */
+export function geldZugriffFehler(name: GeldWerkzeug, z: GeldZugriff): { error: true; code: string; message: string } | null {
+  if (!z.geld) return { error: true, code: "KEIN_GELD_ZUGRIFF", message: KEIN_GELD_ZUGRIFF_TEXT };
+  if (!geldWerkzeugErlaubt(name, z)) return { error: true, code: "NUR_LESEN", message: NUR_LESEN_TEXT };
+  return null;
+}
+
 type Args = Record<string, unknown>;
 
 // ─── Hilfen ─────────────────────────────────────────────────────────────────

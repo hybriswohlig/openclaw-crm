@@ -26,7 +26,7 @@ import {
 import { dealBlocksInRepoCrmRenderer } from "@/lib/kottke-crm-renderer-deal";
 import { MCP_WERKZEUG_HEADER, QUOTATION_GESPERRT } from "@/lib/dunkel-abschaltung";
 import { ToolAntwortFehler } from "./tool-antwort-fehler";
-import { geldWerkzeug, type GeldWerkzeug } from "./geld-werkzeuge";
+import { geldWerkzeug, geldZugriffFehler, istGeldWerkzeug, type GeldWerkzeug } from "./geld-werkzeuge";
 
 type Args = Record<string, unknown>;
 
@@ -151,6 +151,11 @@ export async function handleTool(
   name: string,
   args: Args
 ): Promise<{ content: ToolContent[]; isError?: boolean }> {
+  // P3: Lohn und Geld nur mit Scope „geld“, buchen nur mit Schreibrecht (deutsche Ablehnung).
+  if (istGeldWerkzeug(name)) {
+    const abgelehnt = geldZugriffFehler(name, { geld: client.context.geld === true, readOnly: client.context.readOnly === true });
+    if (abgelehnt) return { content: [{ type: "text", text: formatToolResult(abgelehnt) }], isError: true };
+  }
   if (client.context.readOnly) {
     const message = readOnlyMcpToolError(name, args);
     if (message) {

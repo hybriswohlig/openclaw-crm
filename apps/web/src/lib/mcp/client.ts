@@ -26,6 +26,8 @@ export interface McpAuthContext {
   baseUrl: string;
   /** Set when the caller authenticated with a read-only oc_sk_ key. */
   readOnly?: boolean;
+  /** Schlüssel mit Scope „geld“: darf die Lohn- und Geld-Werkzeuge (P3). */
+  geld?: boolean;
 }
 
 export interface RequestOptions {

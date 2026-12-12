@@ -16,7 +16,9 @@ import {
 import { Loader2, Plus, Trash2, Copy, Check, AlertTriangle } from "lucide-react";
 import {
   API_KEY_FULL_SCOPES,
+  API_KEY_GELD_SCOPE,
   API_KEY_READ_SCOPES,
+  hasApiKeyScope,
   isReadOnlyApiKeyScopes,
 } from "@/lib/api-key-scopes";
 
@@ -39,6 +41,7 @@ export default function ApiKeysPage() {
   const [showCreate, setShowCreate] = useState(false);
   const [newName, setNewName] = useState("");
   const [access, setAccess] = useState<"full" | "read">("full");
+  const [geld, setGeld] = useState(false);
   const [creating, setCreating] = useState(false);
 
   // Key reveal dialog
@@ -77,7 +80,10 @@ export default function ApiKeysPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           name: newName.trim(),
-          scopes: access === "read" ? [...API_KEY_READ_SCOPES] : [...API_KEY_FULL_SCOPES],
+          scopes: [
+            ...(access === "read" ? API_KEY_READ_SCOPES : API_KEY_FULL_SCOPES),
+            ...(geld ? [API_KEY_GELD_SCOPE] : []),
+          ],
         }),
       });
       if (res.ok) {
@@ -85,6 +91,7 @@ export default function ApiKeysPage() {
         setRevealedKey(data.data.key);
         setNewName("");
         setAccess("full");
+        setGeld(false);
         setShowCreate(false);
         fetchKeys();
       } else {
@@ -183,6 +190,11 @@ export default function ApiKeysPage() {
                     >
                       {isReadOnlyApiKeyScopes(key.scopes) ? "Nur lesen" : "Voller Zugriff"}
                     </Badge>
+                    {hasApiKeyScope(key.scopes, API_KEY_GELD_SCOPE) && (
+                      <Badge variant="outline" className="ml-2 text-xs">
+                        Lohn und Geld
+                      </Badge>
+                    )}
                     {key.expiresAt && (
                       <Badge variant="outline" className="ml-2 text-xs">
                         Läuft ab am {new Date(key.expiresAt).toLocaleDateString("de-DE")}
@@ -280,6 +292,23 @@ export default function ApiKeysPage() {
                   </span>
                 </label>
               </fieldset>
+              <label className="flex cursor-pointer items-start gap-3 rounded-md border p-3">
+                <input
+                  type="checkbox"
+                  name="key-geld"
+                  checked={geld}
+                  onChange={(e) => setGeld(e.target.checked)}
+                  className="mt-1"
+                />
+                <span>
+                  <span className="block text-sm font-medium">Lohn und Geld</span>
+                  <span className="block text-xs text-muted-foreground">
+                    Nur für Claude: Mitarbeiterkonten, Löhne, Geldorte und Bewegungen über MCP. Mit vollem Zugriff
+                    darf der Schlüssel auch buchen (Auszahlung, Lohn, Ausgabe, Umbuchung), mit „Nur lesen“ nur lesen.
+                    Nicht für OpenClaw oder die WhatsApp-Brücke.
+                  </span>
+                </span>
+              </label>
             </div>
             <DialogFooter>
               <Button

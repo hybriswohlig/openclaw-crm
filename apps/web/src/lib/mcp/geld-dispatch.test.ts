@@ -7,9 +7,9 @@ vi.mock("./geld-werkzeuge", async (orig) => ({ ...(await orig<typeof import("./g
 
 const { handleTool } = await import("./dispatch");
 
-function client(readOnly: boolean, workspaceRole: "admin" | "member" = "member") {
+function client(readOnly: boolean, workspaceRole: "admin" | "member" = "member", geld = true) {
   const request = vi.fn(async () => ({ ok: true }));
-  const crm = { request, context: { baseUrl: "https://crm.example.test", userId: "u1", workspaceId: "w1", workspaceRole, readOnly, bearerToken: "oc_sk_x" } };
+  const crm = { request, context: { baseUrl: "https://crm.example.test", userId: "u1", workspaceId: "w1", workspaceRole, readOnly, geld, bearerToken: "oc_sk_x" } };
   return { crm: crm as unknown as CrmClient, request };
 }
 
@@ -27,12 +27,23 @@ describe("Geld-Werkzeuge im MCP-Dispatch", () => {
     expect(request).not.toHaveBeenCalled();
   });
 
-  it("Nur-Lese-Schlüssel: lesen ja, buchen nein (auch keine Vorschau)", async () => {
+  it("Nur-Lese-Schlüssel mit Scope: lesen ja, buchen nein (auch keine Vorschau), deutsch", async () => {
     const { crm } = client(true);
     expect((await handleTool(crm, "crm_geld_uebersicht", {})).isError).toBeUndefined();
     const r = await handleTool(crm, "crm_umbuchung_buchen", { dryRun: true });
     expect(r.isError).toBe(true);
+    expect(JSON.parse((r.content[0] as { text: string }).text)).toMatchObject({ code: "NUR_LESEN" });
     expect(m.geldWerkzeug).toHaveBeenCalledTimes(1);
+  });
+
+  it("ohne Scope „geld“: weder lesen noch buchen, auch nicht mit vollem Schlüssel", async () => {
+    const { crm } = client(false, "admin", false);
+    for (const name of ["crm_geld_uebersicht", "crm_auszahlung_buchen"]) {
+      const r = await handleTool(crm, name, {});
+      expect(r.isError).toBe(true);
+      expect(JSON.parse((r.content[0] as { text: string }).text)).toMatchObject({ code: "KEIN_GELD_ZUGRIFF" });
+    }
+    expect(m.geldWerkzeug).not.toHaveBeenCalled();
   });
 
   it("Fehler des Werkzeugs kommen als fertige Antwort mit isError", async () => {

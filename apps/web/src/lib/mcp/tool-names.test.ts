@@ -58,7 +58,16 @@ function webRegistry(): Map<string, string> {
       out.set(name, description);
     },
   };
-  registerCrmTools(recorder as unknown as McpServer);
+  // Voller Umfang: Schlüssel mit Scope „geld“ und Schreibrecht (sonst fehlen die Geld-Werkzeuge).
+  registerCrmTools(recorder as unknown as McpServer, undefined, { geld: true, readOnly: false });
+  return out;
+}
+
+/** Namen, die ein Schlüssel mit diesem Zugriff angeboten bekommt. */
+function registrierteNamen(zugriff?: { geld: boolean; readOnly: boolean }): string[] {
+  const out: string[] = [];
+  const recorder = { tool: (name: string) => out.push(name) };
+  registerCrmTools(recorder as unknown as McpServer, undefined, zugriff);
   return out;
 }
 
@@ -467,6 +476,17 @@ describe("calculation tools", () => {
 });
 
 describe("Lohn- und Geld-Werkzeuge (P3)", () => {
+  it("nur mit Scope „geld“ registriert, schreibende nicht für Nur-Lese-Schlüssel", () => {
+    const ohne = registrierteNamen();
+    for (const n of GELD_WERKZEUG_NAMEN) expect(ohne, n).not.toContain(n);
+    expect(ohne).toContain("crm_search");
+    const lesen = registrierteNamen({ geld: true, readOnly: true });
+    for (const n of GELD_LESE_WERKZEUGE) expect(lesen, n).toContain(n);
+    for (const n of GELD_SCHREIB_WERKZEUGE) expect(lesen, n).not.toContain(n);
+    const voll = registrierteNamen({ geld: true, readOnly: false });
+    for (const n of GELD_WERKZEUG_NAMEN) expect(voll, n).toContain(n);
+  });
+
   it("die Namensliste ist genau die des Werkzeugmoduls", () => {
     expect([...GELD_WERKZEUG_NAMEN]).toEqual([...GELD_WERKZEUGE]);
   });

@@ -31,6 +31,7 @@
  * column encoder serializes it once):
  * - UI “Voller Zugriff” and the server default when `scopes` is omitted: `["*"]`
  * - UI “Nur lesen”: `["read"]`
+ * - UI Haken „Lohn und Geld“ (P3) hängt `"geld"` an: `["*","geld"]` oder `["read","geld"]`
  * - DB column default, if a row is inserted without the column: `["*"]`
  * - `POST /api/v1/api-keys` may store any string array the caller sends
  *
@@ -40,6 +41,14 @@
 
 export const API_KEY_FULL_SCOPES = ["*"] as const;
 export const API_KEY_READ_SCOPES = ["read"] as const;
+
+/**
+ * Lohn und Geld über MCP (P3): nur Schlüssel, die diesen Scope ausdrücklich
+ * tragen. `*` schließt ihn nicht ein, bestehende Schlüssel haben ihn nicht.
+ * Er ist nicht schreibfähig: `["read", "geld"]` liest Lohn und Geld,
+ * `["*", "geld"]` darf auch buchen.
+ */
+export const API_KEY_GELD_SCOPE = "geld";
 
 const SAFE_HTTP_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 
@@ -90,6 +99,14 @@ export function isReadOnlyApiKeyScopes(raw: unknown): boolean {
   const scopes = parseApiKeyScopes(raw);
   if (!scopes || scopes.length === 0) return false;
   return !scopes.some(isWriteCapableScope);
+}
+
+/** Steht `scope` ausdrücklich in der Liste (ohne Groß/klein, getrimmt)? Kein Platzhalter, `*` zählt nicht. */
+export function hasApiKeyScope(raw: unknown, scope: string): boolean {
+  const scopes = parseApiKeyScopes(raw);
+  if (!scopes) return false;
+  const gesucht = scope.trim().toLowerCase();
+  return scopes.some((s) => s.trim().toLowerCase() === gesucht);
 }
 
 /**

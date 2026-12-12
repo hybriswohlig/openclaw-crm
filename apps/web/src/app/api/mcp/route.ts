@@ -4,6 +4,7 @@ import { NextRequest } from "next/server";
 import { getAuthContext } from "@/lib/api-utils";
 import { registerCrmTools } from "@/lib/mcp/register-tools";
 import { resolveBaseUrl } from "@/lib/mcp/client";
+import { geldZugriffFehler, istGeldWerkzeug, type GeldZugriff } from "@/lib/mcp/geld-werkzeuge";
 import {
   applyMcpCacheHeaders,
   MCP_SERVER_NAME,
@@ -18,11 +19,22 @@ export const fetchCache = "force-no-store";
 /** Vercel fluid / serverless max duration for long tool chains */
 export const maxDuration = 60;
 
+/** Ein Anmeldeergebnis je Request: `handle` braucht es vor dem Handler (Liste der Geld-Werkzeuge), withMcpAuth danach. */
+const geprueft = new WeakMap<Request, Promise<AuthInfo | undefined>>();
+
 /**
  * Verify Bearer API key (oc_sk_…) or better-auth session cookie.
  * Auth context is attached to AuthInfo.extra for tool handlers.
  */
-async function verifyToken(
+function verifyToken(req: Request, bearerToken?: string): Promise<AuthInfo | undefined> {
+  const vorhanden = geprueft.get(req);
+  if (vorhanden) return vorhanden;
+  const neu = verifyTokenEinmal(req, bearerToken);
+  geprueft.set(req, neu);
+  return neu;
+}
+
+async function verifyTokenEinmal(
   req: Request,
   bearerToken?: string
 ): Promise<AuthInfo | undefined> {
@@ -52,18 +64,52 @@ async function verifyToken(
       authMethod: ctx.authMethod,
       apiKeyAccess: ctx.apiKeyAccess,
       readOnly: ctx.apiKeyAccess === "read",
+      // P3: Lohn und Geld nur mit Scope „geld“ am API-Schlüssel, nie über eine Sitzung.
+      geld: ctx.authMethod === "api_key" && ctx.apiKeyGeld === true,
     },
   };
 }
 
-function createCrmMcp(req: Request) {
+const OHNE_GELD: GeldZugriff = { geld: false, readOnly: true };
+
+function geldZugriffAus(auth: AuthInfo | undefined): GeldZugriff {
+  const extra = (auth?.extra ?? {}) as { geld?: boolean; readOnly?: boolean };
+  return { geld: extra.geld === true, readOnly: extra.readOnly === true };
+}
+
+/**
+ * Ein Aufruf eines Geld-Werkzeugs, das dieser Schlüssel nicht sieht (nicht in
+ * der Liste): statt „Tool not found“ eine deutsche Ablehnung als Werkzeug-Ergebnis.
+ */
+async function geldAblehnung(req: Request, zugriff: GeldZugriff): Promise<Response | null> {
+  if (req.method !== "POST") return null;
+  let body: unknown;
+  try {
+    body = await req.clone().json();
+  } catch {
+    return null;
+  }
+  if (!body || typeof body !== "object" || Array.isArray(body)) return null;
+  const msg = body as { id?: unknown; method?: unknown; params?: { name?: unknown } };
+  const name = msg.params?.name;
+  if (msg.method !== "tools/call" || typeof name !== "string" || !istGeldWerkzeug(name)) return null;
+  const fehler = geldZugriffFehler(name, zugriff);
+  if (!fehler) return null;
+  return Response.json({
+    jsonrpc: "2.0",
+    id: msg.id ?? null,
+    result: { content: [{ type: "text", text: JSON.stringify(fehler, null, 2) }], isError: true },
+  });
+}
+
+function createCrmMcp(req: Request, zugriff: GeldZugriff = OHNE_GELD) {
   // New handler per request. mcp-handler keeps one stateless McpServer for the
   // lifetime of a createMcpHandler() call and never re-registers tools, so a
   // module-level handler would serve the tool list from the first request
   // that hit this warm instance.
   return createMcpHandler(
     (server) => {
-      registerCrmTools(server, req);
+      registerCrmTools(server, req, zugriff);
     },
     {
       serverInfo: {
@@ -81,8 +127,8 @@ function createCrmMcp(req: Request) {
   );
 }
 
-function buildHandler(req: Request) {
-  return withMcpAuth(createCrmMcp(req), verifyToken, {
+function buildHandler(req: Request, zugriff: GeldZugriff) {
+  return withMcpAuth(createCrmMcp(req, zugriff), verifyToken, {
     required: true,
     requiredScopes: ["crm"],
     resourceMetadataPath: "/.well-known/oauth-protected-resource",
@@ -172,7 +218,14 @@ async function handle(req: Request): Promise<Response> {
     }
   }
 
-  return applyMcpCacheHeaders(withoutOAuthDiscovery(await buildHandler(req)(req)));
+  // Mit gültiger Anmeldung: Geld-Werkzeuge nur nach Scope anbieten, verbotene Aufrufe deutsch ablehnen.
+  const auth = sendsCredential(req) ? await verifyToken(req, bearerToken(req)) : undefined;
+  const zugriff = geldZugriffAus(auth);
+  if (auth) {
+    const abgelehnt = await geldAblehnung(req, zugriff);
+    if (abgelehnt) return applyMcpCacheHeaders(abgelehnt);
+  }
+  return applyMcpCacheHeaders(withoutOAuthDiscovery(await buildHandler(req, zugriff)(req)));
 }
 
 export { handle as GET, handle as POST, handle as DELETE };
