@@ -24,7 +24,7 @@ import { berlinDateString, berlinYear } from "@/lib/berlin-date";
 import { GeldortBuchungFehler, zahlendeFirmaMitGeldort } from "@/lib/geldorte";
 import { euroZuCent } from "@/lib/kosten-aufteilen";
 import { featureStart, geldortFuerBuchung, personGeldort } from "./geldorte";
-import { geldortBestandCents } from "./geld-bewegungen";
+import { betragCentAus, geldortBestandCents } from "./geld-bewegungen";
 import { umbuchungBuchen, umbuchungStornieren } from "./umbuchung";
 import { ausgabenEinesAuftrags, personalkostenFilter } from "./auftragskosten";
 import { aktualisiereWartet } from "./wartet";
@@ -1129,8 +1129,12 @@ export async function ausgabeGeldort(
  * Geteilte (mit Anteilen), stornierte und Storno-Ausgaben ändern sich nur über
  * Storno und neue Buchung (Lohn P1b): sonst ginge die Summe der Anteile nicht
  * mehr auf oder Zeile und Gegenzeile höben sich nicht mehr auf. Gesperrt sind
- * Betrag, Datum, Geldort, Firmen, Auftrag und Löschen; Text, Kategorie, Beleg
- * und Steuer bleiben frei. Wirft `GeldortBuchungFehler("AUSGABE_GESPERRT")`.
+ * echte Änderungen an Betrag, Datum, Geldort, Firmen, Auftrag und „privat
+ * ausgelegt“ sowie Löschen; Text, Kategorie, Beleg und Steuer bleiben frei.
+ * Die alte Oberfläche schickt beim Bearbeiten immer den ganzen Datensatz mit:
+ * gleiche Werte sind keine Änderung (Fixwelle 1, K3). Die Zeile wird gesperrt
+ * (`FOR UPDATE`), damit ein gleichzeitiges Storno nicht zwischen Prüfen und
+ * Löschen kommt (K1). Wirft `GeldortBuchungFehler("AUSGABE_GESPERRT")`.
  */
 async function ausgabeSperrePruefen(
   tx: DbExecutor,
@@ -1138,18 +1142,55 @@ async function ausgabeSperrePruefen(
   id: string,
   aenderung: "loeschen" | Record<string, unknown>
 ): Promise<void> {
-  const SPERRFELDER = ["amount", "date", "geldortId", "operatingCompanyId", "payingOperatingCompanyId", "dealRecordId", "bezahltVonEmployeeId"];
-  if (aenderung !== "loeschen" && !SPERRFELDER.some((f) => aenderung[f] !== undefined)) return;
   const [row] = await tx
     .select({
+      amount: expenses.amount,
+      date: expenses.date,
+      geldortId: expenses.geldortId,
+      operatingCompanyId: expenses.operatingCompanyId,
+      payingOperatingCompanyId: expenses.payingOperatingCompanyId,
+      dealRecordId: expenses.dealRecordId,
+      bezahltVonEmployeeId: expenses.bezahltVonEmployeeId,
       stornoVon: expenses.stornoVonExpenseId,
-      storniert: sql<boolean>`exists (select 1 from expenses s where s.storno_von_expense_id = "expenses"."id")`,
-      geteilt: sql<boolean>`exists (select 1 from expense_allocations a where a.expense_id = "expenses"."id")`,
     })
     .from(expenses)
     .where(and(eq(expenses.id, id), eq(expenses.workspaceId, ws)))
+    .for("update")
     .limit(1);
-  if (row && (row.stornoVon || row.storniert || row.geteilt)) throw new GeldortBuchungFehler("AUSGABE_GESPERRT");
+  if (!row) return;
+  if (aenderung !== "loeschen") {
+    /** Betrag in Cent zum Vergleich („90“ und „90.00“ sind gleich); Unlesbares bleibt Text und gilt als Änderung. */
+    const cent = (v: unknown): number | string | null => {
+      if (v === null || v === undefined || v === "") return null;
+      try {
+        return betragCentAus(String(v));
+      } catch {
+        return String(v);
+      }
+    };
+    const gleich = (feld: string, gespeichert: unknown): boolean => {
+      const neu = aenderung[feld];
+      if (neu === undefined) return true;
+      if (feld === "amount") return cent(neu) === cent(gespeichert);
+      return (neu ?? null) === (gespeichert ?? null) || (neu === "" && gespeichert === null);
+    };
+    const unveraendert =
+      gleich("amount", row.amount) &&
+      gleich("date", row.date) &&
+      gleich("geldortId", row.geldortId) &&
+      gleich("operatingCompanyId", row.operatingCompanyId) &&
+      gleich("payingOperatingCompanyId", row.payingOperatingCompanyId) &&
+      gleich("dealRecordId", row.dealRecordId) &&
+      gleich("bezahltVonEmployeeId", row.bezahltVonEmployeeId);
+    if (unveraendert) return;
+  }
+  const [bezug] = await tx
+    .select({
+      storniert: sql<boolean>`exists (select 1 from expenses s where s.storno_von_expense_id = ${id})`,
+      geteilt: sql<boolean>`exists (select 1 from expense_allocations a where a.expense_id = ${id})`,
+    })
+    .from(sql`(select 1) as eins`);
+  if (row.stornoVon || bezug?.storniert || bezug?.geteilt) throw new GeldortBuchungFehler("AUSGABE_GESPERRT");
 }
 
 export async function createExpense(

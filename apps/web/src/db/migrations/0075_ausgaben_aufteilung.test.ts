@@ -5,7 +5,7 @@ const sql = readFileSync(new URL("./0075_ausgaben_aufteilung.sql", import.meta.u
 
 describe("Migration 0075 Aufteilung, Storno und Import von Ausgaben", () => {
   it("nur additiv und idempotent, nichts gelöscht oder geändert", () => {
-    expect(sql.replace(/ON DELETE (CASCADE|SET NULL)/g, "")).not.toMatch(/\b(DROP|DELETE|UPDATE|TRUNCATE|RENAME)\b/i);
+    expect(sql.replace(/ON DELETE (CASCADE|SET NULL|RESTRICT)/g, "")).not.toMatch(/\b(DROP|DELETE|UPDATE|TRUNCATE|RENAME)\b/i);
     for (const zeile of sql.split("\n")) {
       if (/^\s*CREATE (UNIQUE )?(TABLE|INDEX)/.test(zeile)) expect(zeile).toContain("IF NOT EXISTS");
       if (/^\s*ALTER TABLE .* ADD COLUMN/.test(zeile)) expect(zeile).toContain("ADD COLUMN IF NOT EXISTS");
@@ -18,7 +18,7 @@ describe("Migration 0075 Aufteilung, Storno und Import von Ausgaben", () => {
     expect(sql).toContain('"expense_id" text NOT NULL REFERENCES "expenses"("id") ON DELETE CASCADE');
     expect(sql).toContain('CONSTRAINT "expense_allocations_betrag_check" CHECK ("betrag_cents" <> 0)');
     expect(sql).toContain('CREATE UNIQUE INDEX IF NOT EXISTS "expense_allocations_expense_deal_uq"');
-    expect(sql).toContain('ALTER TABLE "expenses" ADD COLUMN IF NOT EXISTS "storno_von_expense_id" text');
+    expect(sql).toContain('ALTER TABLE "expenses" ADD COLUMN IF NOT EXISTS "storno_von_expense_id" text REFERENCES "expenses"("id") ON DELETE RESTRICT');
     expect(sql).toContain('CREATE UNIQUE INDEX IF NOT EXISTS "expenses_storno_von_uniq"');
     expect(sql).toContain('CREATE TABLE IF NOT EXISTS "geld_import_zeilen"');
     expect(sql).toContain('CREATE UNIQUE INDEX IF NOT EXISTS "geld_import_zeilen_pruefsumme_uq"');

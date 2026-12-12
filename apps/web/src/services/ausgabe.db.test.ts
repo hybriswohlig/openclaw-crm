@@ -262,6 +262,31 @@ describe.skipIf(!url)("Ausgaben buchen, aufteilen, stornieren auf Postgres", { t
     expect(GeldortBuchungFehler).toBeDefined();
   });
 
+  it("Auftrag mit nur Anteilen gilt als Auftrag mit Buchungen (K2: 409 statt 500 beim Löschen)", async () => {
+    const { dealHasFinancialBookings } = await import("./auftrag-buchungen");
+    const nurAnteil = randomUUID();
+    await sql`insert into records (id, object_id) values (${nurAnteil}, ${objDeals})`;
+    expect(await dealHasFinancialBookings(nurAnteil)).toBe(false);
+    await ausgabeBuchen(ws, basis({ betragCents: 200, anteile: [{ dealId: nurAnteil, betragCents: 100 }, { dealId: d1, betragCents: 100 }] }), "u1");
+    expect(await dealHasFinancialBookings(nurAnteil)).toBe(true);
+  });
+
+  it("K3: alte Wege mit vollem Datensatz, aber unveränderten Werten dürfen den Text ändern", async () => {
+    const r = await ausgabeBuchen(ws, basis({ anteile: [{ dealId: d1, betragCents: 4500 }, { dealId: d2, betragCents: 4500 }] }), "u1");
+    const [z] = await sql`select date::text, amount::text, operating_company_id, paying_operating_company_id, geldort_id from expenses where id = ${r.id}`;
+    const gleich = { date: z.date, amount: "90.00", operatingCompanyId: z.operating_company_id, payingOperatingCompanyId: z.paying_operating_company_id, geldortId: z.geldort_id };
+    expect(await updateCompanyBooking(r.id, "expense", ws, { ...gleich, amount: "90", description: "neuer Text" })).toMatchObject({ description: "neuer Text" });
+    expect(await updateExpense(r.id, ws, { ...gleich, description: "noch einer" })).toMatchObject({ description: "noch einer" });
+    expect(await fehlerCode(updateExpense(r.id, ws, { ...gleich, amount: "91.00" }))).toBe("AUSGABE_GESPERRT");
+  });
+
+  it("K1: Original mit Storno lässt sich auch roh nicht löschen (Fremdschlüssel RESTRICT)", async () => {
+    const r = await ausgabeBuchen(ws, basis({ dealId: d1, firmaId: null, betragCents: 300 }), "u1");
+    await ausgabeStornieren(ws, r.id, "u1");
+    const fehler = await sql`delete from expenses where id = ${r.id}`.catch((e: { code?: string }) => e.code);
+    expect(fehler).toBe("23503");
+  });
+
   it("vor dem Start bucht nichts", async () => {
     const obj = randomUUID();
     const firma = randomUUID();

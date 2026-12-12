@@ -19,7 +19,7 @@ CREATE INDEX IF NOT EXISTS "expense_allocations_deal_idx" ON "expense_allocation
 CREATE INDEX IF NOT EXISTS "expense_allocations_workspace_idx" ON "expense_allocations" ("workspace_id");
 --> statement-breakpoint
 
-ALTER TABLE "expenses" ADD COLUMN IF NOT EXISTS "storno_von_expense_id" text REFERENCES "expenses"("id") ON DELETE SET NULL;
+ALTER TABLE "expenses" ADD COLUMN IF NOT EXISTS "storno_von_expense_id" text REFERENCES "expenses"("id") ON DELETE RESTRICT;
 --> statement-breakpoint
 CREATE UNIQUE INDEX IF NOT EXISTS "expenses_storno_von_uniq" ON "expenses" ("storno_von_expense_id") WHERE "storno_von_expense_id" IS NOT NULL;
 --> statement-breakpoint

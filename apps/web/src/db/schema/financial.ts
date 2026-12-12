@@ -282,7 +282,7 @@ export const expenses = pgTable(
     bezahltVonEmployeeId: text("bezahlt_von_employee_id"),
     /** Gegenbuchung: diese Zeile storniert die genannte Ausgabe (Migration 0075). */
     stornoVonExpenseId: text("storno_von_expense_id").references((): AnyPgColumn => expenses.id, {
-      onDelete: "set null",
+      onDelete: "restrict",
     }),
     createdAt: timestamp("created_at").notNull().defaultNow(),
     updatedAt: timestamp("updated_at").notNull().defaultNow(),

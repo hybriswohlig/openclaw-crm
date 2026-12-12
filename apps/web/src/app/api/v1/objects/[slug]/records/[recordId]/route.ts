@@ -2,9 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getAuthContext, unauthorized, notFound, badRequest, success } from "@/lib/api-utils";
 import { getObjectBySlug } from "@/services/objects";
 import { getRecord, updateRecord, deleteRecord } from "@/services/records";
-import { db } from "@/db";
-import { payments, expenses, employeeLedger } from "@/db/schema";
-import { eq, sql } from "drizzle-orm";
+import { dealHasFinancialBookings } from "@/services/auftrag-buchungen";
 import { dealReferenz, kalkulationAnstossen } from "@/services/rechner/ausloeser";
 import { lossReasonUpdateProblem, resolveDealSelectInputs } from "@/services/deal-attribution";
 import { CRM_UI_CLIENT_HEADER, CRM_UI_CLIENT_VALUE } from "@/lib/deal-source";
@@ -12,29 +10,6 @@ import { DEFAULT_KONTAKTART, KONTAKTART_SLUG } from "@/lib/kontaktart";
 import { applyKontaktart, kontaktartFromPeopleInput, resolvePeopleKontaktartInput } from "@/services/kontaktart";
 import { pruefeDokumentEmpfaenger } from "@/lib/dokument-empfaenger";
 import { sicherstellenDokumentAttribut } from "@/services/dokument-empfaenger";
-
-/**
- * Deals with financial bookings must not be deleted: payments/expenses would
- * cascade away while ledger earnings stay, silently rewriting settled months
- * (Finanz-Audit Phase 0 Punkt 5).
- */
-async function dealHasFinancialBookings(recordId: string): Promise<boolean> {
-  const [[pay], [exp], [led]] = await Promise.all([
-    db
-      .select({ n: sql<number>`count(*)::int` })
-      .from(payments)
-      .where(eq(payments.dealRecordId, recordId)),
-    db
-      .select({ n: sql<number>`count(*)::int` })
-      .from(expenses)
-      .where(eq(expenses.dealRecordId, recordId)),
-    db
-      .select({ n: sql<number>`count(*)::int` })
-      .from(employeeLedger)
-      .where(eq(employeeLedger.dealRecordId, recordId)),
-  ]);
-  return pay.n > 0 || exp.n > 0 || led.n > 0;
-}
 
 export async function GET(
   req: NextRequest,
