@@ -99,7 +99,7 @@ describe("importPlanen", () => {
       kategorie: "truck_rental",
       notiz: "Sixt Woche 48",
     });
-    expect(p.zeilen[1].buchung).toMatchObject({ art: "einnahme", dealId: "d1", firmaId: null, betragCents: 120000 });
+    expect(p.zeilen[1].buchung).toMatchObject({ art: "einnahme", dealId: "d1", firmaId: "k", betragCents: 120000 });
     expect(p.zeilen[2].buchung).toMatchObject({ art: "auszahlung", employeeId: "ben", firmaId: "k", geldortId: "barK", betragCents: 15000 });
     expect(p.zeilen[3].buchung).toMatchObject({ art: "umbuchung", vonGeldortId: "barK", nachGeldortId: "bank", umbuchungArt: "einzahlung" });
     expect(p.zeilen[0].nr).toBe(2);
@@ -175,5 +175,47 @@ describe("dateiPruefcode", () => {
   it("gleich trotz BOM und Zeilenende, anders bei anderem Inhalt", () => {
     expect(dateiPruefcode("﻿a;b\r\nc")).toBe(dateiPruefcode("a;b\nc"));
     expect(dateiPruefcode("a;b\nc")).not.toBe(dateiPruefcode("a;b\nd"));
+  });
+});
+
+describe("Fixwelle 1", () => {
+  it("W3: bei einem Auftrag gilt seine Firma; eine abweichende Spalte Firma ist ein Fehler", async () => {
+    const p = importPlanen(
+      datei(
+        "27.11.2026;Einnahme;500,00;Kottke;;;;2026-033;;Anzahlung",
+        "27.11.2026;Einnahme;500,00;;;;;2026-033;;Anzahlung 2",
+        "27.11.2026;Ausgabe;20,00;Kottke;;;;2026-033;Kraftstoff;",
+        "27.11.2026;Ausgabe;30,00;Kottke;;;;2026-031, 2026-033;Kraftstoff;",
+      ),
+      stamm,
+      new Set(),
+    );
+    expect(p.zeilen[0].fehler).toEqual(["Die Firma „Kottke“ passt nicht zum Auftrag „Umzug Schulz-Becker“. Der Auftrag gehört zu Ceylan Operations."]);
+    expect(p.zeilen[1].buchung).toMatchObject({ art: "einnahme", dealId: "d3", firmaId: "c" });
+    expect(p.zeilen[2].fehler[0]).toContain("passt nicht zum Auftrag");
+    // Aufteilung: Firma ist die zahlende Firma, auch über Aufträge beider Firmen.
+    expect(p.zeilen[3].fehler).toEqual([]);
+  });
+
+  it("K5: Prüfsumme aus der aufgelösten Buchung, Schreibweise der Namen egal", async () => {
+    const a = importPlanen(datei("26.11.2026;Ausgabe;10,00;Kottke;Bankkonto FINOM;;;2026-031;Kraftstoff;Tanken"), stamm, new Set());
+    const b = importPlanen(datei("2026-11-26;Ausgabe;10;Kottke-Umzüge;bankkonto finom;;;Umzug Meier;kraftstoff;tanken "), stamm, new Set());
+    expect(a.zeilen[0].pruefsumme).toBe(b.zeilen[0].pruefsumme);
+    const c = importPlanen(datei("26.11.2026;Ausgabe;10,00;Kottke;Barkasse Kottke;;;2026-031;Kraftstoff;Tanken"), stamm, new Set());
+    expect(c.zeilen[0].pruefsumme).not.toBe(a.zeilen[0].pruefsumme);
+  });
+
+  it("K6: Prüfcode bindet die Auflösung, nicht nur den Text", async () => {
+    const { planPruefcode } = await import("./geld-import");
+    const text = datei("26.11.2026;Ausgabe;10,00;;;;;Umzug Meier;Kraftstoff;");
+    const vorher = planPruefcode(text, importPlanen(text, stamm, new Set()));
+    const mitNeuemAuftrag = { ...stamm, auftraege: stamm.auftraege.map((x) => (x.id === "d1" ? { ...x, id: "d9" } : x)) };
+    expect(planPruefcode(text, importPlanen(text, mitNeuemAuftrag, new Set()))).not.toBe(vorher);
+    expect(planPruefcode(text, importPlanen(text, stamm, new Set()))).toBe(vorher);
+  });
+
+  it("K7: Vorschau nennt die getroffenen Aufträge einer Aufteilung", () => {
+    const p = importPlanen(datei("26.11.2026;Ausgabe;30,00;Kottke;;;;2026-031, 2026-032;Maut;Woche 48"), stamm, new Set());
+    expect(p.zeilen[0].text).toBe("Woche 48 · aufgeteilt auf Umzug Meier, Umzug Schulz");
   });
 });

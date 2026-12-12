@@ -14,19 +14,40 @@
 import { and, eq, isNull, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { attributes, dealNumbers, employees, geldImportZeilen, objects, payments, records } from "@/db/schema";
-import type { GeldortArt } from "@/lib/geldorte";
-import { dateiPruefcode, importPlanen, type ImportBuchung, type ImportPlan, type ImportStamm } from "@/lib/geld-import";
+import { importPlanen, planPruefcode, type ImportBuchung, type ImportPlan, type ImportStamm } from "@/lib/geld-import";
 import { centZuDezimal } from "@/lib/kosten-aufteilen";
-import { ausgabeBuchen } from "./ausgabe";
-import { auszahlungBuchen } from "./auszahlung";
+import { GeldFehler } from "@/lib/geld";
+import { GeldortBuchungFehler, LohnNichtEingerichtet, type GeldortArt } from "@/lib/geldorte";
+import { AusgabeFehler, ausgabeBuchen } from "./ausgabe";
+import { AuszahlungFehler, auszahlungBuchen } from "./auszahlung";
 import type { DbExecutor } from "./einsatz-personen";
 import { assignReceiptNumber, createPayment } from "./financial";
 import { geldortFuerBuchung, ladeFirmen, listeGeldorte, startPruefen } from "./geldorte";
-import { umbuchungBuchen } from "./umbuchung";
+import { UmbuchungAbgelehnt, umbuchungBuchen } from "./umbuchung";
+
+/** Deutsche Texte der Dienstfehler, die beim Import vorkommen können (Auszahlung und Umbuchung tragen nur Codes). */
+const DIENST_CODE_TEXT: Record<string, string> = {
+  BETRAG_UNGUELTIG: "Der Betrag ist ungültig.",
+  GELDORT_UNBEKANNT: "Den Geldort gibt es nicht.",
+  GELDORT_INAKTIV: "Dieser Geldort ist stillgelegt.",
+  ORT_FEHLT: "Es fehlt ein Geldort.",
+  ORTE_GLEICH: "Von und nach müssen verschiedene Geldorte sein.",
+  ORT_UNBEKANNT: "Diesen Geldort gibt es nicht.",
+  ORT_INAKTIV: "Dieser Geldort ist stillgelegt.",
+  AUSGLEICH_GLEICHE_FIRMA: "Ein Ausgleich zwischen den Firmen geht nur zwischen Geldorten verschiedener Firmen.",
+  ART_UNGUELTIG: "Diese Art von Umbuchung gibt es nicht.",
+};
+
+/** Text eines abgelehnten Dienstaufrufs oder null (dann ist es kein Regelfehler, sondern unerwartet). */
+export function dienstFehlerText(err: unknown): string | null {
+  if (err instanceof AusgabeFehler || err instanceof GeldortBuchungFehler || err instanceof LohnNichtEingerichtet || err instanceof GeldFehler) return err.message;
+  if (err instanceof AuszahlungFehler || err instanceof UmbuchungAbgelehnt) return DIENST_CODE_TEXT[err.code] ?? "Die Buchung wurde abgelehnt.";
+  return null;
+}
 
 export class ImportFehler extends Error {
   constructor(
-    readonly code: "GEAENDERT" | "FEHLER_IN_DATEI" | "NICHTS_NEU" | "DOPPELT",
+    readonly code: "GEAENDERT" | "FEHLER_IN_DATEI" | "NICHTS_NEU" | "DOPPELT" | "ZEILE_ABGELEHNT",
     text: string,
   ) {
     super(text);
@@ -89,7 +110,8 @@ export interface ImportVorschau extends ImportPlan {
 /** Vorschau: liest nur. */
 export async function importPruefen(ws: string, text: string): Promise<ImportVorschau> {
   const [stamm, schon] = await Promise.all([importStammLaden(ws), schonImportiert(db, ws)]);
-  return { ...importPlanen(text, stamm, schon), pruefcode: dateiPruefcode(text) };
+  const plan = importPlanen(text, stamm, schon);
+  return { ...plan, pruefcode: planPruefcode(text, plan) };
 }
 
 const zahlweg = (art: GeldortArt | null): string | null =>
@@ -109,6 +131,7 @@ async function einnahmeBuchen(tx: DbExecutor, ws: string, b: Extract<ImportBuchu
         quelle: "hand",
         createdBy: userId,
         geldortId: ort?.id ?? null,
+        // Firma des Auftrags (der Plan setzt sie; eine abweichende Spalte Firma ist dort ein Fehler).
         ...(b.firmaId ? { operatingCompanyId: b.firmaId } : {}),
       },
       tx,
@@ -193,13 +216,16 @@ export interface ImportErgebnis {
  * alles zurück. Wirft `ImportFehler` oder die Fehler der Dienste.
  */
 export async function importBuchen(ws: string, text: string, pruefcode: string, userId: string | null): Promise<ImportErgebnis> {
-  if (dateiPruefcode(text) !== pruefcode) throw new ImportFehler("GEAENDERT", "Die Datei hat sich seit der Vorschau geändert. Bitte noch einmal prüfen.");
   const stamm = await importStammLaden(ws);
   const ergebnis = await db.transaction(async (tx) => {
     await startPruefen(ws, tx);
     // Zwei Importe gleichzeitig: nacheinander, damit die Prüfsummen stimmen.
     await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`geld-import:${ws}`}, 0))`);
     const plan = importPlanen(text, stamm, await schonImportiert(tx, ws));
+    // Prüfcode über Datei und Auflösung: andere Datei, geänderte Stammdaten oder inzwischen importierte Zeilen → neu prüfen.
+    if (planPruefcode(text, plan) !== pruefcode) {
+      throw new ImportFehler("GEAENDERT", "Seit der Vorschau hat sich etwas geändert (Datei, Stammdaten oder schon importierte Zeilen). Nichts gebucht. Bitte neu prüfen.");
+    }
     if (plan.dateiFehler.length > 0 || plan.zeilen.some((z) => z.fehler.length > 0)) {
       throw new ImportFehler("FEHLER_IN_DATEI", "Die Datei hat Fehler. Nichts gebucht. Bitte die Vorschau ansehen.");
     }
@@ -207,21 +233,39 @@ export async function importBuchen(ws: string, text: string, pruefcode: string, 
     const ids: ImportErgebnis["ids"] = [];
     for (const z of plan.zeilen) {
       if (z.schonImportiert || !z.buchung) continue;
-      const id = await zeileBuchen(tx, ws, z.buchung, userId);
+      let id: string;
+      try {
+        id = await zeileBuchen(tx, ws, z.buchung, userId);
+      } catch (err) {
+        // Regel eines Dienstes (Fixwelle 1, K4): deutscher Text mit Zeilennummer, die Transaktion rollt zurück.
+        const text = dienstFehlerText(err);
+        if (text) throw new ImportFehler("ZEILE_ABGELEHNT", `Nichts gebucht. Zeile ${z.nr}: ${text}`);
+        throw err;
+      }
       await tx.insert(geldImportZeilen).values({ workspaceId: ws, pruefsumme: z.pruefsumme, art: z.buchung.art, zielId: id, createdBy: userId });
       ids.push({ nr: z.nr, art: z.buchung.art, id });
     }
     return { gebucht: ids.length, uebersprungen: plan.uebersprungen, ids, plan };
   });
-  // Nach dem Commit: Einnahmen können „Rechnung offen“ beenden (wie `createPayment` ohne tx).
-  const deals = new Set(ergebnis.plan.zeilen.flatMap((z) => (z.buchung?.art === "einnahme" && z.buchung.dealId ? [z.buchung.dealId] : [])));
+  // Nach dem Commit je Auftrag mit neuer Einnahme die Folgen einer Zahlung wie bei der
+  // Handerfassung: „Rechnung offen“ (`aktualisiereWartet`) und `nachZahlung` (bezahlt am,
+  // Stufe Bezahlt, Bewertung). Fehler nur loggen, gebucht ist schon (Fixwelle 1, W4).
+  const deals = new Set(
+    ergebnis.plan.zeilen.flatMap((z) => (z.buchung?.art === "einnahme" && z.buchung.dealId && !z.schonImportiert ? [z.buchung.dealId] : [])),
+  );
   if (deals.size > 0) {
     const { aktualisiereWartet } = await import("./wartet");
+    const { nachZahlung } = await import("./nach-zahlung");
     for (const d of deals) {
       try {
         await aktualisiereWartet(ws, d);
       } catch (err) {
         console.error("[wartet] nach Import fehlgeschlagen:", err);
+      }
+      try {
+        await nachZahlung(ws, d, userId);
+      } catch (err) {
+        console.error("[nach-zahlung] nach Import fehlgeschlagen:", err);
       }
     }
   }

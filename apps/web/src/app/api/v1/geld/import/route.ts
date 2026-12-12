@@ -7,11 +7,8 @@
  */
 import { NextRequest, NextResponse } from "next/server";
 import { badRequest, forbidden, getAuthContext, isReadOnlyApiKey, success, unauthorized } from "@/lib/api-utils";
-import { GeldortBuchungFehler, LohnNichtEingerichtet } from "@/lib/geldorte";
-import { AusgabeFehler } from "@/services/ausgabe";
-import { AuszahlungFehler } from "@/services/auszahlung";
-import { ImportFehler, importBuchen, importPruefen } from "@/services/geld-import";
-import { UmbuchungAbgelehnt } from "@/services/umbuchung";
+import { LohnNichtEingerichtet } from "@/lib/geldorte";
+import { ImportFehler, dienstFehlerText, importBuchen, importPruefen } from "@/services/geld-import";
 
 export const dynamic = "force-dynamic";
 
@@ -46,10 +43,9 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     const antwort = (code: string, message: string, status: number) => NextResponse.json({ error: { code, message } }, { status });
     if (err instanceof ImportFehler) return antwort(err.code, err.message, 409);
     if (err instanceof LohnNichtEingerichtet) return antwort(err.code, err.message, 409);
-    if (err instanceof GeldortBuchungFehler) return antwort(err.code, `Nichts gebucht. ${err.message}`, err.status);
-    if (err instanceof AusgabeFehler || err instanceof AuszahlungFehler || err instanceof UmbuchungAbgelehnt) {
-      return antwort(String(err.code), `Nichts gebucht. Eine Zeile wurde abgelehnt (${err.code}). Bitte noch einmal prüfen.`, 409);
-    }
+    // Regeln der Dienste kommen als ImportFehler mit Zeilennummer (ZEILE_ABGELEHNT); was trotzdem durchrutscht, ohne rohen Code.
+    const text = dienstFehlerText(err);
+    if (text) return antwort("ZEILE_ABGELEHNT", `Nichts gebucht. ${text} Bitte noch einmal prüfen.`, 409);
     throw err;
   }
 }

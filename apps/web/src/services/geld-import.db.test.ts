@@ -17,6 +17,19 @@ vi.mock("@/db", async () => {
 });
 vi.mock("./wartet", () => ({ aktualisiereWartet: async () => {}, aktualisiereWartetNachBesuch: async () => {}, setzeStufeBetreten: async () => {} }));
 vi.mock("./activity-events", () => ({ emitEvent: async () => {} }));
+const nz = vi.hoisted(() => ({ aufrufe: [] as string[][] }));
+vi.mock("./nach-zahlung", () => ({ nachZahlung: async (ws: string, deal: string, user: string | null) => { nz.aufrufe.push([ws, deal, String(user)]); return {}; } }));
+// Eine Regel, die erst der Dienst prüft: Beschreibung „Dienst lehnt ab“ wird abgelehnt.
+vi.mock("./ausgabe", async (orig) => {
+  const echt = await orig<typeof import("./ausgabe")>();
+  return {
+    ...echt,
+    ausgabeBuchen: async (...a: Parameters<typeof echt.ausgabeBuchen>) => {
+      if (a[1].beschreibung === "Dienst lehnt ab") throw new echt.AusgabeFehler("FIRMA_UNBEKANNT");
+      return echt.ausgabeBuchen(...a);
+    },
+  };
+});
 
 import { IMPORT_SPALTEN } from "@/lib/geld-import";
 import { ausgabenJeAuftrag } from "./auftragskosten";
@@ -101,15 +114,25 @@ describe.skipIf(!url)("Import von Geldbewegungen auf Postgres", { timeout: 60_00
     expect(await anzahl("expenses")).toBe(0);
   });
 
-  it("Fehler eines Dienstes in der letzten Zeile rollt alles zurück", async () => {
-    // Inaktiv erst nach der Vorschau: der Dienst lehnt die Zeile ab, nichts bleibt.
+  it("Stammdaten nach der Vorschau geändert: Abbruch mit „bitte neu prüfen“, nichts gebucht (K6)", async () => {
     const v = await importPruefen(ws, gut);
     await sql`update geldorte set aktiv = false where id = ${bar}`;
     try {
-      await expect(importBuchen(ws, gut, v.pruefcode, "u1")).rejects.toThrow();
+      await expect(importBuchen(ws, gut, v.pruefcode, "u1")).rejects.toThrow("Bitte neu prüfen.");
     } finally {
       await sql`update geldorte set aktiv = true where id = ${bar}`;
     }
+    expect(await anzahl("expenses")).toBe(0);
+    expect(await anzahl("payments")).toBe(0);
+  });
+
+  it("Regel eines Dienstes lehnt eine Zeile ab: alles zurück, Meldung nennt die Zeile (K4)", async () => {
+    const text = datei("26.11.2026;Ausgabe;10,00;Kottke;;;;;Kraftstoff;Tanken", "27.11.2026;Ausgabe;11,00;Kottke;;;;;Kraftstoff;Dienst lehnt ab");
+    const v = await importPruefen(ws, text);
+    expect(v.ok).toBe(true);
+    const err = await importBuchen(ws, text, v.pruefcode, "u1").catch((e: unknown) => e as Error);
+    expect(err).toBeInstanceOf(ImportFehler);
+    expect((err as Error).message).toBe("Nichts gebucht. Zeile 3: Diese Firma gibt es nicht.");
     expect(await anzahl("expenses")).toBe(0);
     expect(await anzahl("payments")).toBe(0);
     expect((await sql`select count(*)::int as n from geld_import_zeilen where workspace_id = ${ws}`)[0].n).toBe(0);
@@ -119,6 +142,8 @@ describe.skipIf(!url)("Import von Geldbewegungen auf Postgres", { timeout: 60_00
     const v = await importPruefen(ws, gut);
     const r = await importBuchen(ws, gut, v.pruefcode, "u1");
     expect(r).toMatchObject({ gebucht: 5, uebersprungen: 0 });
+    // W4: nach dem Commit je Auftrag mit Einnahme die Folgen einer Zahlung, wie bei der Handerfassung.
+    expect(nz.aufrufe).toEqual([[ws, d1, "u1"]]);
     expect(await anzahl("expenses")).toBe(1);
     expect(await anzahl("payments")).toBe(2);
     expect(await anzahl("employee_ledger")).toBe(1);

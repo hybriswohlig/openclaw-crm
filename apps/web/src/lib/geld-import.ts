@@ -195,7 +195,7 @@ export function importPlanen(text: string, stamm: ImportStamm, schonImportiert: 
     });
     const nr = i + 1;
     const fehler: string[] = [];
-    const pruefsumme = zeilenPruefsumme(werte);
+    const rohPruefsumme = zeilenPruefsumme(werte);
 
     const datum = datumLesen(werte.datum);
     if (!datum) fehler.push("Datum fehlt oder ist ungültig (TT.MM.JJJJ).");
@@ -243,13 +243,21 @@ export function importPlanen(text: string, stamm: ImportStamm, schonImportiert: 
       } else fehler.push(t.mehrdeutig ? `Auftrag „${a}“ ist nicht eindeutig, bitte die Auftragsnummer nehmen.` : `Auftrag „${a}“ gibt es nicht.`);
     }
     const notiz = werte.notiz.trim() || null;
+    const firmaName = (id: string | null) => (id ? stamm.firmen.find((f) => f.id === id)?.name ?? "einer anderen Firma" : "");
+    const auftragName = (id: string) => stamm.auftraege.find((a) => a.id === id)?.name ?? stamm.auftraege.find((a) => a.id === id)?.nummer ?? "Auftrag";
+    // Bei genau einem Auftrag gilt seine Firma; eine andere Firma in der Spalte ist ein Fehler (Fixwelle 1, W3).
+    const einAuftrag = dealIds.length === 1 ? stamm.auftraege.find((a) => a.id === dealIds[0]) ?? null : null;
+    if ((art === "einnahme" || art === "ausgabe") && einAuftrag?.firmaId && firmaId && firmaId !== einAuftrag.firmaId) {
+      fehler.push(`Die Firma „${werte.firma}“ passt nicht zum Auftrag „${auftragName(einAuftrag.id)}“. Der Auftrag gehört zu ${firmaName(einAuftrag.firmaId)}.`);
+    }
+    const firmaMitAuftrag = einAuftrag?.firmaId ?? firmaId;
 
     let buchung: ImportBuchung | null = null;
     if (art === "einnahme") {
       if (dealIds.length > 1) fehler.push("Eine Einnahme gehört zu höchstens einem Auftrag.");
       if (dealIds.length === 0 && !firmaId) fehler.push("Ohne Auftrag braucht eine Einnahme eine Firma.");
       if (werte.nach || werte.person || werte.kategorie) fehler.push("Bei einer Einnahme bleiben Nach-Geldort, Person und Kategorie leer.");
-      if (fehler.length === 0) buchung = { art, datum: datum!, betragCents: betragCents!, firmaId, geldortId: ort?.id ?? null, dealId: dealIds[0] ?? null, notiz };
+      if (fehler.length === 0) buchung = { art, datum: datum!, betragCents: betragCents!, firmaId: firmaMitAuftrag, geldortId: ort?.id ?? null, dealId: dealIds[0] ?? null, notiz };
     } else if (art === "ausgabe") {
       const kat = werte.kategorie ? KATEGORIEN.find((k) => csvNorm(k.label) === csvNorm(werte.kategorie) || k.value === werte.kategorie.trim()) : null;
       if (!werte.kategorie) fehler.push("Bei einer Ausgabe fehlt die Kategorie.");
@@ -262,7 +270,7 @@ export function importPlanen(text: string, stamm: ImportStamm, schonImportiert: 
           art,
           datum: datum!,
           betragCents: betragCents!,
-          firmaId,
+          firmaId: firmaMitAuftrag,
           geldortId: ort?.id ?? null,
           dealId: dealIds.length === 1 ? dealIds[0] : null,
           anteile,
@@ -293,6 +301,8 @@ export function importPlanen(text: string, stamm: ImportStamm, schonImportiert: 
       }
     }
 
+    // Prüfsumme aus der aufgelösten Buchung (Fixwelle 1, K5); nur Zeilen mit Fehler nehmen die rohen Zellen.
+    const pruefsumme = fehler.length === 0 && buchung ? buchungPruefsumme(buchung) : rohPruefsumme;
     const frueher = gesehen.get(pruefsumme);
     if (frueher !== undefined) fehler.push(`Gleich wie Zeile ${frueher}. Bitte über die Notiz unterscheiden oder eine streichen.`);
     else gesehen.set(pruefsumme, nr);
@@ -301,7 +311,7 @@ export function importPlanen(text: string, stamm: ImportStamm, schonImportiert: 
     const textTeile = [
       werte.notiz || null,
       buchung && "dealId" in buchung && buchung.dealId ? stamm.auftraege.find((a) => a.id === buchung!.dealId!)?.name ?? null : null,
-      buchung?.art === "ausgabe" && buchung.anteile ? `aufgeteilt auf ${buchung.anteile.length} Aufträge` : null,
+      buchung?.art === "ausgabe" && buchung.anteile ? `aufgeteilt auf ${buchung.anteile.map((a) => auftragName(a.dealId)).join(", ")}` : null,
       buchung?.art === "auszahlung" ? `an ${stamm.personen.find((p) => p.id === buchung!.employeeId)?.name ?? "Mitarbeiter"}` : null,
       buchung?.art === "umbuchung" ? `${buchung.vonGeldortId ? ortName.get(buchung.vonGeldortId) : "außerhalb"} → ${buchung.nachGeldortId ? ortName.get(buchung.nachGeldortId) : "außerhalb"}` : null,
     ].filter(Boolean);
@@ -325,7 +335,27 @@ export function importPlanen(text: string, stamm: ImportStamm, schonImportiert: 
   return { zeilen, dateiFehler, ok: dateiFehler.length === 0 && mitFehler === 0 && neu > 0, neu, uebersprungen };
 }
 
-/** Prüfcode der ganzen Datei: Buchen nur mit dem Code der gezeigten Vorschau. */
+/** Prüfsumme einer aufgelösten Buchung: ids, Cent, Datum, Art, Kategorie und normalisierte Notiz. */
+export function buchungPruefsumme(b: ImportBuchung): string {
+  const norm = { ...b, notiz: b.notiz ? csvNorm(b.notiz) : null };
+  const schluessel = Object.keys(norm).sort();
+  return createHash("sha256").update(JSON.stringify(norm, schluessel), "utf8").digest("hex").slice(0, 32);
+}
+
+/**
+ * Prüfcode der Vorschau (Fixwelle 1, K6): Dateitext und die Auflösung jeder
+ * Zeile (Buchung, Fehler, schon importiert). Ändern sich Stammdaten so, dass
+ * eine Zeile anders aufgelöst würde, passt der Code beim Buchen nicht mehr.
+ */
+export function planPruefcode(text: string, plan: ImportPlan): string {
+  const aufloesung = plan.zeilen.map((z) => [z.nr, z.pruefsumme, z.fehler.length, z.schonImportiert]);
+  return createHash("sha256")
+    .update(dateiPruefcode(text) + JSON.stringify(aufloesung) + JSON.stringify(plan.dateiFehler), "utf8")
+    .digest("hex")
+    .slice(0, 16);
+}
+
+/** Prüfcode nur des Dateitexts (Teil von `planPruefcode`). */
 export function dateiPruefcode(text: string): string {
   return createHash("sha256").update(text.replace(/^﻿/, "").replace(/\r\n/g, "\n"), "utf8").digest("hex").slice(0, 16);
 }

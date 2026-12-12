@@ -9,7 +9,7 @@ vi.mock("@/services/geld-import", async () => {
       super(text);
     }
   }
-  return { ImportFehler, importPruefen: m.pruefen, importBuchen: m.buchen };
+  return { ImportFehler, importPruefen: m.pruefen, importBuchen: m.buchen, dienstFehlerText: () => null };
 });
 
 const { POST } = await import("./route");
@@ -53,6 +53,10 @@ describe("POST /api/v1/geld/import", () => {
     const r = await POST(req({ aktion: "buchen", csv: "x", pruefcode: "abc" }));
     expect(r.status).toBe(409);
     expect((await r.json()).error.code).toBe("GEAENDERT");
+    m.buchen.mockRejectedValueOnce(new ImportFehler("ZEILE_ABGELEHNT", "Nichts gebucht. Zeile 3: Diese Firma gibt es nicht."));
+    const z = await POST(req({ aktion: "buchen", csv: "x", pruefcode: "abc" }));
+    expect(z.status).toBe(409);
+    expect((await z.json()).error.message).toBe("Nichts gebucht. Zeile 3: Diese Firma gibt es nicht.");
   });
 });
 
