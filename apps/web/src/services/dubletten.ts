@@ -1,0 +1,85 @@
+/**
+ * Dubletten-Warnung für Buchungen über die Claude-Werkzeuge (P3). Es gibt im
+ * Bestand kein Idempotenz-Feld für Geldbuchungen; statt einer Migration sucht
+ * die Vorschau nach einer gleichen, nicht stornierten Buchung am selben Tag
+ * (Buchungsdatum): gleiche Person, Firma, Betrag, Geldort und Art. Nur lesen,
+ * jede Abfrage im Workspace. Mit `ex` in der Transaktion des Aufrufers (vor
+ * dem Buchen aufrufen, sonst findet sie die eigene Zeile).
+ */
+import { and, eq, inArray, isNull, ne, sql } from "drizzle-orm";
+import { db } from "@/db";
+import { employeeLedger, expenses, geldUmbuchungen } from "@/db/schema";
+import { centZuDezimal } from "@/lib/kosten-aufteilen";
+import type { DbExecutor } from "./einsatz-personen";
+
+/** Gleiche Auszahlung (oder Vorschuss) derselben Person: ids der Treffer. */
+export async function auszahlungDubletten(
+  ws: string,
+  e: { employeeId: string; firmaId: string; betragCents: number; datum: string; geldortId: string },
+  ex: DbExecutor = db
+): Promise<string[]> {
+  const rows = await ex
+    .select({ id: employeeLedger.id })
+    .from(employeeLedger)
+    .where(
+      and(
+        eq(employeeLedger.workspaceId, ws),
+        eq(employeeLedger.employeeId, e.employeeId),
+        eq(employeeLedger.operatingCompanyId, e.firmaId),
+        eq(employeeLedger.kind, "payment"),
+        inArray(employeeLedger.quelle, ["auszahlung", "vorschuss"]),
+        isNull(employeeLedger.storniertVonId),
+        eq(employeeLedger.date, e.datum),
+        eq(employeeLedger.geldortId, e.geldortId),
+        eq(employeeLedger.amount, centZuDezimal(e.betragCents))
+      )
+    );
+  return rows.map((r) => r.id);
+}
+
+/** Gleiche Umbuchung (Art, Betrag, Datum, von und nach), nicht storniert: ids der Treffer. */
+export async function umbuchungDubletten(
+  ws: string,
+  e: { art: string; betragCents: number; datum: string; vonGeldortId: string | null; nachGeldortId: string | null },
+  ex: DbExecutor = db
+): Promise<string[]> {
+  const rows = await ex
+    .select({ id: geldUmbuchungen.id })
+    .from(geldUmbuchungen)
+    .where(
+      and(
+        eq(geldUmbuchungen.workspaceId, ws),
+        eq(geldUmbuchungen.art, e.art as typeof geldUmbuchungen.$inferSelect.art),
+        ne(geldUmbuchungen.art, "storno"),
+        isNull(geldUmbuchungen.storniertVonId),
+        eq(geldUmbuchungen.datum, e.datum),
+        eq(geldUmbuchungen.betragCents, e.betragCents),
+        sql`${geldUmbuchungen.vonGeldortId} IS NOT DISTINCT FROM ${e.vonGeldortId}`,
+        sql`${geldUmbuchungen.nachGeldortId} IS NOT DISTINCT FROM ${e.nachGeldortId}`
+      )
+    );
+  return rows.map((r) => r.id);
+}
+
+/** Gleiche Ausgabe (Firma, Betrag, Datum, Geldort, Kategorie, Auftrag oder keiner): ids der Treffer. */
+export async function ausgabeDubletten(
+  ws: string,
+  e: { firmaId: string | null; betragCents: number; datum: string; geldortId: string; kategorie: string; dealId: string | null },
+  ex: DbExecutor = db
+): Promise<string[]> {
+  const rows = await ex
+    .select({ id: expenses.id })
+    .from(expenses)
+    .where(
+      and(
+        eq(expenses.workspaceId, ws),
+        eq(expenses.date, e.datum),
+        eq(expenses.amount, centZuDezimal(e.betragCents)),
+        eq(expenses.geldortId, e.geldortId),
+        eq(expenses.category, e.kategorie as typeof expenses.$inferSelect.category),
+        sql`${expenses.dealRecordId} IS NOT DISTINCT FROM ${e.dealId}`,
+        sql`${expenses.operatingCompanyId} IS NOT DISTINCT FROM ${e.firmaId}`
+      )
+    );
+  return rows.map((r) => r.id);
+}

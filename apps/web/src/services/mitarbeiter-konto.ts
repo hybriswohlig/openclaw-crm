@@ -1,15 +1,20 @@
 /**
  * Konto einer Person für die Seite Mitarbeiter (Lohn P1a, Task 11). Bürodaten:
- * geht nur über `/api/v1/einsatz/*`, nie über Crew-Portal, Mitarbeiter-App oder MCP.
+ * über `/api/v1/einsatz/*` (nur Menschen) und seit P3 über das MCP-Werkzeug
+ * `crm_mitarbeiter_konto` (Entwurf 7, Büro-Rechte), nie über Crew-Portal oder Mitarbeiter-App.
  * Firma und Auftrag kommen aus `getEmployeeDetailExtras` (Live-Firma des
  * Auftrags), dazu Herkunft, Storno, Geldort, „über …“ und der offene Rest
  * jeder Forderung. Jede Abfrage ist auf den Workspace beschränkt.
  */
-import { and, eq, inArray } from "drizzle-orm";
+import { and, asc, eq, inArray, sql } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import { db } from "@/db";
-import { employeeLedger, employees, geldorte } from "@/db/schema";
+import { employeeLedger, employees, geldorte, ledgerZuordnungen } from "@/db/schema";
+import { ledgerDelta, type EmployeeLedgerKind } from "@/lib/employee-ledger";
+import type { LohnBasis } from "@/lib/lohn";
 import { kontoSalden, kontoZeileAus, type MitarbeiterKonto } from "@/lib/mitarbeiter-konto";
-import { offeneForderungen } from "./auszahlung";
+import { forderungText, offeneForderungen } from "./auszahlung";
+import type { DbExecutor } from "./einsatz-personen";
 import { getEmployeeDetailExtras } from "./employees";
 
 /** null, wenn die Person nicht in diesem Workspace liegt. */
@@ -79,4 +84,74 @@ export async function ladeKonto(ws: string, employeeId: string): Promise<Mitarbe
     });
   });
   return { ...kontoSalden(zeilen), zeilen };
+}
+
+/**
+ * Saldo der Person je gespeicherter Firma in Cent (plus: die Firma schuldet
+ * ihr), Schlüssel "" für Zeilen ohne Firma. Mit `ex` in der Transaktion des
+ * Aufrufers, etwa für „Saldo danach“ in einer Vorschau.
+ */
+export async function saldoJeFirma(ws: string, employeeId: string, ex: DbExecutor = db): Promise<Map<string, number>> {
+  const rows = await ex
+    .select({ firmaId: employeeLedger.operatingCompanyId, kind: employeeLedger.kind, summe: sql<string>`sum(${employeeLedger.amount})` })
+    .from(employeeLedger)
+    .where(and(eq(employeeLedger.workspaceId, ws), eq(employeeLedger.employeeId, employeeId)))
+    .groupBy(employeeLedger.operatingCompanyId, employeeLedger.kind);
+  const out = new Map<string, number>();
+  for (const r of rows) {
+    const key = r.firmaId ?? "";
+    const cents = Math.round(Number(r.summe) * 100);
+    out.set(key, (out.get(key) ?? 0) + ledgerDelta(r.kind as EmployeeLedgerKind, cents));
+  }
+  return out;
+}
+
+/** Zuordnung einer Auszahlung auf eine Forderung, für die Kontoansicht. */
+export interface KontoZuordnung {
+  forderungId: string;
+  betragCents: number;
+  text: string;
+  dealId: string | null;
+}
+
+/** Die Forderung einer Zuordnung (zweiter Blick auf `employee_ledger`). */
+const forderung = alias(employeeLedger, "forderung");
+
+/**
+ * Was `ladeKonto` nicht zeigt: Rechenbasis je Zeile und die Zuordnungen je
+ * Auszahlung (älteste Forderung zuerst), alle Zeilen dieser Person.
+ */
+export async function ladeKontoDetails(
+  ws: string,
+  employeeId: string
+): Promise<{ basis: Map<string, LohnBasis>; zuordnungen: Map<string, KontoZuordnung[]> }> {
+  const [mitBasis, zuo] = await Promise.all([
+    db
+      .select({ id: employeeLedger.id, basis: employeeLedger.basis })
+      .from(employeeLedger)
+      .where(and(eq(employeeLedger.workspaceId, ws), eq(employeeLedger.employeeId, employeeId), sql`${employeeLedger.basis} IS NOT NULL`)),
+    db
+      .select({
+        auszahlungId: ledgerZuordnungen.auszahlungId,
+        forderungId: ledgerZuordnungen.forderungId,
+        betragCents: ledgerZuordnungen.betragCents,
+        kind: forderung.kind,
+        quelle: forderung.quelle,
+        description: forderung.description,
+        dealId: forderung.dealRecordId,
+      })
+      .from(ledgerZuordnungen)
+      .innerJoin(employeeLedger, and(eq(employeeLedger.id, ledgerZuordnungen.auszahlungId), eq(employeeLedger.workspaceId, ws)))
+      .innerJoin(forderung, and(eq(forderung.id, ledgerZuordnungen.forderungId), eq(forderung.workspaceId, ws)))
+      .where(and(eq(ledgerZuordnungen.workspaceId, ws), eq(employeeLedger.employeeId, employeeId)))
+      .orderBy(asc(forderung.date), asc(ledgerZuordnungen.createdAt), asc(ledgerZuordnungen.id)),
+  ]);
+  const basis = new Map(mitBasis.map((r) => [r.id, r.basis as LohnBasis]));
+  const zuordnungen = new Map<string, KontoZuordnung[]>();
+  for (const z of zuo) {
+    const liste = zuordnungen.get(z.auszahlungId) ?? [];
+    liste.push({ forderungId: z.forderungId, betragCents: z.betragCents, text: forderungText(z), dealId: z.dealId });
+    zuordnungen.set(z.auszahlungId, liste);
+  }
+  return { basis, zuordnungen };
 }
