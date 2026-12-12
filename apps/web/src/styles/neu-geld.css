@@ -806,6 +806,13 @@
   border-radius: 6px;
 }
 
+/* ── Export und Import (P1b) ─────────────────────────── */
+
+[data-neu] .gs-filter-aktionen {
+  margin-left: auto;
+  align-self: flex-end;
+}
+
 /* ── Ausgabe aufteilen (P1b) ─────────────────────────── */
 
 [data-neu] .gs-anteil-wahl {

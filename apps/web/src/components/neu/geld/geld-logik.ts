@@ -63,6 +63,12 @@ export function bewegungenSuche(f: BewegungFilter): string {
   return q.toString();
 }
 
+/** CSV-Export der gefilterten Bewegungen (gleiche Filter wie die Liste). */
+export function exportAdresse(f: BewegungFilter): string {
+  const q = bewegungenSuche(f);
+  return `/api/v1/geld/bewegungen/export${q ? `?${q}` : ""}`;
+}
+
 /** Kalendertag `tage` vor `tag` (beides JJJJ-MM-TT). */
 export function tageZurueck(tag: string, tage: number): string {
   const d = new Date(`${tag}T12:00:00Z`);

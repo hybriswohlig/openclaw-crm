@@ -31,6 +31,7 @@ import {
 import type { AusgabeAnsicht } from "@/services/ausgabe";
 import {
   ART_FILTER,
+  exportAdresse,
   ART_TEXT,
   betragText,
   bewegungText,
@@ -251,6 +252,16 @@ export function GeldBewegungen({
             Zurücksetzen
           </GlassButton>
         ) : null}
+        <span className="gs-aktionen gs-filter-aktionen">
+          <GlassButton
+            size="sm"
+            variant="ghost"
+            disabled={!datumOk || !!zeitraumFehler}
+            onClick={() => window.location.assign(exportAdresse({ firma, geldort, art, von, bis, person: person || null }))}
+          >
+            Export
+          </GlassButton>
+        </span>
       </div>
 
       {zeitraumFehler ? (

@@ -741,3 +741,11 @@ describe("umbuchungHilfe", () => {
     expect(umbuchungHilfe("abhebung", "Barkasse")).toBe("Geld vom Konto holen und in die Kasse legen.");
   });
 });
+
+describe("exportAdresse (P1b)", () => {
+  it("gleiche Filter wie die Liste, leere fallen weg", async () => {
+    const { exportAdresse } = await import("./geld-logik");
+    expect(exportAdresse({ firma: "k", geldort: null, art: "", von: "2026-12-01", bis: "", person: null })).toBe("/api/v1/geld/bewegungen/export?firma=k&von=2026-12-01");
+    expect(exportAdresse({ firma: null, geldort: null, art: "", von: "", bis: "", person: null })).toBe("/api/v1/geld/bewegungen/export");
+  });
+});
