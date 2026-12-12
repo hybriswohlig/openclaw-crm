@@ -2,13 +2,10 @@
  * Eingaben für `POST /api/v1/deals/[recordId]/lohn`, rein geprüft. Ob Zeile
  * und Person zum Auftrag gehören, prüft die Route danach.
  */
-import type { LohnBasis } from "@/lib/lohn";
+import { MINUTEN_MAX, PAUSCHALE_MAX_CENTS, PAUSCHALE_MIN_CENTS, SATZ_MAX_CENTS, SATZ_MIN_CENTS, type LohnBasis } from "@/lib/lohn";
 
-export const MINUTEN_MAX = 1440;
-export const SATZ_MIN_CENTS = 100;
-export const SATZ_MAX_CENTS = 20_000;
-export const PAUSCHALE_MIN_CENTS = 100;
-export const PAUSCHALE_MAX_CENTS = 200_000;
+// Grenzen stehen in lib/lohn.ts (der Dienst prüft sie auch); hier weiter exportiert.
+export { MINUTEN_MAX, PAUSCHALE_MAX_CENTS, PAUSCHALE_MIN_CENTS, SATZ_MAX_CENTS, SATZ_MIN_CENTS };
 
 export type LohnAktion =
   | { aktion: "buchen"; bestaetigt?: boolean }

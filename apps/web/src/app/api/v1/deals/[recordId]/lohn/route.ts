@@ -55,6 +55,8 @@ function fehlerAntwort(err: unknown): NextResponse {
       return conflict(text);
     case "NICHT_KORRIGIERBAR":
     case "BETRAG_UNGUELTIG":
+    case "AUSSER_RAHMEN":
+    case "NUR_VERRINGERN":
       return badRequest(text);
   }
 }

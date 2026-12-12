@@ -15,7 +15,7 @@ import { berlinDateString } from "@/lib/berlin-date";
 import { zeilen } from "@/lib/db-werte";
 import type { GeldortArt } from "@/lib/geldorte";
 import { centZuDezimal } from "@/lib/kosten-aufteilen";
-import { LohnAltauftrag, lohnRechnen, stundenBetragCents, type LohnBasis } from "@/lib/lohn";
+import { LohnAltauftrag, basisImRahmen, lohnRechnen, stundenBetragCents, type LohnBasis } from "@/lib/lohn";
 import { teamLohnLesen, type TeamLohnZeile } from "./einsatz";
 import type { DbExecutor } from "./einsatz-personen";
 import { vorschussAnwenden, zuordnungenSperren } from "./auszahlung";
@@ -92,7 +92,14 @@ const GRUENDE: ReadonlySet<string> = new Set(["KEINE_ZEITEN", "KEIN_SATZ", "ABWE
 /** `pruefen`-Wert nach „Geprüft, passt“: nichts zu prüfen, und neue Zeiten markieren die Zeile nicht mehr. */
 export const PRUEFEN_OK = "OK";
 
-export type LohnFehlerCode = "NICHT_GEFUNDEN" | "SCHON_STORNIERT" | "NICHT_KORRIGIERBAR" | "BETRAG_UNGUELTIG" | "GEAENDERT";
+export type LohnFehlerCode =
+  | "NICHT_GEFUNDEN"
+  | "SCHON_STORNIERT"
+  | "NICHT_KORRIGIERBAR"
+  | "BETRAG_UNGUELTIG"
+  | "GEAENDERT"
+  | "AUSSER_RAHMEN"
+  | "NUR_VERRINGERN";
 
 /** Text zu `GEAENDERT`: Person oder Firma der Zeile hat sich zwischen Lesen und Sperren geändert. */
 export const LOHN_GEAENDERT_TEXT = "Die Buchung wurde gerade geändert. Bitte noch einmal versuchen.";
@@ -104,6 +111,8 @@ export const LOHN_FEHLER_TEXT: Record<LohnFehlerCode, string> = {
   NICHT_KORRIGIERBAR: "Diese Zeile kannst du so nicht korrigieren. Spritgeld geht nur als Pauschale.",
   BETRAG_UNGUELTIG: "Der neue Betrag muss über 0 liegen. Zum Streichen nimm Stornieren.",
   GEAENDERT: LOHN_GEAENDERT_TEXT,
+  AUSSER_RAHMEN: "Die Rechenbasis liegt außerhalb des Rahmens: Pauschale 1 bis 2000 Euro, Minuten 0 bis 1440, Sätze 1 bis 200 Euro je Stunde.",
+  NUR_VERRINGERN: "Den Altsaldo kannst du nur verringern: der neue Betrag muss unter dem bisherigen liegen. Zum Streichen nimm Stornieren.",
 };
 
 export class LohnFehler extends Error {
@@ -147,6 +156,7 @@ function rechnen(p: TeamLohnZeile, stempelMin: number | null) {
 /** Vom Büro vorgegebene Rechenbasis: Stunden immer `herkunft: manuell`, Betrag über 0, sonst KEIN_SATZ. */
 function festeBasis(vorgabe: LohnBasis): ReturnType<typeof lohnRechnen> {
   const basis = manuelleBasis(vorgabe);
+  if (!basisImRahmen(basis)) throw new LohnFehler("AUSSER_RAHMEN");
   const betragCents = basis.art === "stunden" ? stundenBetragCents(basis) : basis.betragCents;
   if (!Number.isInteger(betragCents) || betragCents <= 0) return { ok: false, grund: "KEIN_SATZ" };
   return { ok: true, betragCents, basis, pruefen: null };
@@ -643,6 +653,8 @@ async function gegenbuchen(
   if (!alt.quelle || !erlaubt.has(alt.quelle)) throw new LohnFehler("NICHT_KORRIGIERBAR");
   if (alt.storniertVonId) throw new LohnFehler("SCHON_STORNIERT");
   if (neu && alt.quelle === "spritgeld" && neu.basis?.art !== "pauschale") throw new LohnFehler("NICHT_KORRIGIERBAR");
+  // Altsaldo nur verringern: ein höherer Betrag schüfe ohne Geldfluss neue Forderung oder neuen Vorschuss.
+  if (neu && alt.quelle === "uebertrag" && neu.betragCents >= zuCent(alt.amount)) throw new LohnFehler("NUR_VERRINGERN");
 
   const gemeinsam = {
     workspaceId: ws,
@@ -739,6 +751,7 @@ export async function lohnKorrigieren(
   ex?: DbExecutor
 ): Promise<{ neuId: string }> {
   const basis = manuelleBasis(neu.basis);
+  if (!basisImRahmen(basis)) throw new LohnFehler("AUSSER_RAHMEN");
   const betragCents = basis.art === "stunden" ? stundenBetragCents(basis) : basis.betragCents;
   if (!Number.isInteger(betragCents) || betragCents <= 0) throw new LohnFehler("BETRAG_UNGUELTIG");
   const neuId = await mitTransaktion(ex, (tx) => gegenbuchen(tx, ws, ledgerId, { betragCents, basis }, LOHN_QUELLEN, opts.notiz ?? null));
@@ -760,7 +773,7 @@ export async function lohnStornieren(
  * Altsaldo (Zeile `quelle` uebertrag, „Altsaldo bis …“) ganz oder teilweise
  * zurücknehmen, etwa weil die Person längst bezahlt war. Gegenzeile mit
  * negativem Betrag (`korrektur`, `ersetzt_id` auf den Übertrag), bei
- * `neuBetragCents` eine Ersatzzeile (`uebertrag`) mit diesem Betrag, sonst
+ * `neuBetragCents` (über 0, unter dem bisherigen Betrag) eine Ersatzzeile (`uebertrag`), sonst
  * Storno. Kein Geldort: es geht kein Geld weg, und die Bewegungen zählen die
  * Gegenzeile nicht (`auszahlungBewegtGeld`: Gegenzeile eines Übertrags).
  * Zuordnungen wandern wie bei der Lohnkorrektur mit, soweit der neue Betrag
@@ -776,10 +789,11 @@ export async function altsaldoKorrigieren(
   opts: { notiz?: string | null } = {},
   ex?: DbExecutor
 ): Promise<{ neuId: string | null }> {
-  if (neuBetragCents !== null && (!Number.isInteger(neuBetragCents) || neuBetragCents <= 0 || neuBetragCents > 1_000_000_000)) {
+  if (neuBetragCents !== null && (!Number.isInteger(neuBetragCents) || neuBetragCents < 0)) {
     throw new LohnFehler("BETRAG_UNGUELTIG");
   }
-  const neu = neuBetragCents === null ? null : { betragCents: neuBetragCents, basis: null };
+  // 0 heißt: ganz weg (Storno); höher als bisher lehnt `gegenbuchen` ab (NUR_VERRINGERN).
+  const neu = neuBetragCents === null || neuBetragCents === 0 ? null : { betragCents: neuBetragCents, basis: null };
   const neuId = await mitTransaktion(ex, (tx) => gegenbuchen(tx, ws, ledgerId, neu, ALTSALDO_QUELLEN, opts.notiz ?? null));
   return { neuId };
 }

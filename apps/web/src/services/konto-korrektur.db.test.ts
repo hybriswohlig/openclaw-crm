@@ -165,7 +165,7 @@ describe.skipIf(!url)("Konto-Korrektur und Altsaldo auf Postgres", { timeout: 20
     await expect(svc.kontoBuchungKorrigieren(ws, gegen, { aktion: "stornieren" }, null, null)).rejects.toMatchObject({ code: "NICHT_KORRIGIERBAR" });
     await expect(svc.kontoBuchungKorrigieren(ws, u, { aktion: "korrigieren" }, null, null)).rejects.toMatchObject({ code: "EINGABE_FEHLT" });
     await expect(svc.kontoBuchungKorrigieren(ws, randomUUID(), { aktion: "stornieren" }, null, null)).rejects.toMatchObject({ code: "NICHT_GEFUNDEN" });
-    await expect(svc.kontoBuchungKorrigieren(ws, u, { aktion: "korrigieren", betragCents: 0 }, null, null)).rejects.toMatchObject({ code: "BETRAG_UNGUELTIG" });
+    await expect(svc.kontoBuchungKorrigieren(ws, u, { aktion: "korrigieren", betragCents: -1 }, null, null)).rejects.toMatchObject({ code: "BETRAG_UNGUELTIG" });
 
     // Lohn: Korrektur mit Rechenbasis; Spritgeld mit Betrag.
     const l = await zeile(olga, "earning", "90.00", "lohn", "Lohn Umzug Y");
@@ -181,5 +181,17 @@ describe.skipIf(!url)("Konto-Korrektur und Altsaldo auf Postgres", { timeout: 20
     const a = await auszahlung.auszahlungBuchen(ws, { employeeId: olga, firmaId: firmaK, betragCents: 3000, datum: "2026-12-15", geldortId: bar }, null);
     await expect(svc.kontoBuchungKorrigieren(ws, a.ledgerId, { aktion: "korrigieren", betragCents: 2000 }, null, null)).rejects.toMatchObject({ code: "NUR_STORNO" });
     expect(await svc.kontoBuchungKorrigieren(ws, a.ledgerId, { aktion: "stornieren" }, null, null)).toEqual({ art: "auszahlung", neuId: null, storniert: 1 });
+  });
+
+  it("Grenzen: Altsaldo nur verringern, 0 heißt stornieren; Spritgeld nur im Rahmen der Route", async () => {
+    const u = await uebertrag(olga, "earning", "60.00");
+    await expect(svc.kontoBuchungKorrigieren(ws, u, { aktion: "korrigieren", betragCents: 6001 }, null, null)).rejects.toMatchObject({ code: "NUR_VERRINGERN" });
+    await expect(svc.kontoBuchungKorrigieren(ws, u, { aktion: "korrigieren", betragCents: 6000 }, null, null)).rejects.toMatchObject({ code: "NUR_VERRINGERN" });
+    const r = await svc.kontoBuchungKorrigieren(ws, u, { aktion: "korrigieren", betragCents: 0 }, null, null);
+    expect(r).toEqual({ art: "altsaldo", neuId: null, storniert: 1 });
+    const s = await zeile(olga, "earning", "15.00", "spritgeld", "Spritgeld Umzug Z");
+    await expect(svc.kontoBuchungKorrigieren(ws, s, { aktion: "korrigieren", betragCents: 2_000_000 }, null, null)).rejects.toMatchObject({ code: "AUSSER_RAHMEN" });
+    const [spritgeld] = await sql`select storniert_von_id from employee_ledger where id = ${s}`;
+    expect(spritgeld.storniert_von_id).toBeNull();
   });
 });

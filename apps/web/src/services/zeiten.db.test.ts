@@ -185,6 +185,10 @@ describe.skipIf(!url)("Zeiten und Lohn nachbuchen auf Postgres", { timeout: 20_0
     const [z] = await lohnZeilen(jana, dealFertig);
     expect(z).toMatchObject({ quelle: "lohn", amount: "107.50" });
     expect(z.basis).toEqual({ art: "stunden", arbeitMin: 300, fahrtMin: 30, satzArbeitCents: 2000, satzFahrtCents: 1500, herkunft: "manuell" });
+    // Außerhalb der Grenzen der Route: abgelehnt, nichts gebucht.
+    await expect(
+      lohn.lohnErneutBuchen(ws, dealFertig, lea, null, { basis: { art: "pauschale", betragCents: 300_000 } })
+    ).rejects.toMatchObject({ code: "AUSSER_RAHMEN" });
     // Schon gebucht: nichts Neues, auch mit anderer Basis.
     expect(await lohn.lohnErneutBuchen(ws, dealFertig, jana, null, { basis: { art: "pauschale", betragCents: 5000 } })).toEqual({
       gebucht: false,
