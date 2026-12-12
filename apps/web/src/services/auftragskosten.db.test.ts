@@ -30,6 +30,7 @@ describe.skipIf(!url)("Personalkosten auf Postgres", { timeout: 20_000 }, () => 
   const firmaK = randomUUID();
   const [deal1, deal2, dealLeer, dealFremd] = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
   const [ali, bea, fremdPerson] = [randomUUID(), randomUUID(), randomUUID()];
+  let uebertragId = "";
   // Heute, damit alles im Zeitraum der Statistik liegt.
   const heute = new Date().toISOString().slice(0, 10);
 
@@ -74,6 +75,8 @@ describe.skipIf(!url)("Personalkosten auf Postgres", { timeout: 20_000 }, () => 
     await sql`insert into expenses (id, workspace_id, date, amount, category, deal_record_id, operating_company_id) values
       (${ausgabe}, ${ws}, ${heute}, '45.00', 'other', ${deal1}, ${firmaK})`;
     const gegen = zeile({ employee: ali, kind: "earning", amount: "-80.00", deal: deal1, quelle: "korrektur" });
+    const ueb = zeile({ employee: ali, kind: "earning", amount: "120.00", quelle: "uebertrag" });
+    uebertragId = ueb.id;
     const zeilen = [
       zeile({ employee: ali, kind: "earning", amount: "100.00", deal: deal1, quelle: "lohn" }),
       zeile({ employee: ali, kind: "earning", amount: "80.00", deal: deal1, quelle: "lohn", storniertVon: gegen.id }),
@@ -86,7 +89,7 @@ describe.skipIf(!url)("Personalkosten auf Postgres", { timeout: 20_000 }, () => 
       zeile({ employee: bea, kind: "earning", amount: "50.00", deal: deal2 }),
       zeile({ employee: bea, kind: "payment", amount: "80.00", deal: deal2 }),
       // Übertrag beim Livegang: Altsaldo als Forderung samt Gegenzeile, ohne Auftrag.
-      zeile({ employee: ali, kind: "earning", amount: "120.00", quelle: "uebertrag" }),
+      ueb,
       zeile({ employee: ali, kind: "earning", amount: "-120.00", quelle: "korrektur" }),
       // Anderer Workspace: zählt nur dort.
       zeile({ employee: fremdPerson, kind: "earning", amount: "999.00", deal: dealFremd, workspace: fremdWs }),
@@ -143,5 +146,21 @@ describe.skipIf(!url)("Personalkosten auf Postgres", { timeout: 20_000 }, () => 
     // Auftrag 1: 100 Lohn + 20 Alt-Erstattung; Auftrag 2: 30 Sachbezug + 50 Lohn; Übertrag +120 −120 = 0.
     expect(k?.employeeCosts).toBeCloseTo(200, 6);
     expect(k?.expenses).toBeCloseTo(45, 6);
+  });
+
+  it("Altsaldo stornieren oder verringern ändert Personalkosten und Gewinn keines Monats (P3)", async () => {
+    const { getCompanyComparison } = await import("./statistics");
+    const vorher = (await getCompanyComparison(ws, "30d")).find((z) => z.companyId === firmaK)!;
+    const { altsaldoKorrigieren } = await import("./lohn");
+    // Teilweise (120 → 50), dann ganz weg: Gegenzeilen und Ersatzzeile hängen am Übertrag.
+    const { neuId } = await altsaldoKorrigieren(ws, uebertragId, 5000, null, { notiz: "längst bezahlt" });
+    await altsaldoKorrigieren(ws, neuId!, null, null);
+    const nachher = (await getCompanyComparison(ws, "30d")).find((z) => z.companyId === firmaK)!;
+    expect(nachher.employeeCosts).toBeCloseTo(vorher.employeeCosts, 6);
+    expect(nachher.margin).toBeCloseTo(vorher.margin, 6);
+    expect(nachher.monthlySeries).toEqual(vorher.monthlySeries);
+    expect(nachher.employeeCosts).toBeCloseTo(200, 6);
+    const [{ n }] = await sql`select count(*)::int as n from employee_ledger where workspace_id = ${ws} and quelle in ('uebertrag', 'korrektur')`;
+    expect(n).toBe(6);
   });
 });
