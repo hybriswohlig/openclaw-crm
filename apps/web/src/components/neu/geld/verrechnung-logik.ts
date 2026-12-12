@@ -49,7 +49,7 @@ export function postenRichtungText(p: Pick<VerrechnungPosten, "art" | "schuldner
   // Beim Storno sind Schuldner und Gläubiger getauscht: für den Satz zurücktauschen.
   const s = n(p.umkehr ? p.glaeubigerFirmaId : p.schuldnerFirmaId);
   const g = n(p.umkehr ? p.schuldnerFirmaId : p.glaeubigerFirmaId);
-  const satz = p.art === "einnahme" ? `Kundengeld für ${g} liegt bei ${s}` : p.art === "ausgleich" ? `${g} zahlte an ${s}` : `${g} zahlte für ${s}`;
+  const satz = p.art === "einnahme" ? `Kundengeld für ${g} liegt bei ${s}` : p.art === "ausgleich" || p.art === "umbuchung" ? `${g} zahlte an ${s}` : `${g} zahlte für ${s}`;
   return p.umkehr ? `Storno: ${satz}` : satz;
 }
 

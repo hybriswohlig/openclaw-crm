@@ -89,6 +89,7 @@ describe("sichtAus und postenRichtungText", () => {
     [posten({ art: "einnahme", schuldnerFirmaId: K, glaeubigerFirmaId: C }), "Kundengeld für Ceylan liegt bei Kottke-Umzüge"],
     [posten({ art: "ausgleich", schuldnerFirmaId: K, glaeubigerFirmaId: C }), "Ceylan zahlte an Kottke-Umzüge"],
     [posten({ art: "ausgleich", umkehr: true, schuldnerFirmaId: C, glaeubigerFirmaId: K }), "Storno: Ceylan zahlte an Kottke-Umzüge"],
+    [posten({ art: "umbuchung", schuldnerFirmaId: C, glaeubigerFirmaId: K }), "Kottke-Umzüge zahlte an Ceylan"],
   ])("%#: %s", (p, text) => {
     expect(postenRichtungText(p, firmen)).toBe(text);
   });

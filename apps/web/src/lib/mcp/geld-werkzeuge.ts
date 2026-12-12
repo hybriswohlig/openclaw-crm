@@ -1284,8 +1284,9 @@ async function firmenverrechnungWerkzeug(ctx: GeldKontext, a: Args) {
     eingerichtet: v.startTag !== null,
     gezaehltAb: v.startTag,
     regel:
-      "Abgeleitet, keine eigene Buchung: Auszahlung, Ausgabe (je Anteil) oder Kundenzahlung, bei der die Firma des Geldorts nicht die Firma des Lohns oder Auftrags ist, minus Umbuchungen der Art firmenausgleich. Nur mit Geldort und ab dem Start. Ausgleich buchen: crm_umbuchung_buchen mit art firmenausgleich.",
+      "Abgeleitet, keine eigene Buchung: Auszahlung, Ausgabe (je Anteil) oder Kundenzahlung, bei der die Firma des Geldorts nicht die Firma des Lohns oder Auftrags ist, und jede Umbuchung zwischen Geldorten verschiedener Firmen (gleich welcher Art). Nur mit Geldort und wie im Bestand ab dem Startdatum des Geldorts; ein Storno folgt seinem Original. Ausgleich buchen: crm_umbuchung_buchen mit art firmenausgleich.",
     stand: v.stand.map(saldo),
+    standHeute: v.standHeute.map(saldo),
     zeitraum: { von: von ?? null, bis: bis ?? null },
     imZeitraum: v.imZeitraum.map(saldo),
     anzahl: v.posten.length,
@@ -1306,7 +1307,6 @@ async function firmenverrechnungWerkzeug(ctx: GeldKontext, a: Args) {
       storniert: p.storniert,
       anteil: p.anteil,
     })),
-    nichtGezaehlt: v.nichtGezaehlt,
   };
 }
 

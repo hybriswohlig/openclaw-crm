@@ -5,30 +5,35 @@
  * Abgeleitet, keine eigene Buchung: Jede Auszahlung, Ausgabe (bei einer
  * aufgeteilten Ausgabe jeder Anteil) oder Kundenzahlung, bei der die Firma des
  * Geldorts nicht die Firma des Lohns oder Auftrags ist, ergibt einen Posten mit
- * Richtung. Umbuchungen der Art `firmenausgleich` (und ihre Stornos) gleichen
- * aus. Saldo je Firmenpaar = Summe der Posten mit Richtung.
+ * Richtung. Jede Umbuchung zwischen Geldorten verschiedener Firmen (gleich
+ * welcher Art, Fixwelle 1 W3) und ihr Storno gleichen aus. Saldo je
+ * Firmenpaar = Summe der Posten mit Richtung.
  *
  * Richtung, immer „wer schuldet wem“:
  * - Auszahlung und Ausgabe: Das Geld der Geldort-Firma bezahlt etwas der
  *   anderen Firma. Die andere Firma schuldet der Geldort-Firma.
  * - Kundenzahlung: Das Geld einer Firma landet in einem Geldort der anderen.
  *   Die Geldort-Firma schuldet der Firma des Auftrags.
- * - Ausgleich von Geldort A nach Geldort B: A hat an B gezahlt. Das zählt wie
- *   „B schuldet A“ und hebt so eine Schuld von A an B auf.
+ * - Umbuchung von Geldort A nach Geldort B verschiedener Firmen: A hat an B
+ *   gezahlt. Das zählt wie „B schuldet A“ und hebt so eine Schuld von A an B auf.
  * Ein negativer Betrag (Storno, Gegenzeile) dreht die Richtung; Original und
  * Storno heben sich auf.
  *
- * Gezählt wird nur ab dem Starttag der Lohnabrechnung (`featureStart`, Datum
- * der Buchung) und nur mit Geldort. Altzeilen ohne Geldort, Zeilen ohne Firma
- * und Zeilen vor dem Start zählen nicht.
+ * Gezählt wird wie im Bestand: nur mit Geldort und nur mit Buchungsdatum ab dem
+ * Startdatum des Geldorts (bei einer Umbuchung ab dem späteren der beiden),
+ * und erst, wenn die Lohnabrechnung gestartet ist (`featureStart`). Ein Storno
+ * folgt seinem Original: Es zählt genau dann, wenn das Original zählt (das
+ * Storno einer Kundenzahlung trägt das Tagesdatum, Fixwelle 1 K1).
  */
 
-export type VerrechnungArt = "auszahlung" | "ausgabe" | "einnahme" | "ausgleich";
+export type VerrechnungArt = "auszahlung" | "ausgabe" | "einnahme" | "ausgleich" | "umbuchung";
 
 export interface VerrechnungOrt {
   id: string;
   firmaId: string;
   name: string;
+  /** Ab diesem Tag zählen Buchungen (wie im Bestand). */
+  startDatum: string;
 }
 
 interface Gemeinsam {
@@ -40,6 +45,8 @@ interface Gemeinsam {
   geldortId: string | null;
   /** Zu dieser Zeile gibt es eine Gegenbuchung. */
   storniert: boolean;
+  /** Nur bei einem Storno: Datum des Originals. Ob das Storno zählt, entscheidet dieses Datum. */
+  originalDatum?: string | null;
 }
 
 export interface VerrechnungAuszahlungRoh extends Gemeinsam {
@@ -78,24 +85,27 @@ export interface VerrechnungEinnahmeRoh extends Gemeinsam {
   dealName: string | null;
 }
 
-export interface VerrechnungAusgleichRoh {
+export interface VerrechnungUmbuchungRoh {
   id: string;
   datum: string;
   /** Immer positiv; ein Storno hat die Orte vertauscht. */
   betragCents: number;
   vonGeldortId: string | null;
   nachGeldortId: string | null;
-  /** Diese Zeile ist das Storno eines Ausgleichs. */
+  /** Art `firmenausgleich` (oder deren Storno): Posten „ausgleich“, sonst „umbuchung“. */
+  istAusgleich: boolean;
+  /** Diese Zeile ist das Storno einer Umbuchung. */
   istStorno: boolean;
   storniert: boolean;
-  notiz: string | null;
+  /** Fertiger Text, etwa „Abhebung: Wechselgeld“ (der Aufrufer kennt die Texte der Arten). */
+  text: string;
 }
 
 export interface VerrechnungRoh {
   auszahlungen: VerrechnungAuszahlungRoh[];
   ausgaben: VerrechnungAusgabeRoh[];
   einnahmen: VerrechnungEinnahmeRoh[];
-  ausgleiche: VerrechnungAusgleichRoh[];
+  umbuchungen: VerrechnungUmbuchungRoh[];
 }
 
 export interface VerrechnungPosten {
@@ -147,11 +157,15 @@ export function postenAus(roh: VerrechnungRoh, orte: readonly VerrechnungOrt[], 
   if (!startTag) return [];
   const ortVon = new Map(orte.map((o) => [o.id, o]));
   const out: VerrechnungPosten[] = [];
-  const zaehlt = (datum: string, betragCents: number) => datum >= startTag && betragCents !== 0;
+  /** Wie der Bestand: ab dem Startdatum des Geldorts; ein Storno nach dem Datum seines Originals. */
+  const zaehlt = (z: { datum: string; originalDatum?: string | null }, betragCents: number, ...orteDerZeile: VerrechnungOrt[]) => {
+    const tag = z.originalDatum ?? z.datum;
+    return betragCents !== 0 && orteDerZeile.every((o) => tag >= o.startDatum);
+  };
 
   for (const z of roh.auszahlungen) {
     const ort = z.geldortId ? ortVon.get(z.geldortId) : undefined;
-    if (!ort || !z.firmaId || ort.firmaId === z.firmaId || !zaehlt(z.datum, z.betragCents)) continue;
+    if (!ort || !z.firmaId || ort.firmaId === z.firmaId || !zaehlt(z, z.betragCents, ort)) continue;
     out.push({
       id: z.id,
       quelleId: z.id,
@@ -172,7 +186,7 @@ export function postenAus(roh: VerrechnungRoh, orte: readonly VerrechnungOrt[], 
 
   for (const a of roh.ausgaben) {
     const ort = a.geldortId ? ortVon.get(a.geldortId) : undefined;
-    if (!ort || !zaehlt(a.datum, a.betragCents)) continue;
+    if (!ort || !zaehlt(a, a.betragCents, ort)) continue;
     if (a.anteile.length === 0) {
       if (!a.firmaId || ort.firmaId === a.firmaId) continue;
       out.push({
@@ -217,7 +231,7 @@ export function postenAus(roh: VerrechnungRoh, orte: readonly VerrechnungOrt[], 
 
   for (const e of roh.einnahmen) {
     const ort = e.geldortId ? ortVon.get(e.geldortId) : undefined;
-    if (!ort || !e.firmaId || ort.firmaId === e.firmaId || !zaehlt(e.datum, e.betragCents)) continue;
+    if (!ort || !e.firmaId || ort.firmaId === e.firmaId || !zaehlt(e, e.betragCents, ort)) continue;
     out.push({
       id: e.id,
       quelleId: e.id,
@@ -237,15 +251,14 @@ export function postenAus(roh: VerrechnungRoh, orte: readonly VerrechnungOrt[], 
     });
   }
 
-  for (const u of roh.ausgleiche) {
+  for (const u of roh.umbuchungen) {
     const von = u.vonGeldortId ? ortVon.get(u.vonGeldortId) : undefined;
     const nach = u.nachGeldortId ? ortVon.get(u.nachGeldortId) : undefined;
-    if (!von || !nach || von.firmaId === nach.firmaId || !zaehlt(u.datum, u.betragCents)) continue;
-    const notiz = u.notiz?.trim();
+    if (!von || !nach || von.firmaId === nach.firmaId || !zaehlt(u, u.betragCents, von, nach)) continue;
     out.push({
       id: u.id,
       quelleId: u.id,
-      art: "ausgleich",
+      art: u.istAusgleich ? "ausgleich" : "umbuchung",
       datum: u.datum,
       // Von hat an Nach gezahlt: wie „Nach schuldet Von“.
       betragCents: Math.abs(u.betragCents),
@@ -254,7 +267,7 @@ export function postenAus(roh: VerrechnungRoh, orte: readonly VerrechnungOrt[], 
       umkehr: u.istStorno,
       geldortId: von.id,
       geldortName: `${von.name} nach ${nach.name}`,
-      text: notiz ? `Ausgleich zwischen den Firmen: ${notiz}` : "Ausgleich zwischen den Firmen",
+      text: u.text,
       dealId: null,
       dealName: null,
       employeeId: null,

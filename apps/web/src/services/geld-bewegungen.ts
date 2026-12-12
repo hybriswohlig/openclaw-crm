@@ -396,7 +396,7 @@ async function ladeRoh(ws: string, f: RohFilter, orte: Map<string, OrtInfo>) {
             employeeName: employees.name,
             beleg: payments.receiptNumber,
             // Gibt es eine Stornozeile zu dieser Zahlung? (eindeutig je Original)
-            storniert: sql<boolean>`exists (select 1 from payments s where s.storno_von_payment_id = ${payments.id} and s.workspace_id = ${ws})`,
+            storniert: sql<boolean>`exists (select 1 from payments s where s.storno_von_payment_id = "payments"."id" and s.workspace_id = ${ws})`,
           })
           .from(payments)
           .leftJoin(employees, and(eq(employees.id, payments.employeeId), eq(employees.workspaceId, ws)))

@@ -67,11 +67,11 @@ describe.skipIf(!url)("Firmenverrechnung auf Postgres", { timeout: 60_000 }, () 
       (${randomUUID()}, ${dK}, ${attrName}, 'Umzug Meier'), (${randomUUID()}, ${dC}, ${attrName}, 'Umzug Yilmaz'),
       (${randomUUID()}, ${firmaK}, ${attrFirmaName}, 'Kottke-Umzüge'), (${randomUUID()}, ${firmaC}, ${attrFirmaName}, 'Ceylan Operations')`;
     await sql`insert into employees (id, workspace_id, name, hourly_rate) values (${person}, ${ws}, 'Mehmet', '20.00')`;
-    o.bankK = (await geldortAnlegen(ws, { firmaId: firmaK, art: "bank", name: "Bankkonto FINOM", startDatum: "2026-01-01" })).id;
-    o.kasseK = (await geldortAnlegen(ws, { firmaId: firmaK, art: "bar", name: "Barkasse Kottke", startDatum: "2026-01-01" })).id;
-    o.kasseC = (await geldortAnlegen(ws, { firmaId: firmaC, art: "bar", name: "Barkasse Ceylan", startDatum: "2026-01-01" })).id;
-    o.privat = (await geldortAnlegen(ws, { firmaId: firmaK, art: "inhaber", name: "Dario privat", startDatum: "2026-01-01" })).id;
-    o.fremd = (await geldortAnlegen(fremdWs, { firmaId: firmaK, art: "bar", name: "Fremde Kasse", startDatum: "2026-01-01" })).id;
+    o.bankK = (await geldortAnlegen(ws, { firmaId: firmaK, art: "bank", name: "Bankkonto FINOM", startDatum: heute })).id;
+    o.kasseK = (await geldortAnlegen(ws, { firmaId: firmaK, art: "bar", name: "Barkasse Kottke", startDatum: heute })).id;
+    o.kasseC = (await geldortAnlegen(ws, { firmaId: firmaC, art: "bar", name: "Barkasse Ceylan", startDatum: heute })).id;
+    o.privat = (await geldortAnlegen(ws, { firmaId: firmaK, art: "inhaber", name: "Dario privat", startDatum: heute })).id;
+    o.fremd = (await geldortAnlegen(fremdWs, { firmaId: firmaK, art: "bar", name: "Fremde Kasse", startDatum: heute })).id;
 
     // 1. Lohn von Ceylan aus der Kasse von Kottke: Ceylan schuldet Kottke 500 €.
     await auszahlungBuchen(ws, { employeeId: person, firmaId: firmaC, betragCents: 50000, datum: heute, geldortId: o.kasseK, notiz: null }, "u1");
@@ -129,13 +129,13 @@ describe.skipIf(!url)("Firmenverrechnung auf Postgres", { timeout: 60_000 }, () 
     await sql.end({ timeout: 5 });
   });
 
-  it("Stand: 500 Lohn + 45 Anteil − 120 Kundengeld − 40 Ausgleich = Ceylan schuldet Kottke 385 €", async () => {
+  it("Stand: 500 Lohn + 45 Anteil − 120 Kundengeld − 40 Ausgleich − 7,77 Umbuchung über Kreuz = Ceylan schuldet Kottke 377,23 €", async () => {
     const v = await ladeFirmenverrechnung(ws);
     expect(v.startTag).toBe(heute);
     expect(v.stand).toEqual([
-      { firmen: [firmaC, firmaK].sort() as [string, string], schuldnerFirmaId: firmaC, glaeubigerFirmaId: firmaK, betragCents: 38500 },
+      { firmen: [firmaC, firmaK].sort() as [string, string], schuldnerFirmaId: firmaC, glaeubigerFirmaId: firmaK, betragCents: 37723 },
     ]);
-    expect(v.saetze).toEqual(["Ceylan Operations schuldet Kottke-Umzüge 385 €"]);
+    expect(v.saetze).toEqual(["Ceylan Operations schuldet Kottke-Umzüge 377,23 €"]);
   });
 
   it("Posten mit Art, Richtung, Geldort und Auftrag oder Person; Stornos stehen mit Umkehr da", async () => {
@@ -153,9 +153,10 @@ describe.skipIf(!url)("Firmenverrechnung auf Postgres", { timeout: 60_000 }, () 
         ["ausgleich", 4000, "K>C", false, false],
         ["ausgleich", 1000, "K>C", false, true],
         ["ausgleich", 1000, "C>K", true, false],
+        ["umbuchung", 777, "K>C", false, false],
       ]),
     );
-    expect(v.posten).toHaveLength(10);
+    expect(v.posten).toHaveLength(11);
     const lohn = v.posten.find((p) => p.art === "auszahlung" && p.betragCents === 50000)!;
     expect(lohn).toMatchObject({ geldortName: "Barkasse Kottke", employeeName: "Mehmet", text: "Auszahlung an Mehmet" });
     const anteil = v.posten.find((p) => p.art === "ausgabe" && p.betragCents === 4500)!;
@@ -164,23 +165,24 @@ describe.skipIf(!url)("Firmenverrechnung auf Postgres", { timeout: 60_000 }, () 
     expect(kunde).toMatchObject({ dealName: "Umzug Yilmaz", text: "Familie Yilmaz", geldortName: "Barkasse Kottke" });
   });
 
-  it("Umbuchung über Kreuz mit anderer Art zählt nicht, steht aber als Hinweis da", async () => {
+  it("W3: Umbuchung über Kreuz mit anderer Art zählt wie ein Ausgleich und steht mit ihrer Art in der Liste", async () => {
     const v = await ladeFirmenverrechnung(ws);
-    expect(v.nichtGezaehlt).toEqual([
-      expect.objectContaining({ betragCents: 777, art: "sonstiges", von: "Barkasse Ceylan", nach: "Barkasse Kottke", datum: heute }),
-    ]);
+    expect(v.posten.find((p) => p.art === "umbuchung")).toMatchObject({ betragCents: 777, text: "Sonstiges: Wechselgeld", geldortName: "Barkasse Ceylan nach Barkasse Kottke" });
+    expect("nichtGezaehlt" in v).toBe(false);
   });
 
   it("Zeitraum: Liste nur im Zeitraum, Stand bis zum Ende des Zeitraums", async () => {
     const spaeter = await ladeFirmenverrechnung(ws, { von: morgen });
     expect(spaeter.posten).toEqual([]);
     expect(spaeter.imZeitraum).toEqual([]);
-    expect(spaeter.stand[0]?.betragCents).toBe(38500);
+    expect(spaeter.stand[0]?.betragCents).toBe(37723);
     const frueher = await ladeFirmenverrechnung(ws, { bis: gestern });
     expect(frueher.posten).toEqual([]);
     expect(frueher.stand).toEqual([]);
+    // K3: der Stand von heute steht immer dabei, auch mit „bis“.
+    expect(frueher.standHeute[0]?.betragCents).toBe(37723);
     const heuteNur = await ladeFirmenverrechnung(ws, { von: heute, bis: heute });
-    expect(heuteNur.imZeitraum[0]).toMatchObject({ schuldnerFirmaId: firmaC, betragCents: 38500 });
+    expect(heuteNur.imZeitraum[0]).toMatchObject({ schuldnerFirmaId: firmaC, betragCents: 37723 });
   });
 
   it("Übersicht nimmt den Stand aus derselben Quelle und nennt die Schuld je Inhaber-Geldort", async () => {
@@ -195,5 +197,117 @@ describe.skipIf(!url)("Firmenverrechnung auf Postgres", { timeout: 60_000 }, () 
     expect(hier.posten.some((p) => p.betragCents === 55500)).toBe(false);
     const dort = await ladeFirmenverrechnung(fremdWs);
     expect(dort.posten.map((p) => [p.art, p.betragCents, p.geldortName])).toEqual([["einnahme", 55500, "Fremde Kasse"]]);
+  });
+});
+
+describe.skipIf(!url)("Firmenverrechnung Fixwelle 1 auf Postgres (W3, K1, K2, K3, K4)", { timeout: 60_000 }, () => {
+  let sql: postgres.Sql;
+  const ws = randomUUID();
+  const [objDeals, objFirmen, attrFirma, attrName, attrFirmaName] = [randomUUID(), randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+  const [firmaK, firmaC] = [randomUUID(), randomUUID()];
+  const [dK, dC] = [randomUUID(), randomUUID()];
+  const heute = berlinDateString();
+  const gestern = tagVerschoben(heute, -1);
+  const morgen = tagVerschoben(heute, 1);
+  const o = { bankK: "", kasseC: "", privat: "", bankCneu: "" };
+  let rvFirmaC = "";
+  const stand = async () => {
+    const v = await ladeFirmenverrechnung(ws);
+    const s = v.standHeute[0];
+    return s ? (s.schuldnerFirmaId === firmaC ? s.betragCents : -s.betragCents) : 0;
+  };
+
+  beforeAll(async () => {
+    sql = postgres(url!, { max: 2, onnotice: () => {} });
+    await sql`insert into workspaces (id, name, slug) values (${ws}, 'Verrechnung-F1', ${`t-${ws}`})`;
+    await sql`insert into objects (id, workspace_id, slug, singular_name, plural_name) values
+      (${objDeals}, ${ws}, 'deals', 'Deal', 'Deals'), (${objFirmen}, ${ws}, 'operating_companies', 'Firma', 'Firmen')`;
+    await sql`insert into attributes (id, object_id, slug, title, type) values
+      (${attrFirma}, ${objDeals}, 'operating_company', 'Firma', 'record_reference'), (${attrName}, ${objDeals}, 'name', 'Name', 'text'),
+      (${attrFirmaName}, ${objFirmen}, 'name', 'Name', 'text')`;
+    await sql`insert into records (id, object_id) values (${firmaK}, ${objFirmen}), (${firmaC}, ${objFirmen}), (${dK}, ${objDeals}), (${dC}, ${objDeals})`;
+    rvFirmaC = randomUUID();
+    await sql`insert into record_values (id, record_id, attribute_id, referenced_record_id) values
+      (${randomUUID()}, ${dK}, ${attrFirma}, ${firmaK}), (${rvFirmaC}, ${dC}, ${attrFirma}, ${firmaC})`;
+    await sql`insert into record_values (id, record_id, attribute_id, text_value) values
+      (${randomUUID()}, ${dK}, ${attrName}, 'Umzug Meier'), (${randomUUID()}, ${dC}, ${attrName}, 'Umzug Yilmaz'),
+      (${randomUUID()}, ${firmaK}, ${attrFirmaName}, 'Kottke-Umzüge'), (${randomUUID()}, ${firmaC}, ${attrFirmaName}, 'Ceylan Operations')`;
+    o.bankK = (await geldortAnlegen(ws, { firmaId: firmaK, art: "bank", name: "Bankkonto FINOM", startDatum: heute })).id;
+    o.kasseC = (await geldortAnlegen(ws, { firmaId: firmaC, art: "bar", name: "Barkasse Ceylan", startDatum: heute })).id;
+    o.privat = (await geldortAnlegen(ws, { firmaId: firmaK, art: "inhaber", name: "Dario privat", startDatum: heute })).id;
+    o.bankCneu = (await geldortAnlegen(ws, { firmaId: firmaC, art: "bank", name: "Neue Bank Ceylan", startDatum: morgen })).id;
+  });
+
+  afterAll(async () => {
+    if (!sql) return;
+    await sql`delete from expense_allocations where workspace_id = ${ws}`;
+    await sql`update expenses set storno_von_expense_id = null where workspace_id = ${ws}`;
+    await sql`delete from expenses where workspace_id = ${ws}`;
+    await sql`update payments set storno_von_payment_id = null where workspace_id = ${ws}`;
+    await sql`delete from payments where workspace_id = ${ws}`;
+    await sql`update geld_umbuchungen set storniert_von_id = null where workspace_id = ${ws}`;
+    await sql`delete from geld_umbuchungen where workspace_id = ${ws}`;
+    await sql`delete from beleg_number_counters where workspace_id = ${ws}`;
+    await sql`delete from geldorte where workspace_id = ${ws}`;
+    await sql`delete from record_values where record_id in ${sql([dK, dC, firmaK, firmaC])}`;
+    await sql`delete from records where id in ${sql([dK, dC, firmaK, firmaC])}`;
+    await sql`delete from workspaces where id = ${ws}`;
+    await sql.end({ timeout: 5 });
+  });
+
+  it("W3: Rückzahlung Barkasse Ceylan an Dario privat und Abhebung FINOM in die Barkasse Ceylan zählen; das Storno hebt die Abhebung auf", async () => {
+    await umbuchungBuchen(ws, { art: "inhaber", datum: heute, betragCents: 2500, vonGeldortId: o.kasseC, nachGeldortId: o.privat, notiz: "Handy" }, "u1");
+    expect(await stand()).toBe(-2500);
+    const ab = await umbuchungBuchen(ws, { art: "abhebung", datum: heute, betragCents: 20000, vonGeldortId: o.bankK, nachGeldortId: o.kasseC }, "u1");
+    expect(await stand()).toBe(17500);
+    await umbuchungStornieren(ws, ab.id, "u1");
+    expect(await stand()).toBe(-2500);
+    const v = await ladeFirmenverrechnung(ws);
+    expect(v.posten.map((p) => [p.art, p.text, p.umkehr]).sort()).toEqual(
+      [
+        ["umbuchung", "Abhebung", false],
+        ["umbuchung", "Abhebung", true],
+        ["umbuchung", "Inhaber: Handy", false],
+      ].sort(),
+    );
+  });
+
+  it("K1: Storno einer Kundenzahlung von vor dem Start (Storno mit Tagesdatum) erzeugt keinen Posten", async () => {
+    const z = randomUUID();
+    await sql`insert into payments (id, workspace_id, deal_record_id, operating_company_id, date, amount, payer, geldort_id) values
+      (${z}, ${ws}, ${dC}, ${firmaC}, ${gestern}, '120.00', 'Familie Yilmaz', ${o.bankK})`;
+    const vorher = await stand();
+    // Storno wie der Dienst es schreibt (Tagesdatum, gleicher Geldort, Verweis aufs Original).
+    await sql`insert into payments (id, workspace_id, deal_record_id, operating_company_id, date, amount, payer, geldort_id, storno_von_payment_id, quelle) values
+      (${randomUUID()}, ${ws}, ${dC}, ${firmaC}, ${heute}, '-120.00', 'Familie Yilmaz', ${o.bankK}, ${z}, 'storno')`;
+    expect(await stand()).toBe(vorher);
+    expect((await ladeFirmenverrechnung(ws)).posten.some((p) => p.art === "einnahme")).toBe(false);
+  });
+
+  it("K2: Startdatum je Geldort wie im Bestand (Ausgabe vor dem Start des Geldorts zählt nicht)", async () => {
+    const vorher = await stand();
+    await ausgabeBuchen(ws, { betragCents: 999, kategorie: "office", datum: heute, geldortId: o.bankCneu, firmaId: firmaK, dealId: null, beschreibung: "vor Start" }, "u1");
+    expect(await stand()).toBe(vorher);
+    await ausgabeBuchen(ws, { betragCents: 1000, kategorie: "office", datum: morgen, geldortId: o.bankCneu, firmaId: firmaK, dealId: null, beschreibung: "ab Start" }, "u1");
+    expect(await stand()).toBe(vorher - 1000);
+  });
+
+  it("K3: „bis“ in der Vergangenheit: Stand leer, Stand heute bleibt", async () => {
+    const v = await ladeFirmenverrechnung(ws, { bis: gestern });
+    expect(v.stand).toEqual([]);
+    expect(v.standHeute.length).toBe(1);
+  });
+
+  it("K4: Firmenwechsel des Auftrags ändert den Anteil einer aufgeteilten Ausgabe, nicht die direkte Ausgabe mit gespeicherter Firma", async () => {
+    const vorher = await stand();
+    await ausgabeBuchen(ws, { betragCents: 3000, kategorie: "fuel", datum: heute, geldortId: o.bankK, firmaId: null, dealId: dC, beschreibung: "Tanken" }, "u1");
+    await ausgabeBuchen(
+      ws,
+      { betragCents: 2000, kategorie: "truck_rental", datum: heute, geldortId: o.bankK, firmaId: firmaK, dealId: null, anteile: [{ dealId: dK, betragCents: 1000 }, { dealId: dC, betragCents: 1000 }] },
+      "u1",
+    );
+    expect(await stand()).toBe(vorher + 4000);
+    await sql`update record_values set referenced_record_id = ${firmaK} where id = ${rvFirmaC}`;
+    expect(await stand()).toBe(vorher + 3000);
   });
 });

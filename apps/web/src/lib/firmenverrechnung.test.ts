@@ -3,14 +3,28 @@ import { postenAus, saldenAus, saldoSatz, wirkungCents, type VerrechnungRoh } fr
 
 const K = "firma-k";
 const C = "firma-c";
-const orte = [
-  { id: "bank-k", firmaId: K, name: "Bankkonto FINOM" },
-  { id: "kasse-k", firmaId: K, name: "Barkasse Kottke" },
-  { id: "kasse-c", firmaId: C, name: "Barkasse Ceylan" },
-  { id: "bank-c", firmaId: C, name: "Bank Ceylan" },
-];
 const START = "2026-12-12";
-const leer: VerrechnungRoh = { auszahlungen: [], ausgaben: [], einnahmen: [], ausgleiche: [] };
+const orte = [
+  { id: "bank-k", firmaId: K, name: "Bankkonto FINOM", startDatum: START },
+  { id: "kasse-k", firmaId: K, name: "Barkasse Kottke", startDatum: START },
+  { id: "kasse-c", firmaId: C, name: "Barkasse Ceylan", startDatum: START },
+  { id: "bank-c", firmaId: C, name: "Bank Ceylan", startDatum: START },
+  { id: "privat", firmaId: K, name: "Dario privat", startDatum: START },
+  { id: "bank-c-neu", firmaId: C, name: "Neue Bank Ceylan", startDatum: "2027-02-01" },
+];
+const leer: VerrechnungRoh = { auszahlungen: [], ausgaben: [], einnahmen: [], umbuchungen: [] };
+const umbuchung = (x: Partial<VerrechnungRoh["umbuchungen"][number]> = {}) => ({
+  id: "u",
+  datum: START,
+  betragCents: 100,
+  vonGeldortId: "kasse-c",
+  nachGeldortId: "bank-k",
+  istAusgleich: true,
+  istStorno: false,
+  storniert: false,
+  text: "Ausgleich zwischen den Firmen",
+  ...x,
+});
 const name = (id: string) => (id === K ? "Kottke" : "Ceylan");
 const euro = (c: number) => `${(c / 100).toFixed(2).replace(".", ",")} €`;
 
@@ -132,20 +146,62 @@ describe("postenAus", () => {
 
   it("Ausgleich von Ceylan an Kottke senkt die Schuld von Ceylan; sein Storno hebt das wieder auf", () => {
     const schuld = auszahlung({ betragCents: 50000 });
-    const ausgleich = { id: "u1", datum: START, betragCents: 34000, vonGeldortId: "bank-c", nachGeldortId: "bank-k", istStorno: false, storniert: false, notiz: "Dezember" };
-    const mit = postenAus({ ...leer, auszahlungen: [schuld], ausgleiche: [ausgleich] }, orte, START);
+    const ausgleich = umbuchung({ id: "u1", betragCents: 34000, vonGeldortId: "bank-c", nachGeldortId: "bank-k", text: "Ausgleich zwischen den Firmen: Dezember" });
+    const mit = postenAus({ ...leer, auszahlungen: [schuld], umbuchungen: [ausgleich] }, orte, START);
     expect(mit.find((p) => p.id === "u1")).toMatchObject({ art: "ausgleich", schuldnerFirmaId: K, glaeubigerFirmaId: C, text: "Ausgleich zwischen den Firmen: Dezember", geldortName: "Bank Ceylan nach Bankkonto FINOM" });
     expect(saldenAus(mit)).toEqual([{ firmen: [C, K], schuldnerFirmaId: C, glaeubigerFirmaId: K, betragCents: 16000 }]);
 
-    const storno = { ...ausgleich, id: "u2", vonGeldortId: "bank-k", nachGeldortId: "bank-c", istStorno: true, notiz: null };
-    const danach = postenAus({ ...leer, auszahlungen: [schuld], ausgleiche: [{ ...ausgleich, storniert: true }, storno] }, orte, START);
+    const storno = { ...ausgleich, id: "u2", vonGeldortId: "bank-k", nachGeldortId: "bank-c", istStorno: true, text: "Ausgleich zwischen den Firmen: Dezember" };
+    const danach = postenAus({ ...leer, auszahlungen: [schuld], umbuchungen: [{ ...ausgleich, storniert: true }, storno] }, orte, START);
     expect(danach.find((p) => p.id === "u2")?.umkehr).toBe(true);
     expect(saldenAus(danach)[0]).toMatchObject({ schuldnerFirmaId: C, betragCents: 50000 });
   });
 
-  it("Ausgleich innerhalb einer Firma oder mit nur einem Geldort zählt nicht", () => {
-    const u = { id: "u", datum: START, betragCents: 100, istStorno: false, storniert: false, notiz: null };
-    expect(postenAus({ ...leer, ausgleiche: [{ ...u, vonGeldortId: "bank-k", nachGeldortId: "kasse-k" }, { ...u, id: "v", vonGeldortId: "bank-k", nachGeldortId: null }] }, orte, START)).toEqual([]);
+  it("Umbuchung innerhalb einer Firma oder mit nur einem Geldort zählt nicht", () => {
+    expect(postenAus({ ...leer, umbuchungen: [umbuchung({ vonGeldortId: "bank-k", nachGeldortId: "kasse-k" }), umbuchung({ id: "v", vonGeldortId: "bank-k", nachGeldortId: null })] }, orte, START)).toEqual([]);
+  });
+
+  it("W3: jede Umbuchung über Kreuz zählt wie ein Ausgleich, mit ihrer Art als Posten „umbuchung“", () => {
+    // Rückzahlung Barkasse Ceylan an Dario privat (Kottke): Ceylan hat gezahlt, Kottke schuldet Ceylan.
+    const rueck = umbuchung({ id: "r", betragCents: 2500, vonGeldortId: "kasse-c", nachGeldortId: "privat", istAusgleich: false, text: "Inhaber: Handy" });
+    // Abhebung FINOM (Kottke) in die Barkasse Ceylan: Ceylan hält Geld von Kottke.
+    const ab = umbuchung({ id: "a", betragCents: 20000, vonGeldortId: "bank-k", nachGeldortId: "kasse-c", istAusgleich: false, text: "Abhebung" });
+    const abStorno = umbuchung({ id: "s", betragCents: 20000, vonGeldortId: "kasse-c", nachGeldortId: "bank-k", istAusgleich: false, istStorno: true, text: "Abhebung" });
+    const p = postenAus({ ...leer, umbuchungen: [rueck, { ...ab, storniert: true }, abStorno] }, orte, START);
+    expect(p.find((x) => x.id === "r")).toMatchObject({ art: "umbuchung", schuldnerFirmaId: K, glaeubigerFirmaId: C, text: "Inhaber: Handy" });
+    expect(p.find((x) => x.id === "a")).toMatchObject({ art: "umbuchung", schuldnerFirmaId: C, glaeubigerFirmaId: K });
+    expect(p.find((x) => x.id === "s")).toMatchObject({ umkehr: true, schuldnerFirmaId: K, glaeubigerFirmaId: C });
+    expect(saldenAus(p)[0]).toMatchObject({ schuldnerFirmaId: K, betragCents: 2500 });
+  });
+
+  it("K2: Startdatum je Geldort wie im Bestand; bei einer Umbuchung das spätere der beiden", () => {
+    const vorher = auszahlung({ id: "x", geldortId: "bank-c-neu", firmaId: K, datum: "2027-01-15" });
+    const danach = auszahlung({ id: "y", geldortId: "bank-c-neu", firmaId: K, datum: "2027-02-01" });
+    const u = umbuchung({ id: "z", vonGeldortId: "bank-k", nachGeldortId: "bank-c-neu", datum: "2027-01-20" });
+    expect(postenAus({ ...leer, auszahlungen: [vorher, danach], umbuchungen: [u] }, orte, START).map((p) => p.id)).toEqual(["y"]);
+  });
+
+  it("K1: ein Storno folgt seinem Original (Original vor dem Start: Storno zählt nicht, auch mit späterem Datum)", () => {
+    const einnahme = (x: Partial<VerrechnungRoh["einnahmen"][number]>) => ({
+      id: "z",
+      datum: START,
+      betragCents: 12000,
+      geldortId: "kasse-k",
+      firmaId: C,
+      text: "Bar",
+      dealId: null,
+      dealName: null,
+      storniert: false,
+      ...x,
+    });
+    const altOriginal = einnahme({ id: "o", datum: "2026-12-10", storniert: true });
+    const stornoHeute = einnahme({ id: "s", datum: "2026-12-14", betragCents: -12000, originalDatum: "2026-12-10" });
+    expect(postenAus({ ...leer, einnahmen: [altOriginal, stornoHeute] }, orte, START)).toEqual([]);
+    const neuOriginal = einnahme({ id: "o2", datum: "2026-12-13", storniert: true });
+    const stornoNeu = einnahme({ id: "s2", datum: "2026-12-14", betragCents: -12000, originalDatum: "2026-12-13" });
+    const p = postenAus({ ...leer, einnahmen: [neuOriginal, stornoNeu] }, orte, START);
+    expect(p).toHaveLength(2);
+    expect(saldenAus(p)[0].betragCents).toBe(0);
   });
 
   it("sortiert nach Datum absteigend", () => {
@@ -161,7 +217,7 @@ describe("saldenAus, wirkungCents, saldoSatz", () => {
         auszahlungen: [auszahlung({ betragCents: 50000 })],
         ausgaben: [],
         einnahmen: [{ id: "z", datum: START, betragCents: 12000, geldortId: "kasse-k", firmaId: C, text: "Bar", dealId: null, dealName: null, storniert: false }],
-        ausgleiche: [{ id: "u", datum: START, betragCents: 4000, vonGeldortId: "kasse-c", nachGeldortId: "bank-k", istStorno: false, storniert: false, notiz: null }],
+        umbuchungen: [umbuchung({ betragCents: 4000 })],
       },
       orte,
       START,

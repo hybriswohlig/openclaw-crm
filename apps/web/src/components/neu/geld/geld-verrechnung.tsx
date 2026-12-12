@@ -18,12 +18,8 @@ const ART: Record<VerrechnungArt, string> = {
   ausgabe: "Ausgabe",
   einnahme: "Kundengeld",
   ausgleich: "Ausgleich",
+  umbuchung: "Umbuchung",
 };
-
-function datumLang(tag: string): string {
-  const [j, m, d] = tag.split("-");
-  return `${d}.${m}.${j}`;
-}
 
 function wirkungText(cents: number): string {
   return cents > 0 ? `+${euroText(cents)}` : cents < 0 ? `−${euroText(-cents)}` : euroText(0);
@@ -146,23 +142,36 @@ function Stand({ daten, onAusgleich }: { daten: FirmenverrechnungAnsicht; onAusg
   const [a, b] = daten.firmen;
   const paare: FirmenSaldo[] = daten.stand.length > 0 ? daten.stand : [{ firmen: [a.id, b.id], schuldnerFirmaId: null, glaeubigerFirmaId: null, betragCents: 0 }];
   const offen = paare.some((s) => s.betragCents > 0);
+  // „Ausgleich buchen“ nimmt immer den Stand von heute (K3), auch wenn oben ein Stichtag gewählt ist.
+  const heuteOffen = daten.standHeute.filter((s) => s.betragCents > 0);
+  const satz = (s: FirmenSaldo) => standText(s, daten.firmen).replace(/ €$/, "\u00a0€");
   return (
     <div className="gs-stand" data-ton={offen ? "gold" : undefined}>
       <span className="gs-kennzahl-titel">{daten.bis ? `Stand am ${tagKurz(daten.bis)}` : "Stand heute"}</span>
       {paare.map((s) => (
         <div key={s.firmen.join("|")} className="gs-stand-zeile">
           {/* Betrag und € bleiben zusammen (kein Umbruch vor dem Zeichen). */}
-          <b className="gs-stand-satz">{standText(s, daten.firmen).replace(/ €$/, "\u00a0€")}</b>
-          {s.betragCents > 0 ? (
+          <b className="gs-stand-satz">{satz(s)}</b>
+          {!daten.bis && s.betragCents > 0 ? (
             <GlassButton size="sm" onClick={() => onAusgleich(s)}>
               Ausgleich buchen
             </GlassButton>
           ) : null}
         </div>
       ))}
+      {daten.bis
+        ? heuteOffen.map((s) => (
+            <div key={`heute-${s.firmen.join("|")}`} className="gs-stand-zeile">
+              <span className="gs-kennzahl-hinweis">Heute: {satz(s)}</span>
+              <GlassButton size="sm" onClick={() => onAusgleich(s)}>
+                Ausgleich buchen
+              </GlassButton>
+            </div>
+          ))
+        : null}
       <span className="gs-kennzahl-hinweis">
-        Gezählt ab dem Start der Lohnabrechnung am {datumLang(daten.startTag!)}: Auszahlungen, Ausgaben und Kundengeld, bei denen der Geldort einer
-        anderen Firma gehört, abzüglich Ausgleich zwischen den Firmen. Buchungen ohne Geldort zählen nicht.
+        Gezählt wie im Bestand, ab dem Startdatum des jeweiligen Geldorts: Auszahlungen, Ausgaben und Kundengeld, bei denen der Geldort einer
+        anderen Firma gehört, und jede Umbuchung zwischen Geldorten verschiedener Firmen. Buchungen ohne Geldort zählen nicht.
       </span>
     </div>
   );
@@ -202,24 +211,6 @@ function Liste({ daten, gefiltert }: { daten: FirmenverrechnungAnsicht; gefilter
           </ul>
         </>
       )}
-      {daten.nichtGezaehlt.length > 0 ? (
-        <div className="gs-hinweis" role="note">
-          <p>
-            {daten.nichtGezaehlt.length === 1
-              ? "Eine Umbuchung zwischen den Firmen hat nicht die Art „Ausgleich zwischen den Firmen“ und zählt hier nicht:"
-              : `${daten.nichtGezaehlt.length} Umbuchungen zwischen den Firmen haben nicht die Art „Ausgleich zwischen den Firmen“ und zählen hier nicht:`}
-          </p>
-          <ul className="gs-hinweis-liste">
-            {daten.nichtGezaehlt.map((u) => (
-              <li key={u.id}>
-                {tagKurz(u.datum)}: {euroText(u.betragCents)} von {u.von} nach {u.nach}
-                {u.notiz ? ` (${u.notiz})` : ""}
-              </li>
-            ))}
-          </ul>
-          <p>War das ein Ausgleich, storniere die Umbuchung unter Bewegungen und buch sie mit der richtigen Art neu.</p>
-        </div>
-      ) : null}
     </>
   );
 }
