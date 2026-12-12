@@ -6,6 +6,7 @@ import { employees } from "./employees";
 import { employeeLedger } from "./employee-ledger";
 import { expenses, payments } from "./financial";
 import type { GeldortArt, UmbuchungArt } from "@/lib/geldorte";
+import type { AboRhythmus } from "@/lib/abo-vorlagen";
 
 // ─── Geldorte (Migration 0073) ────────────────────────────────────────────────
 // Orte, an denen Geld einer Firma liegt: Bank, PayPal, Bargeld, Person usw.
@@ -168,5 +169,76 @@ export const geldImportZeilen = pgTable(
   (t) => [
     uniqueIndex("geld_import_zeilen_pruefsumme_uq").on(t.workspaceId, t.pruefsumme),
     check("geld_import_zeilen_art_check", sql`${t.art} IN ('einnahme','ausgabe','auszahlung','umbuchung')`),
+  ]
+);
+
+// ─── Abo-Vorlagen (Migration 0076) ────────────────────────────────────────────
+// Wiederkehrende Ausgaben als Vorlage. Gebucht wird nie automatisch: das Büro
+// bucht eine fällige Vorlage als Ausgabe (`expenses.vorlage_id`, `vorlage_zeitraum`).
+
+export const ausgabeVorlagen = pgTable(
+  "ausgabe_vorlagen",
+  {
+    id: text("id").primaryKey().$defaultFn(() => crypto.randomUUID()),
+    workspaceId: text("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    betragCents: integer("betrag_cents").notNull(),
+    /** Wert aus `expense_category`. */
+    kategorie: text("kategorie").notNull(),
+    geldortId: text("geldort_id")
+      .notNull()
+      .references(() => geldorte.id, { onDelete: "restrict" }),
+    /** Firma der Ausgabe (die zahlende Firma im Dialog). */
+    operatingCompanyId: text("operating_company_id")
+      .notNull()
+      .references(() => records.id, { onDelete: "restrict" }),
+    /** monatlich, jaehrlich (CHECK `ausgabe_vorlagen_rhythmus_check`). */
+    rhythmus: text("rhythmus").$type<AboRhythmus>().notNull(),
+    /** Tag im Monat 1 bis 31 (kürzere Monate: letzter Tag). */
+    tag: integer("tag").notNull(),
+    /** Nur jährlich: Monat 1 bis 12. */
+    monat: integer("monat"),
+    notiz: text("notiz"),
+    aktiv: boolean("aktiv").notNull().default(true),
+    createdBy: text("created_by"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("ausgabe_vorlagen_workspace_idx").on(t.workspaceId),
+    check("ausgabe_vorlagen_betrag_check", sql`${t.betragCents} > 0`),
+    check("ausgabe_vorlagen_rhythmus_check", sql`${t.rhythmus} IN ('monatlich','jaehrlich')`),
+    check("ausgabe_vorlagen_tag_check", sql`${t.tag} BETWEEN 1 AND 31`),
+    check(
+      "ausgabe_vorlagen_monat_check",
+      sql`(${t.rhythmus} = 'monatlich' AND ${t.monat} IS NULL) OR (${t.rhythmus} = 'jaehrlich' AND ${t.monat} BETWEEN 1 AND 12)`
+    ),
+  ]
+);
+
+/** „Diesmal überspringen“ je Vorlage und Zeitraum; zurücknehmen setzt `zurueckgenommenAm`. */
+export const ausgabeVorlagenUebersprungen = pgTable(
+  "ausgabe_vorlagen_uebersprungen",
+  {
+    id: text("id").primaryKey().$defaultFn(() => crypto.randomUUID()),
+    workspaceId: text("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    vorlageId: text("vorlage_id")
+      .notNull()
+      .references(() => ausgabeVorlagen.id, { onDelete: "restrict" }),
+    /** „2026-12“ oder „2026“. */
+    zeitraum: text("zeitraum").notNull(),
+    createdBy: text("created_by"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    zurueckgenommenAm: timestamp("zurueckgenommen_am", { withTimezone: true }),
+  },
+  (t) => [
+    uniqueIndex("ausgabe_vorlagen_uebersprungen_uq")
+      .on(t.vorlageId, t.zeitraum)
+      .where(sql`${t.zurueckgenommenAm} IS NULL`),
+    check("ausgabe_vorlagen_uebersprungen_zeitraum_check", sql`${t.zeitraum} ~ '^[0-9]{4}(-[0-9]{2})?$'`),
   ]
 );

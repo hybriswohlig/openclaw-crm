@@ -284,6 +284,10 @@ export const expenses = pgTable(
     stornoVonExpenseId: text("storno_von_expense_id").references((): AnyPgColumn => expenses.id, {
       onDelete: "restrict",
     }),
+    /** Abo-Vorlage, aus der diese Ausgabe gebucht wurde (Migration 0076; FK im SQL). */
+    vorlageId: text("vorlage_id"),
+    /** Zeitraum der Vorlage, für den gebucht wurde: „2026-12“ (monatlich) oder „2026“ (jährlich). */
+    vorlageZeitraum: text("vorlage_zeitraum"),
     createdAt: timestamp("created_at").notNull().defaultNow(),
     updatedAt: timestamp("updated_at").notNull().defaultNow(),
   },
@@ -297,6 +301,7 @@ export const expenses = pgTable(
     index("expenses_category_idx").on(table.category),
     index("expenses_paying_company_idx").on(table.payingOperatingCompanyId),
     index("expenses_company_idx").on(table.operatingCompanyId),
+    index("expenses_vorlage_idx").on(table.vorlageId, table.vorlageZeitraum).where(sql`${table.vorlageId} IS NOT NULL`),
     uniqueIndex("expenses_receipt_number_uniq").on(
       table.workspaceId,
       table.receiptNumber

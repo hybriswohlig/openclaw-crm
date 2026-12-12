@@ -463,6 +463,13 @@
       "when": 1797206400000,
       "tag": "0075_ausgaben_aufteilung",
       "breakpoints": true
+    },
+    {
+      "idx": 76,
+      "version": "7",
+      "when": 1797292800000,
+      "tag": "0076_abo_vorlagen",
+      "breakpoints": true
     }
   ]
 }

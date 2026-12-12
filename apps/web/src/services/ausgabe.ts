@@ -20,7 +20,8 @@
  */
 import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { db } from "@/db";
-import { attributes, expenseAllocations, expenses, objects, recordValues, records } from "@/db/schema";
+import { attributes, ausgabeVorlagen, expenseAllocations, expenses, objects, recordValues, records } from "@/db/schema";
+import { zeitraumGueltig } from "@/lib/abo-vorlagen";
 import { ANTEIL_FEHLER_TEXT, pruefeAnteile, stornoAnteile, type Anteil, type AnteilFehler } from "@/lib/ausgabe-anteile";
 import { EXPENSE_CATEGORIES, type ExpenseTaxTreatment } from "@/lib/expense-categories";
 import { centZuDezimal } from "@/lib/kosten-aufteilen";
@@ -44,7 +45,11 @@ export type AusgabeFehlerCode =
   | "NICHT_GEFUNDEN"
   | "SCHON_STORNIERT"
   | "IST_STORNO"
-  | "AUSLAGE";
+  | "AUSLAGE"
+  | "VORLAGE_UNBEKANNT"
+  | "VORLAGE_INAKTIV"
+  | "VORLAGE_ZEITRAUM"
+  | "VORLAGE_SCHON_GEBUCHT";
 
 export const AUSGABE_FEHLER_TEXT: Record<AusgabeFehlerCode, string> = {
   ...ANTEIL_FEHLER_TEXT,
@@ -59,11 +64,19 @@ export const AUSGABE_FEHLER_TEXT: Record<AusgabeFehlerCode, string> = {
   SCHON_STORNIERT: "Diese Ausgabe ist schon storniert.",
   IST_STORNO: "Ein Storno lässt sich nicht stornieren.",
   AUSLAGE: "Diese Ausgabe hat ein Mitarbeiter privat ausgelegt. Bitte über sein Konto korrigieren.",
+  VORLAGE_UNBEKANNT: "Dieses Abo gibt es nicht.",
+  VORLAGE_INAKTIV: "Dieses Abo ist ausgeschaltet. Schalte es in den Einstellungen wieder ein oder buch die Ausgabe ohne Abo.",
+  VORLAGE_ZEITRAUM: "Der Zeitraum passt nicht zum Abo (monatlich JJJJ-MM, jährlich JJJJ).",
+  VORLAGE_SCHON_GEBUCHT: "Für diesen Zeitraum ist das Abo schon gebucht. Eine zweite Zahlung buchst du als normale Ausgabe.",
 };
 
 /** 409 für Zustände, sonst 400. */
 export const AUSGABE_FEHLER_STATUS = (code: AusgabeFehlerCode): 400 | 404 | 409 =>
-  code === "NICHT_GEFUNDEN" ? 404 : code === "SCHON_STORNIERT" || code === "IST_STORNO" || code === "AUSLAGE" ? 409 : 400;
+  code === "NICHT_GEFUNDEN"
+    ? 404
+    : code === "SCHON_STORNIERT" || code === "IST_STORNO" || code === "AUSLAGE" || code === "VORLAGE_INAKTIV" || code === "VORLAGE_SCHON_GEBUCHT"
+      ? 409
+      : 400;
 
 export class AusgabeFehler extends Error {
   readonly code: AusgabeFehlerCode;
@@ -101,6 +114,12 @@ export interface AusgabeBuchenEingabe {
   beleg?: string | null;
   /** Steuer; ohne Angabe der Standard der Kategorie. */
   steuer?: ExpenseTaxTreatment | null;
+  /**
+   * Gebucht aus einer Abo-Vorlage (P4) für diesen Zeitraum („2026-12“ oder
+   * „2026“). Die Vorlage muss im Workspace liegen, eingeschaltet sein, und für
+   * den Zeitraum darf es noch keine nicht stornierte Ausgabe aus ihr geben.
+   */
+  vorlage?: { id: string; zeitraum: string } | null;
 }
 
 export interface AusgabeGebucht {
@@ -172,6 +191,7 @@ export async function ausgabeBuchen(ws: string, e: AusgabeBuchenEingabe, _userId
   if (fehler) throw new AusgabeFehler(fehler);
   const lauf = async (tx: DbExecutor): Promise<AusgabeGebucht> => {
     await startPruefen(ws, tx);
+    if (e.vorlage) await vorlageFuerBuchungPruefen(tx, ws, e.vorlage);
     const anteile: Anteil[] = e.anteile && e.anteile.length > 0 ? e.anteile.map((a) => ({ dealId: a.dealId, betragCents: a.betragCents })) : [];
     const dealIds = e.dealId ? [e.dealId] : anteile.map((a) => a.dealId);
     const lebend = await lebendeAuftraege(tx, ws, dealIds);
@@ -212,6 +232,8 @@ export async function ausgabeBuchen(ws: string, e: AusgabeBuchenEingabe, _userId
         deductiblePercent: steuer === "teilweise" ? (kat.defaultPercent ?? 70) : null,
         isTaxDeductible: steuer !== "nicht",
         receiptNumber: belegnummer,
+        vorlageId: e.vorlage?.id ?? null,
+        vorlageZeitraum: e.vorlage?.zeitraum ?? null,
       })
       .returning({ id: expenses.id });
 
@@ -224,6 +246,37 @@ export async function ausgabeBuchen(ws: string, e: AusgabeBuchenEingabe, _userId
     return { id: zeile.id, belegnummer, anteile, steuer };
   };
   return ex ? lauf(ex) : db.transaction((tx) => lauf(tx));
+}
+
+/**
+ * Abo-Vorlage vor dem Buchen (P4): sperrt die Zeile der Vorlage (zwei gleiche
+ * Klicks warten aufeinander), prüft Workspace, eingeschaltet, Zeitraum zum
+ * Rhythmus und dass es für den Zeitraum noch keine nicht stornierte Ausgabe
+ * aus ihr gibt. Wirft `AusgabeFehler`.
+ */
+export async function vorlageFuerBuchungPruefen(tx: DbExecutor, ws: string, v: { id: string; zeitraum: string }): Promise<void> {
+  const [vorlage] = await tx
+    .select({ id: ausgabeVorlagen.id, rhythmus: ausgabeVorlagen.rhythmus, aktiv: ausgabeVorlagen.aktiv })
+    .from(ausgabeVorlagen)
+    .where(and(eq(ausgabeVorlagen.id, v.id), eq(ausgabeVorlagen.workspaceId, ws)))
+    .for("update")
+    .limit(1);
+  if (!vorlage) throw new AusgabeFehler("VORLAGE_UNBEKANNT");
+  if (!vorlage.aktiv) throw new AusgabeFehler("VORLAGE_INAKTIV");
+  if (!zeitraumGueltig(vorlage.rhythmus, v.zeitraum)) throw new AusgabeFehler("VORLAGE_ZEITRAUM");
+  const [schon] = await tx
+    .select({ id: expenses.id })
+    .from(expenses)
+    .where(
+      and(
+        eq(expenses.workspaceId, ws),
+        eq(expenses.vorlageId, v.id),
+        eq(expenses.vorlageZeitraum, v.zeitraum),
+        sql`not exists (select 1 from expenses s where s.storno_von_expense_id = "expenses"."id" and s.workspace_id = ${ws})`,
+      ),
+    )
+    .limit(1);
+  if (schon) throw new AusgabeFehler("VORLAGE_SCHON_GEBUCHT");
 }
 
 /** Summe der Anteile = Betrag und kein eigener Auftrag; sonst Fehler (die Transaktion rollt zurück). */
