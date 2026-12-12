@@ -17,6 +17,7 @@ CREATE TABLE IF NOT EXISTS "ausgabe_vorlagen" (
   "monat" integer,
   "notiz" text,
   "aktiv" boolean NOT NULL DEFAULT true,
+  "gilt_ab" date NOT NULL DEFAULT CURRENT_DATE,
   "created_by" text,
   "created_at" timestamptz NOT NULL DEFAULT now(),
   "updated_at" timestamptz NOT NULL DEFAULT now(),
@@ -27,6 +28,9 @@ CREATE TABLE IF NOT EXISTS "ausgabe_vorlagen" (
 );
 --> statement-breakpoint
 CREATE INDEX IF NOT EXISTS "ausgabe_vorlagen_workspace_idx" ON "ausgabe_vorlagen" ("workspace_id");
+--> statement-breakpoint
+-- Erste Fälligkeit frühestens ab diesem Tag (Fixwelle 1); auch für eine Datenbank mit der ersten Fassung dieser Migration.
+ALTER TABLE "ausgabe_vorlagen" ADD COLUMN IF NOT EXISTS "gilt_ab" date NOT NULL DEFAULT CURRENT_DATE;
 --> statement-breakpoint
 
 CREATE TABLE IF NOT EXISTS "ausgabe_vorlagen_uebersprungen" (

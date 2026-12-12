@@ -47,6 +47,8 @@ describe.skipIf(!url)("Geld-Werkzeuge P4: Firmenverrechnung und Abos", { timeout
   const [aboSoft, aboVers, aboTel] = [randomUUID(), randomUUID(), randomUUID()];
   const heute = new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Berlin" }).format(new Date());
   const monat = heute.slice(0, 7);
+  // Fällig heute (die Lohnabrechnung startet in diesem Test heute; frühere Fälligkeiten wären nie offen).
+  const tagHeute = Number(heute.slice(8, 10));
   const eigeneIds = [ws, firmaK, firmaC, dealC, privat, kasseK, bankC, aboSoft, aboVers];
 
   async function abdruck(): Promise<Record<string, string>> {
@@ -84,7 +86,7 @@ describe.skipIf(!url)("Geld-Werkzeuge P4: Firmenverrechnung und Abos", { timeout
     await sql`insert into payments (id, workspace_id, deal_record_id, operating_company_id, date, amount, payer, geldort_id) values
       (${randomUUID()}, ${ws}, ${dealC}, ${firmaC}, ${heute}, '120.00', 'Familie Yilmaz', ${kasseK})`;
     await sql`insert into ausgabe_vorlagen (id, workspace_id, name, betrag_cents, kategorie, geldort_id, operating_company_id, rhythmus, tag) values
-      (${aboSoft}, ${ws}, 'Software', 4900, 'office', ${privat}, ${firmaK}, 'monatlich', 1)`;
+      (${aboSoft}, ${ws}, 'Software', 4900, 'office', ${privat}, ${firmaK}, 'monatlich', ${tagHeute})`;
     await sql`insert into ausgabe_vorlagen (id, workspace_id, name, betrag_cents, kategorie, geldort_id, operating_company_id, rhythmus, tag, monat, aktiv) values
       (${aboVers}, ${ws}, 'Versicherung', 30000, 'insurance', ${bankC}, ${firmaC}, 'jaehrlich', 1, 1, false)`;
     w = await import("./geld-werkzeuge");
@@ -138,7 +140,7 @@ describe.skipIf(!url)("Geld-Werkzeuge P4: Firmenverrechnung und Abos", { timeout
     const vorher = await abdruck();
     const v = await aufruf("crm_abo_buchen", { vorlage: "Software", betragCents: 5100 });
     expect(await abdruck()).toEqual(vorher);
-    expect(v).toMatchObject({ vorschau: true, zeitraum: monat, betragCents: 5100, datum: `${monat}-01`, abo: { name: "Software" } });
+    expect(v).toMatchObject({ vorschau: true, zeitraum: monat, betragCents: 5100, datum: heute, abo: { name: "Software" } });
     expect(v.geldortBestand).toEqual({ vorherCents: 0, danachCents: -5100 });
     expect(v.warnungen).toEqual(["Der Betrag weicht vom Abo ab (Abo: 4900 Cent)."]);
     expect(v.angelegt.ausgaben?.length).toBe(1);
@@ -161,9 +163,9 @@ describe.skipIf(!url)("Geld-Werkzeuge P4: Firmenverrechnung und Abos", { timeout
 
   it("gleiche Ausgabe ohne Abo am selben Tag: Warnung, Buchen nur mit trotzDublette; ausgeschaltetes Abo per Name nicht", async () => {
     await sql`insert into ausgabe_vorlagen (id, workspace_id, name, betrag_cents, kategorie, geldort_id, operating_company_id, rhythmus, tag) values
-      (${aboTel}, ${ws}, 'Telefon', 2000, 'phone_internet', ${kasseK}, ${firmaK}, 'monatlich', 1)`;
+      (${aboTel}, ${ws}, 'Telefon', 2000, 'phone_internet', ${kasseK}, ${firmaK}, 'monatlich', ${tagHeute})`;
     await sql`insert into expenses (id, workspace_id, operating_company_id, geldort_id, date, amount, category) values
-      (${randomUUID()}, ${ws}, ${firmaK}, ${kasseK}, ${`${monat}-01`}, '20.00', 'phone_internet')`;
+      (${randomUUID()}, ${ws}, ${firmaK}, ${kasseK}, ${heute}, '20.00', 'phone_internet')`;
     const v = await aufruf("crm_abo_buchen", { vorlage: "Telefon" });
     expect(v.warnungen.join(" ")).toContain("mögliche Dublette");
     const f = await fehlerVon(aufruf("crm_abo_buchen", { vorlage: "Telefon", dryRun: false }));

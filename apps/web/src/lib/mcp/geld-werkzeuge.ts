@@ -1343,6 +1343,7 @@ async function abosFaelligWerkzeug(ctx: GeldKontext, a: Args) {
             geldort: { id: v.geldortId, name: v.geldortName, aktiv: v.geldortAktiv },
             firma: { id: v.firmaId, name: v.firmaName },
             rhythmus: v.rhythmusText,
+            faelligAb: v.giltAb,
             aktiv: v.aktiv,
             notiz: v.notiz,
           })),

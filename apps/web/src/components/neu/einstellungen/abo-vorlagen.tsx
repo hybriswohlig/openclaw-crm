@@ -5,6 +5,7 @@ import { GlassButton } from "@/components/glassyui/glass-button";
 import { GlassInput } from "@/components/glassyui/glass-input";
 import { apiAufruf, jsonAufruf } from "@/components/neu/akte/api";
 import { euroText } from "@/lib/anzeige";
+import { berlinDateString } from "@/lib/berlin-date";
 import { ABO_RHYTHMUS_TEXT, ABO_RHYTHMEN, type AboRhythmus } from "@/lib/abo-vorlagen";
 import { EXPENSE_CATEGORIES } from "@/lib/expense-categories";
 import type { AboVorlageAnsicht, FaelligesAboAnsicht } from "@/services/abo-vorlagen";
@@ -80,7 +81,7 @@ export function AboEinstellungen({ orte, firmen }: { orte: GeldortEinstellung[];
               {offen === "neu" ? (
                 <AboFormular
                   idBasis="abo-neu"
-                  start={aboEntwurfNeu(orte)}
+                  start={aboEntwurfNeu(orte, berlinDateString())}
                   orte={orte}
                   firmen={firmen}
                   knopf="Abo anlegen"
@@ -125,7 +126,16 @@ function AboZeile({
   onGespeichert: () => Promise<void>;
 }) {
   const s = useSpeichern(onGespeichert);
-  const zusatz = [v.kategorieText, v.rhythmusText, `aus ${v.geldortName}${v.geldortAktiv ? "" : " (stillgelegt)"}`, v.firmaName, v.notiz].filter(Boolean).join(" · ");
+  const [j, m, d] = v.giltAb.split("-");
+  const zusatz = [
+    v.kategorieText,
+    `${v.rhythmusText}, fällig ab ${d}.${m}.${j}`,
+    `aus ${v.geldortName}${v.geldortAktiv ? "" : " (stillgelegt)"}`,
+    `Kosten bei ${v.firmaName}`,
+    v.notiz,
+  ]
+    .filter(Boolean)
+    .join(" · ");
 
   function schalten(aktiv: boolean) {
     void s.speichern(() => apiAufruf("/api/v1/geld/abos", jsonAufruf("POST", { aktion: "aendern", id: v.id, aktiv })), aktiv ? "Abo eingeschaltet." : "Abo ausgeschaltet.");
@@ -332,6 +342,20 @@ function AboFormular({
             </select>
           </div>
         ) : null}
+        <div className="einst-feld">
+          <GlassInput
+            label="Fällig ab"
+            type="date"
+            value={e.giltAb}
+            onChange={setz("giltAb")}
+            disabled={s.laeuft}
+            aria-invalid={ungueltig("giltAb")}
+            aria-describedby={id("giltab-hilfe")}
+          />
+          <span className="einst-satz" id={id("giltab-hilfe")}>
+            Erste Rechnung, die hier gebucht werden soll. Frühere Zeiträume stehen nie in „Fällige Abos“.
+          </span>
+        </div>
         <div className="einst-feld">
           <GlassInput label="Notiz (optional)" maxLength={500} value={e.notiz} onChange={setz("notiz")} disabled={s.laeuft} aria-invalid={ungueltig("notiz")} />
         </div>

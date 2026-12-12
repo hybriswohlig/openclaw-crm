@@ -19,6 +19,9 @@ describe("Migration 0076 Abo-Vorlagen", () => {
     expect(sql).toContain('"geldort_id" text NOT NULL REFERENCES "geldorte"("id") ON DELETE RESTRICT');
     expect(sql).toContain(`CHECK ("rhythmus" IN ('monatlich','jaehrlich'))`);
     expect(sql).toContain('CHECK ("tag" BETWEEN 1 AND 31)');
+    // Fixwelle 1 W1/K6: erste Fälligkeit frühestens ab diesem Tag; auch für eine Datenbank mit der ersten Fassung von 0076.
+    expect(sql).toContain('"gilt_ab" date NOT NULL DEFAULT CURRENT_DATE');
+    expect(sql).toContain('ALTER TABLE "ausgabe_vorlagen" ADD COLUMN IF NOT EXISTS "gilt_ab" date NOT NULL DEFAULT CURRENT_DATE');
     expect(sql).toContain('CREATE TABLE IF NOT EXISTS "ausgabe_vorlagen_uebersprungen"');
     expect(sql).toContain('CREATE UNIQUE INDEX IF NOT EXISTS "ausgabe_vorlagen_uebersprungen_uq"');
     expect(sql).toContain('WHERE "zurueckgenommen_am" IS NULL');

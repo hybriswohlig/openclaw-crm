@@ -32,6 +32,7 @@ import {
   vorlageAnlegen,
   vorlagenLesen,
 } from "./abo-vorlagen";
+import { naechsterZeitraum } from "@/lib/abo-vorlagen";
 import { AusgabeFehler, ausgabeBuchen, ausgabeStornieren } from "./ausgabe";
 import { geldortAendern, geldortAnlegen } from "./geldorte";
 
@@ -58,6 +59,8 @@ describe.skipIf(!url)("Abo-Vorlagen auf Postgres", { timeout: 60_000 }, () => {
   const [firmaK, firmaC] = [randomUUID(), randomUUID()];
   const heute = berlinDateString();
   const monat = heute.slice(0, 7);
+  // Fällig heute: so ist der laufende Monat sofort in der Liste (die Lohnabrechnung startet in diesem Test heute).
+  const tagHeute = Number(heute.slice(8, 10));
   const o = { privat: "", bankC: "", alt: "", fremd: "" };
   const basis = () => ({
     name: "Software",
@@ -66,10 +69,11 @@ describe.skipIf(!url)("Abo-Vorlagen auf Postgres", { timeout: 60_000 }, () => {
     geldortId: o.privat,
     firmaId: firmaK,
     rhythmus: "monatlich" as const,
-    tag: 1,
+    tag: tagHeute,
     monat: null,
     notiz: "Monatsabo",
     aktiv: true,
+    giltAb: heute,
   });
 
   beforeAll(async () => {
@@ -109,7 +113,7 @@ describe.skipIf(!url)("Abo-Vorlagen auf Postgres", { timeout: 60_000 }, () => {
     expect(await code(vorlageAnlegen(ws, { ...basis(), firmaId: randomUUID() }, "u1"))).toBe("FIRMA_UNBEKANNT");
     const v = await vorlageAnlegen(ws, basis(), "u1");
     const [liste] = await vorlagenLesen(ws);
-    expect(liste).toMatchObject({ id: v.id, name: "Software", geldortName: "Dario privat", firmaName: "Kottke-Umzüge", rhythmusText: "monatlich am 1.", kategorieText: "Bürobedarf" });
+    expect(liste).toMatchObject({ id: v.id, name: "Software", geldortName: "Dario privat", firmaName: "Kottke-Umzüge", rhythmusText: `monatlich am ${tagHeute}.`, kategorieText: "Bürobedarf", giltAb: heute });
     expect(await vorlagenLesen(fremdWs)).toEqual([]);
   });
 
@@ -122,7 +126,7 @@ describe.skipIf(!url)("Abo-Vorlagen auf Postgres", { timeout: 60_000 }, () => {
     const [z] = await sql`select amount::text, vorlage_id, vorlage_zeitraum, geldort_id, operating_company_id, category, description, date::text from expenses where id = ${r.id}`;
     expect(z).toMatchObject({ amount: "51.00", vorlage_id: v.id, vorlage_zeitraum: monat, geldort_id: o.privat, operating_company_id: firmaK, category: "office" });
     expect(z.description).toContain("Software");
-    expect(z.date).toBe(`${monat}-01`);
+    expect(z.date).toBe(heute);
     expect(await faelligeAbos(ws)).toEqual([]);
     expect(await code(aboBuchen(ws, { vorlageId: v.id }, "u1"))).toBe("VORLAGE_SCHON_GEBUCHT");
   });
@@ -164,11 +168,12 @@ describe.skipIf(!url)("Abo-Vorlagen auf Postgres", { timeout: 60_000 }, () => {
   it("ändern: ganze Vorlage wird neu geprüft, jährlich braucht den Monat; andere Firma geht", async () => {
     const [v] = await vorlagenLesen(ws);
     expect(await code(vorlageAendern(ws, v.id, { rhythmus: "jaehrlich" }))).toBe("EINGABE");
-    const neu = await vorlageAendern(ws, v.id, { rhythmus: "jaehrlich", monat: 3, tag: 15, geldortId: o.bankC, firmaId: firmaC, betragCents: 12000 });
-    expect(neu).toMatchObject({ rhythmus: "jaehrlich", monat: 3, tag: 15, geldortId: o.bankC, firmaId: firmaC, betragCents: 12000 });
+    const monatHeute = Number(heute.slice(5, 7));
+    const neu = await vorlageAendern(ws, v.id, { rhythmus: "jaehrlich", monat: monatHeute, tag: tagHeute, geldortId: o.bankC, firmaId: firmaC, betragCents: 12000 });
+    expect(neu).toMatchObject({ rhythmus: "jaehrlich", monat: monatHeute, tag: tagHeute, geldortId: o.bankC, firmaId: firmaC, betragCents: 12000, giltAb: heute });
     expect(await code(vorlageAendern(ws, randomUUID(), { aktiv: false }))).toBe("NICHT_GEFUNDEN");
     const [f] = await faelligeAbos(ws);
-    expect(f).toMatchObject({ zeitraum: heute.slice(0, 4), faelligAm: `${heute.slice(0, 4)}-03-15`, firmaName: "Ceylan Operations" });
+    expect(f).toMatchObject({ zeitraum: heute.slice(0, 4), faelligAm: heute, firmaName: "Ceylan Operations" });
   });
 
   it("Vorschau in einer Transaktion schreibt nichts", async () => {
@@ -182,5 +187,41 @@ describe.skipIf(!url)("Abo-Vorlagen auf Postgres", { timeout: 60_000 }, () => {
       }),
     ).rejects.toThrow("zurück");
     expect(await zaehlen()).toBe(vorher);
+  });
+
+  it("W1: ein verpasster Monat bleibt stehen, je Zeitraum eine Zeile; Buchen des späteren erledigt nur diesen", async () => {
+    const v = await vorlageAnlegen(ws, { ...basis(), name: "Telefon" }, "u1");
+    const d = new Date(`${heute}T12:00:00Z`);
+    d.setUTCDate(d.getUTCDate() + 40);
+    const spaeter = d.toISOString().slice(0, 10);
+    const naechster = naechsterZeitraum("monatlich", monat);
+    const meine = async () => (await faelligeAbos(ws, { heute: spaeter })).filter((x) => x.vorlageId === v.id).map((x) => x.zeitraum);
+    expect(await meine()).toEqual([monat, naechster]);
+    await aboBuchen(ws, { vorlageId: v.id, zeitraum: naechster }, "u1");
+    expect(await meine()).toEqual([monat]);
+  });
+
+  it("K6: eine neue Vorlage ist nicht rückwirkend fällig (Fälligkeitstag vor „fällig ab“)", async () => {
+    const tag = tagHeute === 1 ? 28 : tagHeute - 1;
+    const v = await vorlageAnlegen(ws, { ...basis(), name: "Neu", tag, giltAb: null }, "u1");
+    expect((await vorlagenLesen(ws)).find((x) => x.id === v.id)?.giltAb).toBe(heute);
+    expect((await faelligeAbos(ws)).filter((x) => x.vorlageId === v.id)).toEqual([]);
+  });
+
+  it("K7: nach dem Wechsel auf jährlich ist ein gebuchter Monat kein offenes Jahr; Buchen des Jahres wird abgelehnt", async () => {
+    const v = await vorlageAnlegen(ws, { ...basis(), name: "Wechsel" }, "u1");
+    await aboBuchen(ws, { vorlageId: v.id, zeitraum: monat }, "u1");
+    await vorlageAendern(ws, v.id, { rhythmus: "jaehrlich", monat: Number(heute.slice(5, 7)) });
+    expect((await faelligeAbos(ws)).filter((x) => x.vorlageId === v.id)).toEqual([]);
+    expect(await code(aboBuchen(ws, { vorlageId: v.id, zeitraum: heute.slice(0, 4) }, "u1"))).toBe("VORLAGE_SCHON_GEBUCHT");
+  });
+
+  it("K11: zwei gleichzeitige Buchungen desselben Abos und Zeitraums: genau eine gelingt, die andere VORLAGE_SCHON_GEBUCHT", async () => {
+    const v = await vorlageAnlegen(ws, { ...basis(), name: "Gleichzeitig" }, "u1");
+    const r = await Promise.allSettled([aboBuchen(ws, { vorlageId: v.id, zeitraum: monat }, "u1"), aboBuchen(ws, { vorlageId: v.id, zeitraum: monat }, "u2")]);
+    expect(r.filter((x) => x.status === "fulfilled")).toHaveLength(1);
+    const abgelehnt = r.find((x) => x.status === "rejected") as PromiseRejectedResult;
+    expect((abgelehnt.reason as AusgabeFehler).code).toBe("VORLAGE_SCHON_GEBUCHT");
+    expect(Number((await sql`select count(*)::int as n from expenses where vorlage_id = ${v.id}`)[0].n)).toBe(1);
   });
 });

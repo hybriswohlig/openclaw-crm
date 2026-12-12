@@ -22,14 +22,15 @@ const entwurf = (x: Partial<AboEntwurf> = {}): AboEntwurf => ({
   tag: "1",
   monat: "",
   notiz: "",
+  giltAb: "2026-12-12",
   ...x,
 });
 
 describe("aboEntwurfNeu", () => {
   it("nimmt den ersten aktiven Inhaber-Geldort, sonst den ersten aktiven, und dessen Firma", () => {
-    expect(aboEntwurfNeu([ort("alt", "k", "inhaber", false), ort("bank", "k", "bank"), ort("privat", "k", "inhaber")])).toMatchObject({ geldortId: "privat", firmaId: "k", rhythmus: "monatlich", tag: "1" });
-    expect(aboEntwurfNeu([ort("p", "c", "person"), ort("bar", "c", "bar")])).toMatchObject({ geldortId: "bar", firmaId: "c" });
-    expect(aboEntwurfNeu([])).toMatchObject({ geldortId: "", firmaId: "" });
+    expect(aboEntwurfNeu([ort("alt", "k", "inhaber", false), ort("bank", "k", "bank"), ort("privat", "k", "inhaber")], "2026-12-12")).toMatchObject({ geldortId: "privat", firmaId: "k", rhythmus: "monatlich", tag: "1", giltAb: "2026-12-12" });
+    expect(aboEntwurfNeu([ort("p", "c", "person"), ort("bar", "c", "bar")], "2026-12-12")).toMatchObject({ geldortId: "bar", firmaId: "c" });
+    expect(aboEntwurfNeu([], "2026-12-12")).toMatchObject({ geldortId: "", firmaId: "" });
   });
 });
 
@@ -37,7 +38,7 @@ describe("aboKoerper", () => {
   it("monatlich: Cent, Tag als Zahl, Monat null", () => {
     expect(aboKoerper(entwurf())).toEqual({
       ok: true,
-      wert: { name: "Software", betragCents: 4900, kategorie: "office", geldortId: "privat", firmaId: "k", rhythmus: "monatlich", tag: 1, monat: null, notiz: null, aktiv: true },
+      wert: { name: "Software", betragCents: 4900, kategorie: "office", geldortId: "privat", firmaId: "k", rhythmus: "monatlich", tag: 1, monat: null, notiz: null, aktiv: true, giltAb: "2026-12-12" },
     });
   });
   it("jährlich mit Monat", () => {
@@ -51,6 +52,7 @@ describe("aboKoerper", () => {
     [{ tag: "x" }, "tag", "Der Tag muss zwischen 1 und 31 liegen."],
     [{ rhythmus: "jaehrlich" as const, monat: "" }, "monat", "Bei jährlich fehlt der Monat (1 bis 12)."],
     [{ geldortId: "" }, "geldortId", "Bitte wähle den Geldort, aus dem das Abo bezahlt wird."],
+    [{ giltAb: "12.12.2026" }, "giltAb", "„Fällig ab“ muss ein Datum sein."],
   ] as [Partial<AboEntwurf>, string, string][])("Fehler %o", (x, feld, fehler) => {
     expect(aboKoerper(entwurf(x))).toEqual({ ok: false, feld, fehler });
   });
@@ -69,10 +71,12 @@ describe("aboAenderung", () => {
     monat: null,
     notiz: null,
     aktiv: true,
+    giltAb: "2026-12-12",
   };
   it("nur geänderte Felder; unverändert ist leer", () => {
     expect(aboAenderung(v, aboEntwurfAus(v))).toEqual({ ok: true, wert: {} });
     expect(aboAenderung(v, { ...aboEntwurfAus(v), betrag: "59,00", tag: "5" })).toEqual({ ok: true, wert: { betragCents: 5900, tag: 5 } });
+    expect(aboAenderung(v, { ...aboEntwurfAus(v), giltAb: "2026-12-01" })).toEqual({ ok: true, wert: { giltAb: "2026-12-01" } });
   });
   it("Rhythmus jährlich nimmt den Monat mit", () => {
     expect(aboAenderung(v, { ...aboEntwurfAus(v), rhythmus: "jaehrlich", monat: "1" })).toEqual({ ok: true, wert: { rhythmus: "jaehrlich", monat: 1 } });

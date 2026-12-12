@@ -202,6 +202,8 @@ export const ausgabeVorlagen = pgTable(
     monat: integer("monat"),
     notiz: text("notiz"),
     aktiv: boolean("aktiv").notNull().default(true),
+    /** Erste Fälligkeit frühestens an diesem Tag (Fixwelle 1). */
+    giltAb: date("gilt_ab").notNull().default(sql`CURRENT_DATE`),
     createdBy: text("created_by"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),

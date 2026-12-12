@@ -20,6 +20,8 @@ export interface AboEntwurf {
   /** Nur jährlich, „1“ bis „12“. */
   monat: string;
   notiz: string;
+  /** „Fällig ab“: erste Fälligkeit frühestens an diesem Tag (JJJJ-MM-TT). */
+  giltAb: string;
 }
 
 export type AboFeld = keyof AboEntwurf;
@@ -28,6 +30,7 @@ const BETRAG_UNLESBAR = "Den Betrag kann ich nicht lesen. Bitte mit Komma schrei
 
 /** Welches Feld eine Meldung von `pruefeAboVorlage` meint (für die Markierung im Formular). */
 const FELD_ZU_TEXT: [RegExp, AboFeld][] = [
+  [/Fällig ab/, "giltAb"],
   [/Namen|Name/, "name"],
   [/Betrag/, "betrag"],
   [/Kategorie/, "kategorie"],
@@ -44,10 +47,10 @@ function feldAus(fehler: string): AboFeld {
 }
 
 /** Neues Abo: Geldort zuerst „Inhaber privat“ (Abos zahlt oft der Inhaber), sonst der erste aktive. */
-export function aboEntwurfNeu(orte: readonly GeldortEinstellung[]): AboEntwurf {
+export function aboEntwurfNeu(orte: readonly GeldortEinstellung[], heute: string): AboEntwurf {
   const aktiv = orte.filter((o) => o.aktiv && o.art !== "person");
   const ort = aktiv.find((o) => o.art === "inhaber") ?? aktiv[0];
-  return { name: "", betrag: "", kategorie: "office", geldortId: ort?.id ?? "", firmaId: ort?.operatingCompanyId ?? "", rhythmus: "monatlich", tag: "1", monat: "", notiz: "" };
+  return { name: "", betrag: "", kategorie: "office", geldortId: ort?.id ?? "", firmaId: ort?.operatingCompanyId ?? "", rhythmus: "monatlich", tag: "1", monat: "", notiz: "", giltAb: heute };
 }
 
 export function aboEntwurfAus(v: AboVorlageKern): AboEntwurf {
@@ -61,6 +64,7 @@ export function aboEntwurfAus(v: AboVorlageKern): AboEntwurf {
     tag: String(v.tag),
     monat: v.monat ? String(v.monat) : "",
     notiz: v.notiz ?? "",
+    giltAb: v.giltAb,
   };
 }
 
@@ -81,6 +85,7 @@ export function aboKoerper(e: AboEntwurf): { ok: true; wert: AboVorlageEingabe }
     monat: e.rhythmus === "jaehrlich" ? (e.monat ? ganzeZahl(e.monat) : null) : null,
     notiz: e.notiz,
     aktiv: true,
+    giltAb: e.giltAb,
   });
   return g.ok ? g : { ok: false, feld: feldAus(g.fehler), fehler: g.fehler };
 }
@@ -91,7 +96,7 @@ export function aboAenderung(v: AboVorlageKern, e: AboEntwurf): { ok: true; wert
   if (!g.ok) return g;
   const neu = g.wert;
   const out: Partial<AboVorlageEingabe> = {};
-  const schluessel = ["name", "betragCents", "kategorie", "geldortId", "firmaId", "rhythmus", "tag", "monat", "notiz"] as const;
+  const schluessel = ["name", "betragCents", "kategorie", "geldortId", "firmaId", "rhythmus", "tag", "monat", "notiz", "giltAb"] as const;
   for (const k of schluessel) {
     if (neu[k] !== v[k]) (out as Record<string, unknown>)[k] = neu[k];
   }

@@ -16,6 +16,7 @@ import {
   aboZeitraum,
   faelligeAus,
   faelligAm,
+  offeneZeitraeume,
   pruefeAboVorlage,
   rhythmusText,
   zeitraumGueltig,
@@ -28,7 +29,7 @@ import { berlinDateString } from "@/lib/berlin-date";
 import { EXPENSE_CATEGORIES, type ExpenseTaxTreatment } from "@/lib/expense-categories";
 import { ausgabeBuchen, type AusgabeGebucht } from "./ausgabe";
 import type { DbExecutor } from "./einsatz-personen";
-import { ladeFirmen } from "./geldorte";
+import { featureStart, ladeFirmen } from "./geldorte";
 
 export type AboFehlerCode =
   | "EINGABE"
@@ -88,6 +89,7 @@ function kern(z: Zeile): AboVorlageKern {
     monat: z.monat,
     notiz: z.notiz,
     aktiv: z.aktiv,
+    giltAb: z.giltAb,
   };
 }
 
@@ -172,6 +174,7 @@ export async function vorlageAnlegen(ws: string, e: unknown, userId: string | nu
       monat: g.wert.monat,
       notiz: g.wert.notiz,
       aktiv: g.wert.aktiv,
+      giltAb: g.wert.giltAb ?? berlinDateString(),
       createdBy: userId,
     })
     .returning();
@@ -204,6 +207,7 @@ export async function vorlageAendern(ws: string, id: string, patch: unknown, ex:
       monat: ganz.wert.monat,
       notiz: ganz.wert.notiz,
       aktiv: ganz.wert.aktiv,
+      giltAb: ganz.wert.giltAb ?? alt.giltAb,
       updatedAt: new Date(),
     })
     .where(and(eq(ausgabeVorlagen.id, id), eq(ausgabeVorlagen.workspaceId, ws)))
@@ -211,24 +215,18 @@ export async function vorlageAendern(ws: string, id: string, patch: unknown, ex:
   return kern(z);
 }
 
-/**
- * Fällige Abos am Tag `heute` (Standard: heute in Berlin): eingeschaltete
- * Vorlagen ohne nicht stornierte Ausgabe und ohne „überspringen“ im laufenden
- * Zeitraum.
- */
-export async function faelligeAbos(ws: string, opt: { heute?: string } = {}, ex: DbExecutor = db): Promise<FaelligesAboAnsicht[]> {
-  const heute = opt.heute ?? berlinDateString();
-  const zeilen = (await zeilenLesen(ws, ex)).filter((z) => z.aktiv);
-  if (zeilen.length === 0) return [];
-  const ids = zeilen.map((z) => z.id);
-  const [gebucht, uebersprungen, n] = await Promise.all([
+/** Gebuchte (nicht stornierte) und übersprungene Zeiträume je Vorlage. */
+async function erledigteZeitraeume(ws: string, ids: readonly string[], ex: DbExecutor): Promise<Map<string, string[]>> {
+  const out = new Map<string, string[]>();
+  if (ids.length === 0) return out;
+  const [gebucht, uebersprungen] = await Promise.all([
     ex
       .select({ id: expenses.vorlageId, zeitraum: expenses.vorlageZeitraum })
       .from(expenses)
       .where(
         and(
           eq(expenses.workspaceId, ws),
-          inArray(expenses.vorlageId, ids),
+          inArray(expenses.vorlageId, [...ids]),
           isNotNull(expenses.vorlageZeitraum),
           sql`not exists (select 1 from expenses s where s.storno_von_expense_id = "expenses"."id" and s.workspace_id = ${ws})`,
         ),
@@ -239,17 +237,34 @@ export async function faelligeAbos(ws: string, opt: { heute?: string } = {}, ex:
       .where(
         and(
           eq(ausgabeVorlagenUebersprungen.workspaceId, ws),
-          inArray(ausgabeVorlagenUebersprungen.vorlageId, ids),
+          inArray(ausgabeVorlagenUebersprungen.vorlageId, [...ids]),
           isNull(ausgabeVorlagenUebersprungen.zurueckgenommenAm),
         ),
       ),
-    namen(ws, ex),
   ]);
-  return faelligeAus(
-    zeilen.map(kern),
-    { gebucht: new Set(gebucht.map((g) => `${g.id}|${g.zeitraum}`)), uebersprungen: new Set(uebersprungen.map((u) => `${u.id}|${u.zeitraum}`)) },
-    heute,
-  ).map((f) => ({
+  for (const r of [...gebucht, ...uebersprungen]) {
+    if (!r.id || !r.zeitraum) continue;
+    out.set(r.id, [...(out.get(r.id) ?? []), r.zeitraum]);
+  }
+  return out;
+}
+
+async function startTagVon(ws: string, ex: DbExecutor): Promise<string | null> {
+  const start = await featureStart(ws, ex);
+  return start ? berlinDateString(start) : null;
+}
+
+/**
+ * Fällige Abos am Tag `heute` (Standard: heute in Berlin): je eingeschalteter
+ * Vorlage jeder offene Zeitraum ab „gilt ab“ und dem Start der Lohnabrechnung
+ * bis heute plus Vorlauf (`faelligeAus`).
+ */
+export async function faelligeAbos(ws: string, opt: { heute?: string } = {}, ex: DbExecutor = db): Promise<FaelligesAboAnsicht[]> {
+  const heute = opt.heute ?? berlinDateString();
+  const zeilen = (await zeilenLesen(ws, ex)).filter((z) => z.aktiv);
+  if (zeilen.length === 0) return [];
+  const [erledigt, startTag, n] = await Promise.all([erledigteZeitraeume(ws, zeilen.map((z) => z.id), ex), startTagVon(ws, ex), namen(ws, ex)]);
+  return faelligeAus(zeilen.map(kern), erledigt, heute, startTag).map((f) => ({
     ...f,
     geldortName: n.geldortName(f.geldortId),
     geldortAktiv: n.geldortAktiv(f.geldortId),
@@ -258,11 +273,19 @@ export async function faelligeAbos(ws: string, opt: { heute?: string } = {}, ex:
   }));
 }
 
-/** Zeitraum zur Vorlage: angegeben und passend, sonst der laufende. */
-function zeitraumFuer(v: AboVorlageKern, zeitraum: string | null | undefined, heute: string): string {
-  if (!zeitraum) return aboZeitraum(v.rhythmus, heute);
-  if (!zeitraumGueltig(v.rhythmus, zeitraum)) throw new AboFehler("ZEITRAUM_UNGUELTIG");
-  return zeitraum;
+/**
+ * Zeitraum zur Vorlage: angegeben und passend; sonst der älteste offene
+ * (verpasste Zeiträume zuerst), sonst der laufende.
+ */
+async function zeitraumFuer(ws: string, v: AboVorlageKern, zeitraum: string | null | undefined, heute: string, ex: DbExecutor): Promise<string> {
+  if (zeitraum) {
+    if (!zeitraumGueltig(v.rhythmus, zeitraum)) throw new AboFehler("ZEITRAUM_UNGUELTIG");
+    return zeitraum;
+  }
+  const startTag = await startTagVon(ws, ex);
+  const ab = startTag && startTag > v.giltAb ? startTag : v.giltAb;
+  const erledigt = (await erledigteZeitraeume(ws, [v.id], ex)).get(v.id) ?? [];
+  return offeneZeitraeume(v, ab, heute, erledigt)[0] ?? aboZeitraum(v.rhythmus, heute);
 }
 
 /** „Diesmal überspringen“: Zeitraum (Standard der laufende) bleibt aus der Liste „fällig“. */
@@ -275,7 +298,7 @@ export async function aboUeberspringen(
 ): Promise<{ id: string; zeitraum: string }> {
   const v = await vorlageLesen(ws, vorlageId, ex);
   if (!v) throw new AboFehler("NICHT_GEFUNDEN");
-  const z = zeitraumFuer(v, zeitraum, berlinDateString());
+  const z = await zeitraumFuer(ws, v, zeitraum, berlinDateString(), ex);
   const [neu] = await ex
     .insert(ausgabeVorlagenUebersprungen)
     .values({ workspaceId: ws, vorlageId, zeitraum: z, createdBy: userId })
@@ -304,7 +327,7 @@ export async function aboUeberspringenZuruecknehmen(ws: string, vorlageId: strin
 
 export interface AboBuchenEingabe {
   vorlageId: string;
-  /** Standard: der laufende Zeitraum. */
+  /** Standard: der älteste offene Zeitraum, sonst der laufende. */
   zeitraum?: string | null;
   /** Standard: Betrag der Vorlage. */
   betragCents?: number | null;
@@ -332,7 +355,7 @@ export async function aboBuchen(
   const v = await vorlageLesen(ws, e.vorlageId, ex ?? db);
   if (!v) throw new AboFehler("NICHT_GEFUNDEN");
   const heute = berlinDateString();
-  const zeitraum = zeitraumFuer(v, e.zeitraum, heute);
+  const zeitraum = await zeitraumFuer(ws, v, e.zeitraum, heute, ex ?? db);
   const am = faelligAm(v, zeitraum);
   const datum = e.datum ?? (am <= heute ? am : heute);
   const betragCents = e.betragCents ?? v.betragCents;

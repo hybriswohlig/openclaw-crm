@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   aboZeitraum,
+  offeneZeitraeume,
+  ueberlappt,
   faelligAm,
   faelligeAus,
   pruefeAboVorlage,
@@ -22,6 +24,7 @@ const vorlage = (x: Partial<AboVorlageKern> = {}): AboVorlageKern => ({
   monat: null,
   notiz: null,
   aktiv: true,
+  giltAb: "2026-12-01",
   ...x,
 });
 
@@ -62,27 +65,85 @@ describe("rhythmusText", () => {
   });
 });
 
-describe("faelligeAus", () => {
-  const heute = "2026-12-12";
-  it("aktive Vorlagen ohne Ausgabe im laufenden Zeitraum, nach Fälligkeit", () => {
+describe("faelligeAus (Fixwelle 1 W1)", () => {
+  const START = "2026-12-01";
+  const leer = new Map<string, string[]>();
+  it("jeder offene Zeitraum eine Zeile, Vorlauf 7 Tage bei monatlich und 14 bei jährlich, nach Fälligkeit", () => {
     const liste = faelligeAus(
       [
         vorlage({ id: "a", name: "Telefon", tag: 20 }),
         vorlage({ id: "b", name: "Software", tag: 5 }),
         vorlage({ id: "c", name: "Gebucht", tag: 1 }),
         vorlage({ id: "d", name: "Aus", aktiv: false }),
-        vorlage({ id: "e", name: "Übersprungen" }),
-        vorlage({ id: "f", name: "Versicherung", rhythmus: "jaehrlich", tag: 1, monat: 1 }),
+        vorlage({ id: "e", name: "Übersprungen", tag: 1 }),
+        vorlage({ id: "f", name: "Versicherung", rhythmus: "jaehrlich", tag: 15, monat: 3 }),
       ],
-      { gebucht: new Set(["c|2026-12"]), uebersprungen: new Set(["e|2026-12"]) },
-      heute,
+      new Map([
+        ["c", ["2026-12"]],
+        ["e", ["2026-12"]],
+      ]),
+      "2026-12-14",
+      START,
     );
     expect(liste.map((x) => [x.vorlageId, x.zeitraum, x.faelligAm, x.ueberfaellig, x.datumVorschlag])).toEqual([
-      ["f", "2026", "2026-01-01", true, "2026-01-01"],
       ["b", "2026-12", "2026-12-05", true, "2026-12-05"],
-      ["a", "2026-12", "2026-12-20", false, heute],
+      ["a", "2026-12", "2026-12-20", false, "2026-12-14"],
     ]);
-    expect(liste[1]).toMatchObject({ name: "Software", betragCents: 4900, zeitraumText: "Dezember 2026" });
+    expect(liste[0]).toMatchObject({ name: "Software", betragCents: 4900, zeitraumText: "Dezember 2026" });
+  });
+
+  it("Monatswechsel: ein im Dezember nicht gebuchtes Abo steht am 02.01. mit Dezember und Januar da; Dezember gebucht, nur Januar", () => {
+    const v = vorlage({ id: "v", tag: 1 });
+    expect(faelligeAus([v], leer, "2027-01-02", START).map((x) => [x.zeitraum, x.datumVorschlag])).toEqual([
+      ["2026-12", "2026-12-01"],
+      ["2027-01", "2027-01-01"],
+    ]);
+    expect(faelligeAus([v], new Map([["v", ["2026-12"]]]), "2027-01-02", START).map((x) => x.zeitraum)).toEqual(["2027-01"]);
+  });
+
+  it("Jahreswechsel und jährlich erst ab dem Fälligkeitstag mit 14 Tagen Vorlauf; ein nicht gebuchtes Jahr bleibt stehen", () => {
+    const v = vorlage({ id: "v", rhythmus: "jaehrlich", tag: 15, monat: 3, giltAb: "2026-01-01" });
+    expect(faelligeAus([v], leer, "2026-12-20", "2026-01-01").map((x) => x.zeitraum)).toEqual(["2026"]);
+    expect(faelligeAus([v], new Map([["v", ["2026"]]]), "2027-02-28", "2026-01-01")).toEqual([]);
+    expect(faelligeAus([v], new Map([["v", ["2026"]]]), "2027-03-01", "2026-01-01").map((x) => [x.zeitraum, x.ueberfaellig])).toEqual([["2027", false]]);
+    expect(faelligeAus([v], leer, "2027-03-20", "2026-01-01").map((x) => x.zeitraum)).toEqual(["2026", "2027"]);
+  });
+
+  it("K6: eine neue Vorlage ist erst ab „gilt ab“ und ab dem Start fällig, nie rückwirkend davor", () => {
+    const neu = vorlage({ id: "n", tag: 1, giltAb: "2026-12-12" });
+    expect(faelligeAus([neu], leer, "2026-12-12", START)).toEqual([]);
+    expect(faelligeAus([neu], leer, "2026-12-25", START).map((x) => x.zeitraum)).toEqual(["2027-01"]);
+    const frueh = vorlage({ id: "f", tag: 1, giltAb: "2026-11-01" });
+    // „gilt ab“ vor dem Start: der Start der Lohnabrechnung gewinnt.
+    expect(faelligeAus([frueh], leer, "2026-12-14", "2026-12-12")).toEqual([]);
+    const jahr = vorlage({ id: "j", rhythmus: "jaehrlich", tag: 1, monat: 1, giltAb: "2026-12-12" });
+    expect(faelligeAus([jahr], leer, "2026-12-20", START).map((x) => x.zeitraum)).toEqual(["2027"]);
+  });
+
+  it("K7: nach einem Rhythmuswechsel gilt ein gebuchter Zeitraum für den überlappenden neuen", () => {
+    const jetztJaehrlich = vorlage({ id: "v", rhythmus: "jaehrlich", tag: 1, monat: 12 });
+    expect(faelligeAus([jetztJaehrlich], new Map([["v", ["2026-12"]]]), "2026-12-14", START)).toEqual([]);
+    const jetztMonatlich = vorlage({ id: "w", tag: 1 });
+    expect(faelligeAus([jetztMonatlich], new Map([["w", ["2026"]]]), "2027-01-02", START).map((x) => x.zeitraum)).toEqual(["2027-01"]);
+  });
+
+  it("vor dem Start (Start null) ist nichts fällig", () => {
+    expect(faelligeAus([vorlage()], leer, "2026-12-14", null)).toEqual([]);
+  });
+});
+
+describe("offeneZeitraeume und ueberlappt", () => {
+  it("Monatsende im Februar, höchstens 60 Zeiträume", () => {
+    const v = vorlage({ tag: 31, giltAb: "2027-01-01" });
+    expect(offeneZeitraeume(v, "2027-01-01", "2027-03-05", [])).toEqual(["2027-01", "2027-02"]);
+    expect(offeneZeitraeume(vorlage({ tag: 1, giltAb: "2000-01-01" }), "2000-01-01", "2026-12-14", []).length).toBe(60);
+  });
+  it("ueberlappt", () => {
+    expect(ueberlappt("2026-12", "2026")).toBe(true);
+    expect(ueberlappt("2026", "2026-03")).toBe(true);
+    expect(ueberlappt("2026-12", "2026-11")).toBe(false);
+    expect(ueberlappt("2026", "2027")).toBe(false);
+    expect(ueberlappt("2026-12", "2026-12")).toBe(true);
   });
 });
 
@@ -91,7 +152,7 @@ describe("pruefeAboVorlage", () => {
   it("nimmt eine gültige Vorlage, Name getrimmt, Monat null bei monatlich", () => {
     expect(pruefeAboVorlage(gut)).toEqual({
       ok: true,
-      wert: { name: "Software", betragCents: 4900, kategorie: "office", geldortId: "g1", firmaId: "k", rhythmus: "monatlich", tag: 5, monat: null, notiz: null, aktiv: true },
+      wert: { name: "Software", betragCents: 4900, kategorie: "office", geldortId: "g1", firmaId: "k", rhythmus: "monatlich", tag: 5, monat: null, notiz: null, aktiv: true, giltAb: null },
     });
   });
   it.each([
