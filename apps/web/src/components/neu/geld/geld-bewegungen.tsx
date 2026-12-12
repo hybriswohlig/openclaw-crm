@@ -17,6 +17,7 @@ import type { Bewegung } from "@/lib/geldorte";
 import { ausgabeAufklappbar, ausgabeStornierbar } from "./ausgabe-logik";
 import { AusgabeStornoFrage } from "./ausgabe-storno";
 import { AuszahlungStornoFrage } from "./auszahlung-storno";
+import { ImportDialog } from "./import-dialog";
 import {
   alleOrteLaden,
   ausgabeLaden,
@@ -106,6 +107,7 @@ export function GeldBewegungen({
   const [auszahlungStorno, setAuszahlungStorno] = useState<AuszahlungStorno | null>(null);
   const [ausgabeAuf, setAusgabeAuf] = useState<Record<string, AusgabeAuf>>({});
   const [ausgabeStorno, setAusgabeStorno] = useState<Bewegung | null>(null);
+  const [importOffen, setImportOffen] = useState(false);
   const lauf = useRef(0);
 
   // Alle Geldorte (auch stillgelegte) für Namen und Filter; ein Fehler lässt nur die Namen weg.
@@ -261,6 +263,9 @@ export function GeldBewegungen({
           >
             Export
           </GlassButton>
+          <GlassButton size="sm" variant="ghost" onClick={() => setImportOffen(true)}>
+            Import
+          </GlassButton>
         </span>
       </div>
 
@@ -399,6 +404,17 @@ export function GeldBewegungen({
           onSchliessen={() => setStorno(null)}
           onFertig={() => {
             setStorno(null);
+            onGeaendert();
+            void laden(true);
+          }}
+        />
+      ) : null}
+      {importOffen ? (
+        <ImportDialog
+          portalZiel={portalZiel}
+          onSchliessen={() => setImportOffen(false)}
+          onFertig={() => {
+            setImportOffen(false);
             onGeaendert();
             void laden(true);
           }}

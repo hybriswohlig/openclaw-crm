@@ -253,12 +253,18 @@ async function buchenInTx(
  * zugeordnete Rest ist Vorschuss. Person und Firma prüft die Route. Vor dem
  * Start der neuen Logik (kein echter Geldort): `LohnNichtEingerichtet`.
  */
-export async function auszahlungBuchen(ws: string, e: AuszahlungEingabe, _userId: string | null): Promise<{ ledgerId: string; vorschussCents: number }> {
+export async function auszahlungBuchen(
+  ws: string,
+  e: AuszahlungEingabe,
+  _userId: string | null,
+  /** Transaktion des Aufrufers (etwa der Import, alles oder nichts). */
+  ex?: DbExecutor,
+): Promise<{ ledgerId: string; vorschussCents: number }> {
   if (!betragGueltig(e.betragCents)) throw new AuszahlungFehler("BETRAG_UNGUELTIG");
   // Erst der Start: vor dem Start gibt es keinen Geldort, „Den Geldort gibt es nicht.“ wäre irreführend.
-  await startPruefen(ws);
+  await startPruefen(ws, ex);
   const ort = await geldortFuerAuszahlung(ws, e.geldortId);
-  return db.transaction((tx) => buchenInTx(tx, ws, e, ort, null));
+  return ex ? buchenInTx(ex, ws, e, ort, null) : db.transaction((tx) => buchenInTx(tx, ws, e, ort, null));
 }
 
 /**
