@@ -4,12 +4,14 @@
  *   `{ art: "lohn" | "sachbezug" | "erstattung", employeeId, firmaId, datum, betragCents?, arbeitMin?, dealId?, notiz? }`
  *   → 201 `{ ledgerId, betragCents, zugeordnetCents }`
  *   `{ aktion: "stornieren", ledgerId, grund? }` → 201 `{ art, gegenId }`: Sachbezug,
- *   Erstattung oder Lohn ohne Auftrag als Gegenbuchung (Fixwelle 1)
+ *   Erstattung (Auslage mit Beleg samt ihrer Ausgabe, Lohn P2) oder Lohn ohne
+ *   Auftrag als Gegenbuchung (Fixwelle 1)
  * Fehler mit deutschem Text: Eingabe 400, unbekannt 404, Zustand und nicht eingerichtet 409.
  */
 import { NextRequest, NextResponse } from "next/server";
 import { badRequest, forbidden, getAuthContext, isReadOnlyApiKey, success, unauthorized } from "@/lib/api-utils";
 import { LohnNichtEingerichtet } from "@/lib/geldorte";
+import { AusgabeFehler } from "@/services/ausgabe";
 import { KONTO_BUCHUNG_ARTEN, KontoBuchungFehler, kontoBuchen, type KontoBuchungArt } from "@/services/konto-buchung";
 import { KontoStornoFehler, kontoBuchungStornieren } from "@/services/konto-storno";
 
@@ -45,6 +47,8 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
         return NextResponse.json({ error: { code: err.code, message: err.message } }, { status: err.code === "NICHT_GEFUNDEN" ? 404 : 409 });
       }
       if (err instanceof LohnNichtEingerichtet) return NextResponse.json({ error: { code: err.code, message: err.message } }, { status: 409 });
+      // Auslage mit Beleg: Fehler beim Storno der Ausgabe (Zustand), nie ein 500.
+      if (err instanceof AusgabeFehler) return NextResponse.json({ error: { code: err.code, message: err.message } }, { status: 409 });
       throw err;
     }
   }

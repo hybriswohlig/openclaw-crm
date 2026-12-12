@@ -27,6 +27,13 @@ describe("kontoStornoText", () => {
     expect(t).toBe("Sachbezug über 30 € vom 11.12.2026 wird mit einer Gegenbuchung zurückgenommen. Beide Zeilen bleiben im Konto sichtbar, Zuordnungen zu Auszahlungen werden neu verteilt.");
     expect(t).not.toMatch(/[—–]/);
   });
+
+  it("Auslage mit Beleg: sagt, dass die Ausgabe am Auftrag mit zurückgenommen wird (Lohn P2)", async () => {
+    const { kontoStornoText } = await import("./konto-buchen-logik");
+    const t = kontoStornoText({ text: "Auslage", betragCents: 2350, datum: "2026-12-10", mitAusgabe: true }, (c) => `${c / 100} €`);
+    expect(t).toContain("Die Ausgabe am Auftrag wird mit zurückgenommen.");
+    expect(kontoStornoText({ text: "Auslage", betragCents: 2350, datum: "2026-12-10" }, (c) => `${c / 100} €`)).not.toContain("Ausgabe am Auftrag");
+  });
 });
 
 describe("lohnVorschau (K8)", () => {

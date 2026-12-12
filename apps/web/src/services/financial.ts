@@ -21,7 +21,7 @@ import {
   type IncomeTaxTreatment,
 } from "@/lib/expense-categories";
 import { berlinDateString, berlinYear } from "@/lib/berlin-date";
-import { GeldortBuchungFehler, zahlendeFirmaMitGeldort } from "@/lib/geldorte";
+import { AUSLAGE_GESPERRT_TEXT, GeldortBuchungFehler, zahlendeFirmaMitGeldort } from "@/lib/geldorte";
 import { euroZuCent } from "@/lib/kosten-aufteilen";
 import { featureStart, geldortFuerBuchung, personGeldort } from "./geldorte";
 import { betragCentAus, geldortBestandCents } from "./geld-bewegungen";
@@ -1127,6 +1127,11 @@ export async function ausgabeGeldort(
  * gleiche Werte sind keine Änderung (Fixwelle 1, K3). Die Zeile wird gesperrt
  * (`FOR UPDATE`), damit ein gleichzeitiges Storno nicht zwischen Prüfen und
  * Löschen kommt (K1). Wirft `GeldortBuchungFehler("AUSGABE_GESPERRT")`.
+ *
+ * Lohn P2: ebenso gesperrt ist die Ausgabe einer Auslage aus dem Portal (eine
+ * nicht stornierte Zeile `auslage` im Mitarbeiterkonto zeigt mit `expense_id`
+ * auf sie). Sonst liefen Kosten und Gutschrift auseinander; korrigiert wird
+ * über das Storno im Konto, das beide zurücknimmt.
  */
 async function ausgabeSperrePruefen(
   tx: DbExecutor,
@@ -1180,8 +1185,10 @@ async function ausgabeSperrePruefen(
     .select({
       storniert: sql<boolean>`exists (select 1 from expenses s where s.storno_von_expense_id = ${id})`,
       geteilt: sql<boolean>`exists (select 1 from expense_allocations a where a.expense_id = ${id})`,
+      auslage: sql<boolean>`exists (select 1 from employee_ledger l where l.expense_id = ${id} and l.workspace_id = ${ws} and l.quelle = 'auslage' and l.storniert_von_id is null)`,
     })
     .from(sql`(select 1) as eins`);
+  if (bezug?.auslage) throw new GeldortBuchungFehler("AUSGABE_GESPERRT", AUSLAGE_GESPERRT_TEXT);
   if (row.stornoVon || bezug?.storniert || bezug?.geteilt) throw new GeldortBuchungFehler("AUSGABE_GESPERRT");
 }
 

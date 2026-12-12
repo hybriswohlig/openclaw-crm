@@ -195,6 +195,147 @@ export type CrewBriefingResponse = z.infer<typeof CrewBriefingResponse>;
 export const CrewBriefingReadBody = z.object({ releasedAt: z.string() });
 export type CrewBriefingReadBody = z.infer<typeof CrewBriefingReadBody>;
 
+// ─── Meine Abrechnungen (pay account, P2) ────────────────────────────────────
+// Only the logged-in person's own data. Never margins, customer prices, other people's balances,
+// cash box names or company balances. The only other name: the colleague who received a group payout for you.
+
+const IsoDay = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+
+/** Company as a brand (logo); null = no company or one the portal does not show. */
+export const CrewCompany = z.enum(["kottke", "ruempeltuerken"]);
+export type CrewCompany = z.infer<typeof CrewCompany>;
+
+/** A job as the pay pages show it: day, place, kind. Never the customer. */
+export const CrewMoneyJob = z.object({
+  date: IsoDay.nullable(),
+  town: z.string(),
+  district: z.string().nullable(),
+  type: z.enum(["move", "clearance", "kitchen", "other"]),
+});
+export type CrewMoneyJob = z.infer<typeof CrewMoneyJob>;
+
+/** How a wage was calculated: hours times rates, or a flat amount. */
+export const CrewMoneyBasis = z.union([
+  z.object({
+    kind: z.literal("hours"),
+    workMinutes: z.number().int(),
+    driveMinutes: z.number().int(),
+    rateWorkCents: z.number().int(),
+    rateDriveCents: z.number().int(),
+    /** clock = from your clock-in times, plan = planned minutes, manual = entered by the office. */
+    source: z.enum(["clock", "plan", "manual"]),
+  }),
+  z.object({ kind: z.literal("flat"), amountCents: z.number().int() }),
+]);
+export type CrewMoneyBasis = z.infer<typeof CrewMoneyBasis>;
+
+/**
+ * wage, fuel (Spritgeld), expense (you paid something for us), carryover (old balance taken over),
+ * payout, advance (payout before there was pay to cover), in_kind (paid in goods), correction (takes an entry back),
+ * older (several old entries before the carryover, summed up).
+ */
+export const CREW_ENTRY_KINDS = ["wage", "fuel", "expense", "carryover", "payout", "advance", "in_kind", "correction", "older"] as const;
+export const CrewEntryKind = z.enum(CREW_ENTRY_KINDS);
+export type CrewEntryKind = z.infer<typeof CrewEntryKind>;
+
+export const CrewExpenseCategory = z.enum(["fuel", "toll", "vehicle", "material", "other"]);
+export type CrewExpenseCategory = z.infer<typeof CrewExpenseCategory>;
+
+/** One claim a payout covers ("deckt"). */
+export const CrewMoneyCover = z.object({
+  kind: z.enum(["wage", "fuel", "expense", "carryover"]),
+  date: IsoDay,
+  job: CrewMoneyJob.nullable(),
+  amountCents: z.number().int(),
+});
+export type CrewMoneyCover = z.infer<typeof CrewMoneyCover>;
+
+export const CrewMoneyEntry = z.object({
+  id: z.string(),
+  date: IsoDay,
+  company: CrewCompany.nullable(),
+  kind: CrewEntryKind,
+  /** Effect on your balance: plus = we owe you more, minus = paid out or taken back. */
+  amountCents: z.number().int(),
+  /** Booked before the new pay accounting started (no details, no covers). */
+  legacy: z.boolean(),
+  /** A correction took this entry back later. */
+  corrected: z.boolean(),
+  /** This entry replaces a corrected one (new calculation). */
+  replaces: z.boolean(),
+  /** Only for kind "correction": the kind of the entry it takes back. */
+  correctsKind: CrewEntryKind.nullable(),
+  job: CrewMoneyJob.nullable(),
+  basis: CrewMoneyBasis.nullable(),
+  /** Claims only (wage, fuel, expense, carryover): what is still open. */
+  openCents: z.number().int().nullable(),
+  /** Only for kind "expense" with a receipt. */
+  expenseCategory: CrewExpenseCategory.nullable(),
+  /** Only for kind "carryover": the old balance up to this day. */
+  until: IsoDay.nullable(),
+  /** For payout, advance and in_kind; also for a negative carryover (what it was set off against). */
+  payout: z
+    .object({
+      /** firmengeld = you took it from company cash you held. null = unknown (old entries, in_kind). */
+      method: z.enum(["bar", "ueberweisung", "paypal", "firmengeld"]).nullable(),
+      /** Group payout: first name of the colleague who received the money for you. */
+      via: z.string().nullable(),
+      covers: z.array(CrewMoneyCover),
+      /** Part that covers nothing yet (advance). */
+      advanceCents: z.number().int(),
+    })
+    .nullable(),
+});
+export type CrewMoneyEntry = z.infer<typeof CrewMoneyEntry>;
+
+export const CrewCash = z.object({ company: CrewCompany.nullable(), amountCents: z.number().int() });
+export type CrewCash = z.infer<typeof CrewCash>;
+
+/** `GET /abrechnung`: balances per company and in total, open claims, company cash you hold. */
+export const CrewMoneySummary = z.object({
+  /** false until the office started the new pay accounting (then entries are legacy only). */
+  started: z.boolean(),
+  balances: z.array(z.object({ company: CrewCompany.nullable(), balanceCents: z.number().int(), openCents: z.number().int() })),
+  /** Plus = we owe you, minus = you got more than you earned so far. */
+  totalCents: z.number().int(),
+  openCents: z.number().int(),
+  /** Company cash you hold (customer payments you collected, not handed in yet). */
+  cash: z.array(CrewCash),
+  cashTotalCents: z.number().int(),
+});
+export type CrewMoneySummary = z.infer<typeof CrewMoneySummary>;
+export const CrewMoneySummaryResponse = z.object({ summary: CrewMoneySummary });
+export type CrewMoneySummaryResponse = z.infer<typeof CrewMoneySummaryResponse>;
+
+/** `GET /abrechnung/buchungen?from&to&cursor&limit`: newest first. `next` is the cursor of the next page. */
+export const CrewMoneyEntriesResponse = z.object({ entries: z.array(CrewMoneyEntry), next: z.string().nullable() });
+export type CrewMoneyEntriesResponse = z.infer<typeof CrewMoneyEntriesResponse>;
+
+/**
+ * Company cash in your hands: collected (from a customer), handed_in (to the office or bank), received
+ * (company cash given to you), paid_self (your own pay from it), paid_colleague (pay to a colleague, no name),
+ * expense (something you paid from it), start (cash you held at the start), correction (taken back).
+ */
+export const CrewCashMovement = z.object({
+  id: z.string(),
+  date: IsoDay,
+  company: CrewCompany.nullable(),
+  kind: z.enum(["collected", "handed_in", "received", "paid_self", "paid_colleague", "expense", "start", "correction"]),
+  /** Plus = more cash in your hands, minus = less. */
+  amountCents: z.number().int(),
+  job: CrewMoneyJob.nullable(),
+});
+export type CrewCashMovement = z.infer<typeof CrewCashMovement>;
+
+/** `GET /abrechnung/firmengeld?from&to&cursor&limit`. */
+export const CrewCashResponse = z.object({
+  cash: z.array(CrewCash),
+  cashTotalCents: z.number().int(),
+  movements: z.array(CrewCashMovement),
+  next: z.string().nullable(),
+});
+export type CrewCashResponse = z.infer<typeof CrewCashResponse>;
+
 export const CrewAnswerBody = z.object({ answer: z.enum(["ja", "vielleicht", "nein"]).nullable() });
 export type CrewAnswerBody = z.infer<typeof CrewAnswerBody>;
 

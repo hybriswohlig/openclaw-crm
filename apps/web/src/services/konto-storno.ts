@@ -1,14 +1,18 @@
 /**
  * Storno der freien Buchungen im Mitarbeiterkonto (Lohn P1b, Fixwelle 1):
- * Sachbezug, Erstattung (Auslage ohne Ausgabe) und Lohn ohne Auftrag. Immer
- * als Gegenbuchung, nie löschen.
+ * Sachbezug, Erstattung (mit oder ohne Ausgabe, Lohn P2) und Lohn ohne
+ * Auftrag. Immer als Gegenbuchung, nie löschen.
  *
  * - Sachbezug (`in_kind`, `quelle` sachbezug) begleicht Forderungen wie eine
  *   Auszahlung: Gegenzeile, seine Zuordnungen fallen weg, die Forderungen
  *   sind wieder offen und werden mit anderem offenen Vorschuss verrechnet.
- * - Erstattung (`reimbursement`, `quelle` auslage, ohne verknüpfte Ausgabe)
- *   ist eine Forderung: Gegenzeile, die Zuordnungen auf sie fallen weg, die
- *   Auszahlungen werden zu Vorschuss und gehen auf andere offene Forderungen.
+ * - Erstattung (`reimbursement`, `quelle` auslage) ist eine Forderung:
+ *   Gegenzeile, die Zuordnungen auf sie fallen weg, die Auszahlungen werden
+ *   zu Vorschuss und gehen auf andere offene Forderungen. Hat sie eine
+ *   Ausgabe (Auslage mit Beleg aus dem Portal, Lohn P2), wird die Ausgabe in
+ *   derselben Transaktion storniert (`ausgabeStornieren`), die Gegenzeile im
+ *   Konto zeigt auf die Gegen-Ausgabe. So bleiben Kosten, Marge und Saldo gleich
+ *   und keine der beiden Seiten hängt allein.
  * - Lohn ohne Auftrag (`quelle` lohn, kein Auftrag): wie jeder Lohn über
  *   `lohnStornieren` (Gegenzeile, Zuordnungen umhängen).
  *
@@ -17,27 +21,27 @@
  * kann für `sachbezug` und `auslage` hierher verzweigen. Lohn am Auftrag und
  * Auszahlungen haben ihre eigenen Wege (Akte, `auszahlungStornieren`).
  */
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { db } from "@/db";
-import { employeeLedger, ledgerZuordnungen } from "@/db/schema";
+import { employeeLedger, expenses, ledgerZuordnungen } from "@/db/schema";
 import { centZuDezimal } from "@/lib/kosten-aufteilen";
 import { kontoZeileStornierbar } from "@/lib/mitarbeiter-konto";
 import { vorschussAnwenden, zuordnungSperren } from "./auszahlung";
 import type { DbExecutor } from "./einsatz-personen";
 import { betragCentAus } from "./geld-bewegungen";
+import { ausgabeStornieren } from "./ausgabe";
 import { startPruefen } from "./geldorte";
 import { lohnStornieren } from "./lohn";
 
 export { kontoZeileStornierbar };
 
-export type KontoStornoCode = "NICHT_GEFUNDEN" | "SCHON_STORNIERT" | "NICHT_STORNIERBAR" | "AUSLAGE_MIT_AUSGABE";
+export type KontoStornoCode = "NICHT_GEFUNDEN" | "SCHON_STORNIERT" | "NICHT_STORNIERBAR";
 
 export const KONTO_STORNO_TEXT: Record<KontoStornoCode, string> = {
   NICHT_GEFUNDEN: "Diese Buchung gibt es nicht.",
   SCHON_STORNIERT: "Diese Buchung ist schon storniert.",
   NICHT_STORNIERBAR:
     "Diese Buchung lässt sich hier nicht stornieren. Lohn am Auftrag änderst du in der Akte, Auszahlungen über „Auszahlung stornieren“.",
-  AUSLAGE_MIT_AUSGABE: "Zu dieser Auslage gehört eine Ausgabe mit Beleg. Bitte über die Ausgabe korrigieren.",
 };
 
 export class KontoStornoFehler extends Error {
@@ -84,7 +88,6 @@ export async function kontoBuchungStornieren(
     .limit(1);
   if (!kopf) throw new KontoStornoFehler("NICHT_GEFUNDEN");
   if (kopf.storniertVonId) throw new KontoStornoFehler("SCHON_STORNIERT");
-  if (kopf.quelle === "auslage" && kopf.expenseId) throw new KontoStornoFehler("AUSLAGE_MIT_AUSGABE");
   const erlaubt = kontoZeileStornierbar({
     quelle: kopf.quelle,
     kind: kopf.kind,
@@ -115,6 +118,24 @@ export async function kontoBuchungStornieren(
     if (!alt) throw new KontoStornoFehler("NICHT_GEFUNDEN");
     if (alt.storniertVonId) throw new KontoStornoFehler("SCHON_STORNIERT");
     const grund = opt.grund?.trim() || null;
+    // Auslage mit Beleg: erst die Ausgabe zurück (sperrt ihre Zeile), dann die Gutschrift.
+    // Fehlt die Ausgabe (Altdaten) oder ist sie schon storniert, geht nur die Gutschrift zurück.
+    let gegenAusgabe: { id: string } | null = null;
+    if (alt.quelle === "auslage" && alt.expenseId) {
+      const [ausgabe] = await tx
+        .select({
+          id: expenses.id,
+          stornoVon: expenses.stornoVonExpenseId,
+          storniert: sql<boolean>`exists (select 1 from expenses s where s.storno_von_expense_id = ${alt.expenseId} and s.workspace_id = ${ws})`,
+        })
+        .from(expenses)
+        .where(and(eq(expenses.id, alt.expenseId), eq(expenses.workspaceId, ws)))
+        .for("update")
+        .limit(1);
+      if (ausgabe && !ausgabe.stornoVon && !ausgabe.storniert) {
+        gegenAusgabe = await ausgabeStornieren(ws, alt.expenseId, userId, { grund, auslageMitKonto: true }, tx);
+      }
+    }
     const [gegen] = await tx
       .insert(employeeLedger)
       .values({
@@ -132,6 +153,7 @@ export async function kontoBuchungStornieren(
         isTaxDeductible: alt.isTaxDeductible,
         quelle: "korrektur",
         ersetztId: alt.id,
+        expenseId: gegenAusgabe?.id ?? null,
       })
       .returning({ id: employeeLedger.id });
     await tx

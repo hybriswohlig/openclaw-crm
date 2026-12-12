@@ -107,7 +107,8 @@ describe("kontoZeileStornierbar (Fixwelle 1)", () => {
     const z = { quelle: "sachbezug", kind: "in_kind", dealId: null, hatAusgabe: false, storniert: false, gespeichertCents: 3000 };
     expect(kontoZeileStornierbar(z)).toBe(true);
     expect(kontoZeileStornierbar({ ...z, quelle: "auslage", kind: "reimbursement" })).toBe(true);
-    expect(kontoZeileStornierbar({ ...z, quelle: "auslage", kind: "reimbursement", hatAusgabe: true })).toBe(false);
+    // Lohn P2: Auslage mit Beleg storniert Gutschrift und Ausgabe zusammen.
+    expect(kontoZeileStornierbar({ ...z, quelle: "auslage", kind: "reimbursement", hatAusgabe: true })).toBe(true);
     expect(kontoZeileStornierbar({ ...z, quelle: "lohn", kind: "earning" })).toBe(true);
     expect(kontoZeileStornierbar({ ...z, quelle: "lohn", kind: "earning", dealId: "d1" })).toBe(false);
     expect(kontoZeileStornierbar({ ...z, storniert: true })).toBe(false);
@@ -116,3 +117,12 @@ describe("kontoZeileStornierbar (Fixwelle 1)", () => {
     expect(kontoZeileStornierbar({ ...z, quelle: null, kind: "in_kind" })).toBe(false);
   });
 });
+describe("mitAusgabe (Lohn P2)", () => {
+  it("nur bei einer Auslage mit verknüpfter Ausgabe", async () => {
+    const { kontoZeileAus } = await import("./mitarbeiter-konto");
+    const roh = { id: "a", datum: "2026-12-10", kind: "reimbursement" as const, betrag: 23.5, quelle: "auslage", beschreibung: "Auslage", notiz: null, dealId: "d", dealName: "D", firmaId: "f", firmaName: "F", zahlungsart: null, geldortName: null, ueberName: null, storniertVonId: null, offenCents: 2350 };
+    expect(kontoZeileAus({ ...roh, hatAusgabe: true }).mitAusgabe).toBe(true);
+    expect(kontoZeileAus({ ...roh, hatAusgabe: false }).mitAusgabe).toBe(false);
+  });
+});
+

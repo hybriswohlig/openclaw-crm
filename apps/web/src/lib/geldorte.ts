@@ -229,12 +229,16 @@ export const GELDORT_BUCHUNG_TEXT: Record<GeldortBuchungCode, string> = {
     "Diese Ausgabe ist aufgeteilt oder storniert. Betrag, Datum, Geldort und Auftrag änderst du über Stornieren und neu buchen.",
 };
 
+/** `AUSGABE_GESPERRT` bei einer Ausgabe, die zu einer Auslage im Mitarbeiterkonto gehört (Lohn P2). */
+export const AUSLAGE_GESPERRT_TEXT = "Diese Ausgabe gehört zu einer Auslage im Mitarbeiterkonto. Storniere sie dort.";
+
 /** Fehler beim Geldort einer Zahlung oder Ausgabe. `ABGEGEBEN`, `STORNIERT` und `KEINE_BARKASSE` sind 409, der Rest 400. */
 export class GeldortBuchungFehler extends Error {
   readonly code: GeldortBuchungCode;
   readonly status: 400 | 409;
-  constructor(code: GeldortBuchungCode) {
-    super(GELDORT_BUCHUNG_TEXT[code]);
+  /** `text`: genauerer Satz als der Standard des Codes (z. B. Auslage, Lohn P2). */
+  constructor(code: GeldortBuchungCode, text?: string) {
+    super(text ?? GELDORT_BUCHUNG_TEXT[code]);
     this.name = "GeldortBuchungFehler";
     this.code = code;
     this.status = code === "ABGEGEBEN" || code === "STORNIERT" || code === "KEINE_BARKASSE" || code === "AUSGABE_GESPERRT" ? 409 : 400;

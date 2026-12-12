@@ -81,4 +81,12 @@ describe("POST /api/v1/geld/konto, stornieren", () => {
     expect(r.status).toBe(409);
     expect((await r.json()).error.message).toBe("Diese Buchung ist schon storniert.");
   });
+
+  it("Fehler der Ausgabe beim Storno einer Auslage: 409 mit deutschem Text, kein 500", async () => {
+    const { AusgabeFehler } = await import("@/services/ausgabe");
+    m.storno.mockReset().mockRejectedValueOnce(new AusgabeFehler("IST_STORNO"));
+    const r = await POST(req({ aktion: "stornieren", ledgerId: "l1" }));
+    expect(r.status).toBe(409);
+    expect(await r.json()).toEqual({ error: { code: "IST_STORNO", message: "Ein Storno lässt sich nicht stornieren." } });
+  });
 });

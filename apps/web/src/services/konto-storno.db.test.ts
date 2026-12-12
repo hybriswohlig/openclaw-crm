@@ -133,15 +133,23 @@ describe.skipIf(!url)("Storno im Mitarbeiterkonto auf Postgres", { timeout: 30_0
     expect(await fehlerCode(kontoBuchungStornieren(randomUUID(), l.ledgerId, "u1"))).toBe("NICHT_GEFUNDEN");
   });
 
-  it("Auslage mit Ausgabe aus dem Portal wird hier nicht storniert", async () => {
+  it("Auslage mit Ausgabe aus dem Portal: Storno nimmt Gutschrift und Ausgabe zurück (Lohn P2)", async () => {
     const p = await neuePerson();
     const ausgabe = randomUUID();
     await sql`insert into expenses (id, workspace_id, date, amount, category, deal_record_id, bezahlt_von_employee_id) values (${ausgabe}, ${ws}, '2026-12-01', '12.00', 'fuel', ${deal}, ${p})`;
     const id = randomUUID();
     await sql`insert into employee_ledger (id, workspace_id, employee_id, date, kind, amount, operating_company_id, quelle, expense_id)
       values (${id}, ${ws}, ${p}, '2026-12-01', 'reimbursement', '12.00', ${firma}, 'auslage', ${ausgabe})`;
-    expect(await fehlerCode(kontoBuchungStornieren(ws, id, "u1"))).toBe("AUSLAGE_MIT_AUSGABE");
-    await sql`delete from employee_ledger where id = ${id}`;
+    const r = await kontoBuchungStornieren(ws, id, "u1");
+    expect(r.art).toBe("erstattung");
+    const [gegenAusgabe] = await sql`select id, amount::text, bezahlt_von_employee_id from expenses where storno_von_expense_id = ${ausgabe}`;
+    expect(gegenAusgabe).toMatchObject({ amount: "-12.00", bezahlt_von_employee_id: p });
+    const [gegen] = await sql`select expense_id, amount::text from employee_ledger where id = ${r.gegenId}`;
+    expect(gegen).toMatchObject({ expense_id: gegenAusgabe.id, amount: "-12.00" });
+    expect(await saldo(p)).toBe(0);
+    await sql`update employee_ledger set storniert_von_id = null where id = ${id}`;
+    await sql`delete from employee_ledger where id in (${id}, ${r.gegenId})`;
+    await sql`delete from expenses where id = ${gegenAusgabe.id}`;
     await sql`delete from expenses where id = ${ausgabe}`;
   });
 });
