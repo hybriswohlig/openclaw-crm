@@ -2,7 +2,7 @@ import { NextRequest } from "next/server";
 import { and, eq } from "drizzle-orm";
 import { db } from "@/db";
 import { dealEmployees } from "@/db/schema";
-import { createExpense } from "@/services/financial";
+import { AuslageFehler, auslageAusPortal } from "@/services/auslage";
 import { getEmployeePortalContextFromHeaders } from "@/lib/employee-portal-auth";
 import { unauthorized, badRequest, success } from "@/lib/api-utils";
 import { berlinDateString } from "@/lib/berlin-date";
@@ -13,8 +13,12 @@ type Category = (typeof VALID_CATEGORIES)[number];
 
 /**
  * Employee logs an expense for a job, with the receipt photo (already uploaded
- * to Blob + registered as job_media). Creates a deal-bound expense linked to the
- * photo as proof. The amount counts as a normal cost in the CRM finances.
+ * to Blob + registered as job_media). Lohn P2 (Auslage mit Gutschrift): after
+ * the start of the new pay accounting the expense is "privat ausgelegt" (no
+ * Geldort, `bezahlt_von_employee_id`) and the employee's account gets the
+ * matching credit (`auslage`), both in one transaction (`auslageAusPortal`).
+ * Before the start: only the expense, as before. The amount counts once as a
+ * cost of the job (through the expense).
  */
 export async function POST(
   req: NextRequest,
@@ -42,13 +46,19 @@ export async function POST(
   if (amount == null) return badRequest("Betrag erforderlich.");
   const cat: Category = VALID_CATEGORIES.includes(category) ? category : "other";
 
-  const row = await createExpense(ctx.workspaceId, dealId, {
-    date: berlinDateString(),
-    amount: String(amount),
-    category: cat,
-    description: description ?? `Beleg (${ctx.employeeName})`,
-    receiptJobMediaId: jobMediaId ?? null,
-    isTaxDeductible: true,
-  });
-  return success(row, 201);
+  try {
+    const r = await auslageAusPortal(ctx.workspaceId, {
+      employeeId: ctx.employeeId,
+      dealId,
+      betragCents: Math.round(amount * 100),
+      kategorie: cat,
+      beschreibung: typeof description === "string" && description.trim() ? description.trim() : null,
+      jobMediaId: typeof jobMediaId === "string" && jobMediaId ? jobMediaId : null,
+      datum: berlinDateString(),
+    });
+    return success(r.expense, 201);
+  } catch (err) {
+    if (err instanceof AuslageFehler) return badRequest(err.message);
+    throw err;
+  }
 }
