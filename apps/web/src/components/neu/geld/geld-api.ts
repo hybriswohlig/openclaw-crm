@@ -12,6 +12,7 @@ import type { OffeneForderungZeile } from "@/services/auszahlung";
 import type { AuszahlungGruppe as GruppeDienst, AuszahlungTeil as TeilDienst } from "@/services/auszahlung-gruppe";
 import type { Anteil } from "@/lib/ausgabe-anteile";
 import type { AuftragImZeitraum, AuftragsAusgabeZeile, AusgabeAnsicht } from "@/services/ausgabe";
+import type { FirmenverrechnungAnsicht } from "@/services/firmenverrechnung";
 import { bewegungenSuche, type BewegungFilter } from "./geld-logik";
 
 /** Teil einer Auszahlung; `storniert` (dann Vorschuss 0) kommt mit dem Storno dazu, fehlt es, gilt false. */
@@ -29,6 +30,15 @@ export function uebersichtLaden(): Promise<ApiAntwort<GeldUebersicht>> {
 export function bewegungenLaden(f: BewegungFilter): Promise<ApiAntwort<Bewegung[]>> {
   const q = bewegungenSuche(f);
   return apiAufruf<Bewegung[]>(`/api/v1/geld/bewegungen${q ? `?${q}` : ""}`);
+}
+
+/** Verrechnung zwischen den Firmen (P4): Stand, Posten im Zeitraum, Umbuchungen über Kreuz. */
+export function verrechnungLaden(von: string, bis: string, signal?: AbortSignal): Promise<ApiAntwort<FirmenverrechnungAnsicht>> {
+  const q = new URLSearchParams();
+  if (von) q.set("von", von);
+  if (bis) q.set("bis", bis);
+  const s = q.toString();
+  return apiAufruf<FirmenverrechnungAnsicht>(`/api/v1/geld/verrechnung${s ? `?${s}` : ""}`, { signal });
 }
 
 /** Ausschnitt einer Zeile aus `GET /api/v1/geld/orte` (alle Orte, auch stillgelegte). */

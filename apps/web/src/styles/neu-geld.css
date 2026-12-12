@@ -182,7 +182,7 @@
 
 [data-neu] .gs-kennzahlen {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
   gap: 12px;
   margin: 0;
   padding: 0;
@@ -1039,6 +1039,143 @@
   }
 
   [data-neu] .gs-aktionen > * {
+    flex: 1 1 auto;
+  }
+}
+
+/* ── Verrechnung zwischen den Firmen und Abos (P4) ───── */
+
+[data-neu] .gs-stand {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 14px 16px;
+  border-radius: 18px;
+  background: var(--fill-3);
+  box-shadow: inset 0 0 0 1px var(--rim), var(--shadow);
+}
+
+[data-neu] .gs-stand[data-ton="gold"] {
+  background: color-mix(in srgb, var(--gold) 12%, var(--fill-3));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--gold) 35%, var(--fill-3)), var(--shadow);
+}
+
+[data-neu] .gs-stand-zeile {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+}
+
+[data-neu] .gs-stand-satz {
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+[data-neu] .gs-stand[data-ton="gold"] .gs-stand-satz {
+  color: var(--gold-ink);
+}
+
+[data-neu] .gs-hinweis-liste {
+  flex-basis: 100%;
+  margin: 0;
+  padding-left: 18px;
+  font-size: 13px;
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+}
+
+[data-neu] .gs-kennzahl-zeilen {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+[data-neu] .gs-abos {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+[data-neu] .gs-abo {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  grid-template-areas: "text betrag knoepfe";
+  align-items: center;
+  gap: 4px 12px;
+  padding: 8px 8px 8px 12px;
+  border-radius: 14px;
+  background: var(--fill-3);
+  box-shadow: inset 0 0 0 1px var(--rim);
+  font-size: 13px;
+}
+
+[data-neu] .gs-abo-text {
+  grid-area: text;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+[data-neu] .gs-abo-name {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+[data-neu] .gs-abo-meta {
+  font-size: 12px;
+  color: var(--ink-2);
+}
+
+[data-neu] .gs-abo[data-ueberfaellig] .gs-abo-meta b {
+  color: var(--gold-ink);
+  font-weight: 600;
+}
+
+[data-neu] .gs-abo-betrag {
+  grid-area: betrag;
+  justify-self: end;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+[data-neu] .gs-abo-knoepfe {
+  grid-area: knoepfe;
+  display: flex;
+  gap: 6px;
+}
+
+@media (max-width: 480px) {
+  [data-neu] .gs-stand-satz {
+    font-size: 17px;
+  }
+
+  [data-neu] .gs-stand-zeile > * {
+    flex: 1 1 auto;
+  }
+
+  [data-neu] .gs-abo {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      "text betrag"
+      "knoepfe knoepfe";
+  }
+
+  [data-neu] .gs-abo-knoepfe > * {
     flex: 1 1 auto;
   }
 }

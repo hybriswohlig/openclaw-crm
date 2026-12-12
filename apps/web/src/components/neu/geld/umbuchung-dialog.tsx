@@ -14,7 +14,7 @@ import {
 } from "@/components/glassyui/glass-dialog";
 import { euroText } from "@/lib/anzeige";
 import { berlinDateString } from "@/lib/berlin-date";
-import { eurosToCents } from "@/lib/work-ui";
+import { centsToEuroInputValue, eurosToCents } from "@/lib/work-ui";
 import { alleOrteLaden, umbuchungBuchen, useGeldStamm, type GeldStamm } from "./geld-api";
 import { OrtAuswahl, StammHinweis } from "./geld-felder";
 import { umbuchungHilfe, UMBUCHUNG_WAHL, umbuchungVorbelegung, type UmbuchungWahl } from "./geld-logik";
@@ -29,15 +29,26 @@ const AUSSEN = "außerhalb (Einlage oder Entnahme)";
  * Art `person` an (der Server erlaubt dort eine stillgelegte Quelle). Schreibt
  * über `POST /api/v1/geld/umbuchung`; Fehler der Route bleiben im Dialog.
  */
+/** Vorbelegung von außen, etwa „Ausgleich buchen“ aus der Verrechnung (P4). */
+export interface UmbuchungVorbelegt {
+  art: UmbuchungWahl;
+  vonId: string;
+  nachId: string;
+  betragCents: number | null;
+  notiz?: string;
+}
+
 export function UmbuchungDialog({
   firma,
   stamm,
+  vorbelegt,
   portalZiel,
   onFertig,
   onSchliessen,
 }: {
   firma?: string;
   stamm?: GeldStamm;
+  vorbelegt?: UmbuchungVorbelegt;
   portalZiel?: HTMLElement;
   onFertig: () => void;
   onSchliessen: () => void;
@@ -53,6 +64,7 @@ export function UmbuchungDialog({
           <Formular
             stamm={zustand.stamm}
             firma={firma ?? null}
+            vorbelegt={vorbelegt ?? null}
             beschaeftigt={beschaeftigt}
             setBeschaeftigt={setBeschaeftigt}
             onFertig={onFertig}
@@ -69,6 +81,7 @@ export function UmbuchungDialog({
 function Formular({
   stamm,
   firma,
+  vorbelegt,
   beschaeftigt,
   setBeschaeftigt,
   onFertig,
@@ -76,18 +89,19 @@ function Formular({
 }: {
   stamm: GeldStamm;
   firma: string | null;
+  vorbelegt: UmbuchungVorbelegt | null;
   beschaeftigt: boolean;
   setBeschaeftigt: (b: boolean) => void;
   onFertig: () => void;
   onSchliessen: () => void;
 }) {
-  const [art, setArt] = useState<UmbuchungWahl>("abhebung");
-  const start = umbuchungVorbelegung("abhebung", stamm.orte, firma);
+  const [art, setArt] = useState<UmbuchungWahl>(vorbelegt?.art ?? "abhebung");
+  const start = vorbelegt ?? umbuchungVorbelegung("abhebung", stamm.orte, firma);
   const [vonId, setVonId] = useState(start.vonId);
   const [nachId, setNachId] = useState(start.nachId);
-  const [betrag, setBetrag] = useState("");
+  const [betrag, setBetrag] = useState(() => (vorbelegt?.betragCents ? centsToEuroInputValue(vorbelegt.betragCents) : ""));
   const [datum, setDatum] = useState(() => berlinDateString());
-  const [notiz, setNotiz] = useState("");
+  const [notiz, setNotiz] = useState(vorbelegt?.notiz ?? "");
   const [fehler, setFehler] = useState<string | null>(null);
   const laeuft = useRef(false);
   // Stillgelegte Personen-Orte für die Bargeldabgabe, einmal nachgeladen; ein Fehler lässt sie nur weg.

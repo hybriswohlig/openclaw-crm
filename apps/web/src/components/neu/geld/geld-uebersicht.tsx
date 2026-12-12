@@ -5,25 +5,30 @@ import { GlassPanel } from "@/components/glassyui/glass-panel";
 import { euroText } from "@/lib/anzeige";
 import { GELDORT_ART_TEXT, type GeldUebersicht } from "@/lib/geldorte";
 import { bestandAnzeige, orteNachFirma } from "./geld-logik";
+import { standKarte } from "./verrechnung-logik";
 
 /**
  * Reiter „Übersicht“: je Firma ein Panel mit einer Karte je Geldort (Name,
  * Art, „liegt bei …“, Bestand groß; Inhaber im Minus als „Firma schuldet
  * <Geldort> X“). Klick auf eine Karte zeigt die Bewegungen dieses Orts.
- * Darunter die Kennzahlen „Offen an Mitarbeiter“ und „Schuld an Inhaber“
- * (immer über alle Firmen, so liefert sie die Route). Texte neutral, das Büro
- * liest mit. `daten` null: Ladebild.
+ * Darunter die Kennzahlen „Offen an Mitarbeiter“ (über alle Firmen),
+ * „Firma schuldet Inhaber“ (je Inhaber-Geldort im Minus ein Satz, mit
+ * Firmenfilter nur dessen Firma) und „Stand zwischen den Firmen“ (P4, aus
+ * derselben Quelle wie der Reiter Verrechnung). Texte neutral, das Büro liest
+ * mit. `daten` null: Ladebild.
  */
 export function GeldUebersichtAnsicht({
   daten,
   firma,
   onGeldort,
   onBezahlen,
+  onVerrechnung,
 }: {
   daten: GeldUebersicht | null;
   firma: string | null;
   onGeldort: (id: string) => void;
   onBezahlen: () => void;
+  onVerrechnung: () => void;
 }) {
   if (!daten) {
     return (
@@ -45,7 +50,9 @@ export function GeldUebersichtAnsicht({
   }
 
   const gruppen = orteNachFirma(daten.orte, daten.firmen, firma);
-  const schuld = daten.inhaberSchuldCents;
+  const schulden = (daten.inhaberSchulden ?? []).filter((x) => !firma || x.firmaId === firma);
+  const schuld = schulden.reduce((s, x) => s + x.betragCents, 0);
+  const verrechnung = standKarte(daten.firmenStand ?? [], daten.firmen);
 
   return (
     <div className="gs-firmen-liste">
@@ -107,13 +114,34 @@ export function GeldUebersichtAnsicht({
           </span>
         </li>
         <li className="gs-kennzahl" data-ton={schuld > 0 ? "gold" : undefined}>
-          <span className="gs-kennzahl-titel">Schuld an Inhaber</span>
+          <span className="gs-kennzahl-titel">Firma schuldet Inhaber</span>
           <b className="gs-kennzahl-wert">{euroText(schuld)}</b>
+          {schulden.length > 0 ? (
+            <ul className="gs-kennzahl-zeilen gs-kennzahl-hinweis">
+              {schulden.map((x) => (
+                <li key={x.geldortId}>
+                  {x.firmaName} schuldet {x.geldortName} {euroText(x.betragCents)}
+                </li>
+              ))}
+            </ul>
+          ) : null}
           <span className="gs-kennzahl-hinweis">
             {schuld > 0 ? "Privat ausgelegt. Zurück geht es per Umbuchung „Rückzahlung an Inhaber“." : "Nichts privat ausgelegt."}
-            {firma ? " Über alle Firmen." : null}
           </span>
         </li>
+        {verrechnung ? (
+          <li className="gs-kennzahl" data-ton={verrechnung.offen ? "gold" : undefined}>
+            <span className="gs-kennzahl-titel">Stand zwischen den Firmen</span>
+            <b className="gs-kennzahl-wert">{euroText(verrechnung.wertCents)}</b>
+            <span className="gs-kennzahl-hinweis">
+              {verrechnung.satz}
+              {verrechnung.offen ? "." : null}{" "}
+              <button type="button" className="gs-link-knopf" onClick={onVerrechnung}>
+                Posten ansehen
+              </button>
+            </span>
+          </li>
+        ) : null}
       </ul>
     </div>
   );

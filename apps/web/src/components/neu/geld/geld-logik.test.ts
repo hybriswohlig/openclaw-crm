@@ -395,6 +395,7 @@ describe("kleine Texte", () => {
   it("reiterAus", () => {
     expect(reiterAus("bewegungen")).toBe("bewegungen");
     expect(reiterAus("kundengeld")).toBe("kundengeld");
+    expect(reiterAus("verrechnung")).toBe("verrechnung");
     expect(reiterAus(null)).toBe("uebersicht");
     expect(reiterAus("quatsch")).toBe("uebersicht");
   });

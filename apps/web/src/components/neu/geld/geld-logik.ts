@@ -11,12 +11,13 @@ import { verteile, type Verteilung } from "@/lib/zuordnung";
 
 // ─── Reiter und Filter ────────────────────────────────────────────────────────
 
-export const GELD_REITER = ["uebersicht", "bewegungen", "kundengeld"] as const;
+export const GELD_REITER = ["uebersicht", "bewegungen", "verrechnung", "kundengeld"] as const;
 export type GeldReiter = (typeof GELD_REITER)[number];
 
 export const REITER_TITEL: Record<GeldReiter, string> = {
   uebersicht: "Übersicht",
   bewegungen: "Bewegungen",
+  verrechnung: "Verrechnung",
   kundengeld: "Kundengeld",
 };
 

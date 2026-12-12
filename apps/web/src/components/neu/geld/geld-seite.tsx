@@ -19,7 +19,9 @@ import { GeldBewegungen } from "./geld-bewegungen";
 import { GeldKontext } from "./geld-kontext";
 import { firmaKurz, GELD_REITER, REITER_TITEL, reiterAus, type GeldReiter } from "./geld-logik";
 import { GeldUebersichtAnsicht } from "./geld-uebersicht";
-import { UmbuchungDialog } from "./umbuchung-dialog";
+import { GeldVerrechnung } from "./geld-verrechnung";
+import { UmbuchungDialog, type UmbuchungVorbelegt } from "./umbuchung-dialog";
+import { ausgleichVorbelegung } from "./verrechnung-logik";
 
 type Zustand = { art: "laden" } | { art: "fehler"; meldung: string } | { art: "fertig"; daten: GeldUebersicht };
 type DialogArt = "bezahlen" | "umbuchung" | "ausgabe";
@@ -28,6 +30,7 @@ type Personen = { art: "laden" } | { art: "fehler"; meldung: string } | { art: "
 const ZWEITE: Record<GeldReiter, string> = {
   uebersicht: "Wo euer Geld gerade liegt",
   bewegungen: "Was rein- und rausging",
+  verrechnung: "Was sich die Firmen gegenseitig schulden",
   kundengeld: "Was Kunden noch zahlen",
 };
 
@@ -41,9 +44,11 @@ function seitenUrl(reiter: GeldReiter, geldort: string | null): string {
 }
 
 /**
- * /app/kasse, Titel „Geld“ (P1a, Task 10): Kopf mit Firmenfilter, drei Reiter
+ * /app/kasse, Titel „Geld“ (P1a, Task 10): Kopf mit Firmenfilter, Reiter
  * „Übersicht“ (Geldorte je Firma mit Bestand, offene Löhne, Schuld an den
- * Inhaber), „Bewegungen“ (gefilterte Liste, Auszahlungen aufklappbar) und
+ * Inhaber, Stand zwischen den Firmen, fällige Abos), „Bewegungen“ (gefilterte
+ * Liste, Auszahlungen aufklappbar), „Verrechnung“ (P4: Stand und Posten
+ * zwischen den Firmen, „Ausgleich buchen“ öffnet die Umbuchung vorbelegt) und
  * „Kundengeld“ (die übergebene Kasse, Firma aus diesem Kopf; am Reiter die
  * Zahl der wartenden Einträge wie in der Leiste). Reiter und
  * Geldortfilter stehen in der Adresse (`?reiter=`, `?geldort=`). Ausgabe,
@@ -60,6 +65,7 @@ export function GeldSeite({ kundengeld }: { kundengeld: React.ReactNode }) {
   const [zustand, setZustand] = useState<Zustand>({ art: "laden" });
   const [personenZustand, setPersonenZustand] = useState<Personen>({ art: "laden" });
   const [dialog, setDialog] = useState<DialogArt | null>(null);
+  const [umbuchungVorbelegt, setUmbuchungVorbelegt] = useState<UmbuchungVorbelegt | undefined>(undefined);
   const [einnahmeHinweis, setEinnahmeHinweis] = useState(false);
   const [stand, setStand] = useState(0);
   const lauf = useRef(0);
@@ -136,6 +142,7 @@ export function GeldSeite({ kundengeld }: { kundengeld: React.ReactNode }) {
 
   const nachBuchung = useCallback(() => {
     setDialog(null);
+    setUmbuchungVorbelegt(undefined);
     void laden(true);
     setStand((s) => s + 1);
   }, [laden]);
@@ -204,7 +211,14 @@ export function GeldSeite({ kundengeld }: { kundengeld: React.ReactNode }) {
             <GlassButton size="sm" variant="ghost" onClick={() => setDialog("ausgabe")}>
               Ausgabe
             </GlassButton>
-            <GlassButton size="sm" variant="ghost" onClick={() => setDialog("umbuchung")}>
+            <GlassButton
+              size="sm"
+              variant="ghost"
+              onClick={() => {
+                setUmbuchungVorbelegt(undefined);
+                setDialog("umbuchung");
+              }}
+            >
               Umbuchung
             </GlassButton>
             <GlassButton size="sm" onClick={() => setDialog("bezahlen")}>
@@ -245,7 +259,13 @@ export function GeldSeite({ kundengeld }: { kundengeld: React.ReactNode }) {
               </GlassButton>
             </div>
           ) : (
-            <GeldUebersichtAnsicht daten={daten} firma={firmaFilter} onGeldort={zumGeldort} onBezahlen={() => setDialog("bezahlen")} />
+            <GeldUebersichtAnsicht
+              daten={daten}
+              firma={firmaFilter}
+              onGeldort={zumGeldort}
+              onBezahlen={() => setDialog("bezahlen")}
+              onVerrechnung={() => reiterWaehlen("verrechnung")}
+            />
           )
         ) : null}
 
@@ -261,6 +281,16 @@ export function GeldSeite({ kundengeld }: { kundengeld: React.ReactNode }) {
           />
         ) : null}
 
+        {reiter === "verrechnung" ? (
+          <GeldVerrechnung
+            stand={stand}
+            onAusgleich={(s) => {
+              setUmbuchungVorbelegt(ausgleichVorbelegung(s, daten?.orte ?? []));
+              setDialog("umbuchung");
+            }}
+          />
+        ) : null}
+
         {reiter === "kundengeld" ? <GeldKontext.Provider value={kontext}>{kundengeld}</GeldKontext.Provider> : null}
       </div>
 
@@ -268,7 +298,17 @@ export function GeldSeite({ kundengeld }: { kundengeld: React.ReactNode }) {
         <BezahlenDialog firma={firmaVorbelegt} stamm={stamm} portalZiel={portalZiel} onFertig={nachBuchung} onSchliessen={() => setDialog(null)} />
       ) : null}
       {dialog === "umbuchung" ? (
-        <UmbuchungDialog firma={firmaVorbelegt} stamm={stamm} portalZiel={portalZiel} onFertig={nachBuchung} onSchliessen={() => setDialog(null)} />
+        <UmbuchungDialog
+          firma={firmaVorbelegt}
+          stamm={stamm}
+          vorbelegt={umbuchungVorbelegt}
+          portalZiel={portalZiel}
+          onFertig={nachBuchung}
+          onSchliessen={() => {
+            setDialog(null);
+            setUmbuchungVorbelegt(undefined);
+          }}
+        />
       ) : null}
       {dialog === "ausgabe" ? (
         <AusgabeDialog firma={firmaVorbelegt} stamm={stamm} portalZiel={portalZiel} onFertig={nachBuchung} onSchliessen={() => setDialog(null)} />
