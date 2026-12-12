@@ -152,6 +152,28 @@ describe.skipIf(!url)("Personalkosten auf Postgres", { timeout: 20_000 }, () => 
   it("Altsaldo stornieren oder verringern ändert Personalkosten und Gewinn keines Monats (P3)", async () => {
     const { getCompanyComparison } = await import("./statistics");
     const vorher = (await getCompanyComparison(ws, "30d")).find((z) => z.companyId === firmaK)!;
+    // Firmenübersicht und Firmendetails (Abschlussreview W1): gleiche Regel wie Marge und Statistik.
+    const { getCompanyDetails, getFinancialOverview } = await import("./financial");
+    const monat = heute.slice(0, 7);
+    const firmenSicht = async () => {
+      const out: Record<string, unknown> = {};
+      for (const m of [monat, null]) {
+        const o = await getFinancialOverview(ws, m);
+        const k = o.companyBreakdown.find((z) => z.companyId === firmaK)!;
+        const d = await getCompanyDetails(ws, firmaK, m);
+        out[String(m)] = {
+          summe: o.summary.totalEmployeeCosts,
+          firma: k.employeeCosts,
+          ergebnis: k.netResult,
+          details: d.totals.employeeCosts,
+          detailsErgebnis: d.totals.netResult,
+        };
+      }
+      return out;
+    };
+    const sichtVorher = await firmenSicht();
+    // 100 Lohn + 20 Alt-Erstattung + 50 Lohn: Auslage mit Ausgabe nur über die Ausgabe, kein Sachbezug, Übertragspaar 0.
+    expect(sichtVorher[monat]).toMatchObject({ summe: 170, firma: 170, details: 170 });
     const { altsaldoKorrigieren } = await import("./lohn");
     // Teilweise (120 → 50), dann ganz weg: Gegenzeilen und Ersatzzeile hängen am Übertrag.
     const { neuId } = await altsaldoKorrigieren(ws, uebertragId, 5000, null, { notiz: "längst bezahlt" });
@@ -160,6 +182,7 @@ describe.skipIf(!url)("Personalkosten auf Postgres", { timeout: 20_000 }, () => 
     expect(nachher.employeeCosts).toBeCloseTo(vorher.employeeCosts, 6);
     expect(nachher.margin).toBeCloseTo(vorher.margin, 6);
     expect(nachher.monthlySeries).toEqual(vorher.monthlySeries);
+    expect(await firmenSicht()).toEqual(sichtVorher);
     // 100 + 20 + 50 wie oben; Sachbezug (30) zählt seit P1b nicht, die Altsaldo-Kette seit P3 nicht.
     expect(nachher.employeeCosts).toBeCloseTo(170, 6);
     const [{ n }] = await sql`select count(*)::int as n from employee_ledger where workspace_id = ${ws} and quelle in ('uebertrag', 'korrektur')`;

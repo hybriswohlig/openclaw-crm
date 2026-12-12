@@ -65,15 +65,6 @@ export type EmployeeLedgerKind =
   | "payment"
   | "in_kind";
 
-/**
- * Ledger kinds that count as Personalkosten / Betriebsausgabe in der
- * Firmenübersicht: earnings, plus reimbursements (Auslagen, z.B. Sprit).
- * `payment` rows stay excluded, they merely settle an already-recognised
- * earning in cash. Sachbezug (`in_kind`) begleicht Lohn in Waren und zählt
- * seit P1b nirgends mehr als Kosten (Entscheidung 12.12.2026, wie Marge,
- * Statistik und Umsatz & Quellen in services/auftragskosten.ts).
- */
-const COST_LEDGER_KINDS: EmployeeLedgerKind[] = ["earning", "reimbursement"];
 
 /**
  * Resolve the live operating company of a deal (the `operating_company`
@@ -2637,9 +2628,9 @@ export async function getFinancialOverview(
     .from(expenses)
     .where(and(eq(expenses.workspaceId, workspaceId), expenseDateCond));
 
-  // Employee labour cost = earnings + reimbursements + in-kind purchases
-  // (owner decision 2026-06-12). `payment` rows merely settle an
-  // already-recognised cost and stay excluded.
+  // Personalkosten nach `personalkostenFilter` (services/auftragskosten.ts):
+  // Lohn und Erstattungen ohne verknüpfte Ausgabe, ohne Sachbezug (P1b) und
+  // ohne die Altsaldo-Kette (P3). `payment` begleicht nur und zählt nicht.
   const empTxRows = await db
     .select({
       dealRecordId: employeeLedger.dealRecordId,
@@ -2653,7 +2644,9 @@ export async function getFinancialOverview(
     .where(
       and(
         eq(employeeLedger.workspaceId, workspaceId),
-        inArray(employeeLedger.kind, COST_LEDGER_KINDS),
+        // Eine Regel mit Marge und Statistik (`personalkostenFilter`): ohne Sachbezug, ohne die
+        // Altsaldo-Kette, Auslage mit Ausgabe nur über die Ausgabe (Abschlussreview W1).
+        personalkostenFilter(),
         empTxDateCond
       )
     );
@@ -3184,8 +3177,7 @@ export async function getCompanyDetails(
     .from(expenses)
     .where(and(eq(expenses.workspaceId, workspaceId), expenseDateCond));
 
-  // Labour cost rows: earnings + reimbursements + in-kind purchases
-  // (owner decision 2026-06-12). `payment` rows stay excluded.
+  // Personalkosten nach `personalkostenFilter`, wie in getFinancialOverview.
   const empTxRows = await db
     .select({
       id: employeeLedger.id,
@@ -3205,7 +3197,9 @@ export async function getCompanyDetails(
     .where(
       and(
         eq(employeeLedger.workspaceId, workspaceId),
-        inArray(employeeLedger.kind, COST_LEDGER_KINDS),
+        // Eine Regel mit Marge und Statistik (`personalkostenFilter`): ohne Sachbezug, ohne die
+        // Altsaldo-Kette, Auslage mit Ausgabe nur über die Ausgabe (Abschlussreview W1).
+        personalkostenFilter(),
         empTxDateCond
       )
     );
