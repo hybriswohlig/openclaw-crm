@@ -18,6 +18,7 @@
  * - Korrekturen: Die alte Zeile heißt „korrigiert“, die Gegenzeile
  *   „correction“ (mit der Art der alten Zeile), die neue Zeile „replaces“.
  */
+import { createHash } from "node:crypto";
 import type {
   CrewCashMovement,
   CrewCompany,
@@ -274,10 +275,13 @@ export function eintraegeAus(zeilen: readonly AbrZeile[], zuordnungen: readonly 
     });
   }
 
-  for (const [key, r] of rest) {
+  let nr = 0;
+  for (const [key, r] of [...rest].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
     if (r.cents === 0) continue;
+    nr += 1;
     out.push({
-      id: `aelter-${key || "ohne"}`,
+      // Ohne Firmen-ID (K1): Marke und laufende Nummer.
+      id: `aelter-${firma(key || null) ?? "ohne"}-${nr}`,
       date: r.datum,
       company: firma(key || null),
       kind: "older",
@@ -407,6 +411,16 @@ export interface KasseFluss {
  * Startbestand plus Flüsse ab dem Startdatum des Geldorts. Auszahlungen, die
  * kein Geld bewegt haben, filtert der Dienst vorher (`auszahlungBewegtGeld`).
  */
+/**
+ * ID einer Bewegung im Firmengeld: stabil, aber nicht rückführbar (K1). Die
+ * Quellzeilen sind Kundenzahlungen, Umbuchungen der Firma oder Kontozeilen von
+ * Kollegen; ihre IDs gehören nicht ins Portal. Mit der Person gesalzen, damit
+ * zwei Personen für dieselbe Zeile nicht dieselbe ID sehen.
+ */
+export function bewegungsId(ich: string, roh: string): string {
+  return `b-${createHash("sha256").update(`${ich}|${roh}`, "utf8").digest("hex").slice(0, 20)}`;
+}
+
 export function kasseAus(
   orte: readonly KasseOrt[],
   fluesse: readonly KasseFluss[],
@@ -472,6 +486,6 @@ export function kasseAus(
   const cash = [...jeMarke.values()].filter((c) => c.amountCents !== 0).sort((a, b) => rang(a.company) - rang(b.company));
   const movements = roh
     .sort((a, b) => neuesteZuerst({ datum: a.date, angelegt: a.angelegt, id: a.id }, { datum: b.date, angelegt: b.angelegt, id: b.id }))
-    .map(({ angelegt: _a, ortId: _o, ...m }) => m);
+    .map(({ angelegt: _a, ortId: _o, ...m }) => ({ ...m, id: bewegungsId(k.ich, m.id) }));
   return { cash, cashTotalCents, movements };
 }

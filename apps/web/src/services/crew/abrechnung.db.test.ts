@@ -256,4 +256,34 @@ describe.skipIf(!url)("Meine Abrechnungen auf Postgres", { timeout: 60_000 }, ()
       await sql`delete from workspaces where id = ${w}`;
     }
   });
+
+  it("K1: keine internen IDs (Geldort, Firma, Zeilen anderer) in den IDs, auch mit Startbestand und Altsaldo-Rest", async () => {
+    const p = randomUUID();
+    const ort = randomUUID();
+    await sql`insert into employees (id, workspace_id, name, hourly_rate) values (${p}, ${ws}, 'Rest Person', '20.00')`;
+    await sql`insert into geldorte (id, workspace_id, operating_company_id, art, name, employee_id, start_datum, startbestand_cents) values
+      (${ort}, ${ws}, ${kottke}, 'person', 'Bargeld bei Rest Person', ${p}, '2026-12-12', 1500)`;
+    // Altzeilen 300, Übertrag nur 250: Rest 50 als „ältere Buchungen“.
+    await sql`insert into employee_ledger (id, workspace_id, employee_id, date, kind, amount, operating_company_id, description, created_at) values
+      (${randomUUID()}, ${ws}, ${p}, '2026-11-01', 'earning', '300.00', ${kottke}, 'alt', '2026-11-01 10:00:00')`;
+    await sql`insert into employee_ledger (id, workspace_id, employee_id, date, kind, amount, operating_company_id, quelle, description, created_at) values
+      (${randomUUID()}, ${ws}, ${p}, '2026-12-12', 'earning', '-250.00', ${kottke}, 'korrektur', 'Übertrag Altsaldo (Gegenbuchung)', '2026-12-12 21:00:00'),
+      (${randomUUID()}, ${ws}, ${p}, '2026-12-12', 'earning', '250.00', ${kottke}, 'uebertrag', 'Altsaldo bis 12.12.2026', '2026-12-12 21:00:00')`;
+    // Ein Kollege bekommt Lohn aus dem Firmengeld der Person.
+    const kollegenZeile = (await auszahlungBuchen(ws, { employeeId: ali, firmaId: kottke, betragCents: 500, datum: "2026-12-14", geldortId: ort }, "u1")).ledgerId;
+    const pk = { ...k, employee: { ...k.employee, id: p } };
+    const e = await crewBuchungen(pk, alle);
+    expect(e.entries.find((x) => x.kind === "older")).toMatchObject({ amountCents: 5000 });
+    const c = await crewFirmengeld(pk, alle);
+    expect(c.movements.map((m) => m.kind).sort()).toEqual(["paid_colleague", "start"]);
+    expect(c.cashTotalCents).toBe(1000);
+    const ids = [...e.entries.map((x) => x.id), ...c.movements.map((m) => m.id)].join(" ");
+    for (const intern of [ort, kottke, ceylan, ws, kollegenZeile, ali]) expect(ids).not.toContain(intern);
+    // Stabil: derselbe Aufruf gibt dieselben IDs.
+    expect((await crewFirmengeld(pk, alle)).movements.map((m) => m.id)).toEqual(c.movements.map((m) => m.id));
+    await sql`delete from ledger_zuordnungen where auszahlung_id = ${kollegenZeile}`;
+    await sql`delete from employee_ledger where id = ${kollegenZeile} or employee_id = ${p}`;
+    await sql`delete from geldorte where id = ${ort}`;
+    await sql`delete from employees where id = ${p}`;
+  });
 });

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   basisAus,
+  bewegungsId,
   eintraegeAus,
   kasseAus,
   kategorieAus,
@@ -165,6 +166,7 @@ describe("eintraegeAus", () => {
     const e = eintraegeAus([alt, gegen, ueb], [], ctx);
     const aelter = e.find((x) => x.kind === "older")!;
     expect(aelter).toMatchObject({ amountCents: 5000, company: "kottke", legacy: true, until: "2026-12-12" });
+    expect(aelter.id).not.toContain(K);
     expect(saldenAus(e).totalCents).toBe(30000);
   });
 
@@ -279,13 +281,17 @@ describe("kasseAus", () => {
     expect(r.cash).toEqual([{ company: "kottke", amountCents: 3000 }]);
     const kinds = Object.fromEntries(r.movements.map((m) => [m.id, [m.kind, m.amountCents]]));
     expect(kinds).toEqual({
-      z: ["collected", 80000],
-      selbst: ["paid_self", -15000],
-      kollege: ["paid_colleague", -12000],
-      "ab-von": ["handed_in", -50000],
+      [bewegungsId(ICH, "z")]: ["collected", 80000],
+      [bewegungsId(ICH, "selbst")]: ["paid_self", -15000],
+      [bewegungsId(ICH, "kollege")]: ["paid_colleague", -12000],
+      [bewegungsId(ICH, "ab-von")]: ["handed_in", -50000],
     });
-    expect(r.movements.find((m) => m.id === "z")!.job).toEqual(job);
+    expect(bewegungsId("e-anders", "z")).not.toBe(bewegungsId(ICH, "z"));
+    expect(r.movements.find((m) => m.id === bewegungsId(ICH, "z"))!.job).toEqual(job);
     expect(JSON.stringify(r)).not.toMatch(/e-y|kasse/);
+    // K1: Bewegungs-IDs sind nicht rückführbar (kein Zeilen- oder Geldort-Schlüssel).
+    for (const m of r.movements) expect(m.id).toMatch(/^b-[0-9a-f]{20}$/);
+    expect(r.movements.map((m) => m.id).join(" ")).not.toMatch(/selbst|kollege|ab-von|\bz\b|o1/);
     expect(CrewCashResponse.parse({ ...r, next: null }).movements).toHaveLength(4);
   });
 
