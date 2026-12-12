@@ -456,6 +456,13 @@
       "when": 1797120000000,
       "tag": "0074_notes_quelle",
       "breakpoints": true
+    },
+    {
+      "idx": 75,
+      "version": "7",
+      "when": 1797206400000,
+      "tag": "0075_ausgaben_aufteilung",
+      "breakpoints": true
     }
   ]
 }

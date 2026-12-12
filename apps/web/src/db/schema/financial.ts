@@ -280,10 +280,17 @@ export const expenses = pgTable(
     geldortId: text("geldort_id"),
     /** Wer die Ausgabe aus eigener Tasche bezahlt hat (Migration 0073; FK im SQL). */
     bezahltVonEmployeeId: text("bezahlt_von_employee_id"),
+    /** Gegenbuchung: diese Zeile storniert die genannte Ausgabe (Migration 0075). */
+    stornoVonExpenseId: text("storno_von_expense_id").references((): AnyPgColumn => expenses.id, {
+      onDelete: "set null",
+    }),
     createdAt: timestamp("created_at").notNull().defaultNow(),
     updatedAt: timestamp("updated_at").notNull().defaultNow(),
   },
   (table) => [
+    uniqueIndex("expenses_storno_von_uniq")
+      .on(table.stornoVonExpenseId)
+      .where(sql`${table.stornoVonExpenseId} IS NOT NULL`),
     index("expenses_deal_idx").on(table.dealRecordId),
     index("expenses_workspace_idx").on(table.workspaceId),
     index("expenses_date_idx").on(table.date),

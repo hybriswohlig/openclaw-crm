@@ -4,7 +4,7 @@ import { workspaces } from "./workspace";
 import { records } from "./records";
 import { employees } from "./employees";
 import { employeeLedger } from "./employee-ledger";
-import { payments } from "./financial";
+import { expenses, payments } from "./financial";
 import type { GeldortArt, UmbuchungArt } from "@/lib/geldorte";
 
 // ─── Geldorte (Migration 0073) ────────────────────────────────────────────────
@@ -116,3 +116,57 @@ export const lohnEinstellungen = pgTable("lohn_einstellungen", {
   spritgeldCents: integer("spritgeld_cents").notNull().default(1500),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
+
+// ─── Aufteilung einer Ausgabe auf Aufträge (Migration 0075) ───────────────────
+// Hat eine Ausgabe Anteile, ist `expenses.deal_record_id` null und die Summe
+// der Anteile gleich dem Betrag (erzwingt `services/ausgabe.ts`). Storno einer
+// geteilten Ausgabe bekommt dieselben Anteile mit negativem Betrag.
+
+export const expenseAllocations = pgTable(
+  "expense_allocations",
+  {
+    id: text("id").primaryKey().$defaultFn(() => crypto.randomUUID()),
+    workspaceId: text("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    expenseId: text("expense_id")
+      .notNull()
+      .references(() => expenses.id, { onDelete: "cascade" }),
+    dealRecordId: text("deal_record_id")
+      .notNull()
+      .references(() => records.id),
+    /** Anteil in Cent, bei einer Storno-Ausgabe negativ (CHECK `<> 0`). */
+    betragCents: integer("betrag_cents").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("expense_allocations_expense_deal_uq").on(t.expenseId, t.dealRecordId),
+    index("expense_allocations_deal_idx").on(t.dealRecordId),
+    index("expense_allocations_workspace_idx").on(t.workspaceId),
+    check("expense_allocations_betrag_check", sql`${t.betragCents} <> 0`),
+  ]
+);
+
+// ─── Import von Geldbewegungen (Migration 0075) ───────────────────────────────
+// Eine Zeile je importierter CSV-Zeile: die Prüfsumme erkennt doppelte Zeilen
+// beim nächsten Import, `zielId` ist die angelegte Buchung.
+
+export const geldImportZeilen = pgTable(
+  "geld_import_zeilen",
+  {
+    id: text("id").primaryKey().$defaultFn(() => crypto.randomUUID()),
+    workspaceId: text("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    pruefsumme: text("pruefsumme").notNull(),
+    /** einnahme, ausgabe, auszahlung, umbuchung (CHECK `geld_import_zeilen_art_check`). */
+    art: text("art").$type<"einnahme" | "ausgabe" | "auszahlung" | "umbuchung">().notNull(),
+    zielId: text("ziel_id").notNull(),
+    createdBy: text("created_by"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("geld_import_zeilen_pruefsumme_uq").on(t.workspaceId, t.pruefsumme),
+    check("geld_import_zeilen_art_check", sql`${t.art} IN ('einnahme','ausgabe','auszahlung','umbuchung')`),
+  ]
+);
