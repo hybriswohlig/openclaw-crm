@@ -1490,6 +1490,8 @@ async function dispatch(client: CrmClient, name: string, args: Args): Promise<un
     case "crm_umbuchung_buchen":
     case "crm_ausgabe_buchen":
     case "crm_geldort_startbestand":
+    case "crm_ausgabe_stornieren":
+    case "crm_konto_buchen":
       return geldWerkzeug(
         { workspaceId: client.context.workspaceId, userId: client.context.userId, workspaceRole: client.context.workspaceRole },
         name as GeldWerkzeug,

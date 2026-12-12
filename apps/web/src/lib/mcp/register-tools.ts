@@ -1490,7 +1490,7 @@ export function registerCrmTools(server: McpServer, req?: Request, zugriff: Geld
   );
   geldTool(
     "crm_geld_bewegungen",
-    "Bewegungen lesen: Kundenzahlungen (einnahme), Ausgaben, Auszahlungen an Mitarbeiter und Umbuchungen, neueste zuerst, Beträge in Cent. Filter optional: firma und geldort (ID oder Name), art (einnahme, ausgabe, auszahlung, umbuchung), von und bis (JJJJ-MM-TT), person (ID oder Name, per Name nur aktive). limit Standard 50, höchstens 500; anzahl nennt alle Treffer. Der Übertrag des Altsaldos und seine Korrekturen sind keine Bewegung.",
+    "Bewegungen lesen: Kundenzahlungen (einnahme), Ausgaben, Auszahlungen an Mitarbeiter und Umbuchungen, neueste zuerst, Beträge in Cent. Filter optional: firma und geldort (ID oder Name), art (einnahme, ausgabe, auszahlung, umbuchung), von und bis (JJJJ-MM-TT), person (ID oder Name, per Name nur aktive). limit Standard 50, höchstens 500; anzahl nennt alle Treffer. Der Übertrag des Altsaldos und seine Korrekturen sind keine Bewegung. storniert true: zu dieser Zeile gibt es eine Gegenbuchung; umkehr true: die Zeile ist selbst die Gegenbuchung (Storno). Ausgaben nennen anteile: bei einer auf mehrere Aufträge aufgeteilten Ausgabe je Auftrag der Anteil in Cent, sonst leer.",
     {
       firma: z.string().optional(),
       geldort: z.string().optional(),
@@ -1504,12 +1504,12 @@ export function registerCrmTools(server: McpServer, req?: Request, zugriff: Geld
   );
   geldTool(
     "crm_mitarbeiter_konto",
-    `Mitarbeiterkonto einer Person (${PERSON}): Saldo je Firma und gesamt (plus heißt, die Firma schuldet der Person), offene Forderungen je Firma (Lohn, Spritgeld, Auslage, Altsaldo, älteste zuerst) und die Buchungen, neueste zuerst, mit Rechenbasis (Stunden und Sätze oder Pauschale) und bei Auszahlungen der Zuordnung auf die Forderungen. Beträge in Cent. Die IDs der Buchungen brauchst du für crm_konto_buchung_korrigieren. limit Standard 100.`,
+    `Mitarbeiterkonto einer Person (${PERSON}): Saldo je Firma und gesamt (plus heißt, die Firma schuldet der Person), offene Forderungen je Firma (Lohn, Spritgeld, Auslage, Altsaldo, älteste zuerst) und die Buchungen, neueste zuerst, mit Herkunft (quelle: lohn, spritgeld, auslage, sachbezug, auszahlung, vorschuss, korrektur, uebertrag), Rechenbasis (Stunden und Sätze oder Pauschale) und bei Auszahlungen der Zuordnung auf die Forderungen. freiStornierbar true: Sachbezug, Erstattung oder Lohn ohne Auftrag, stornierbar mit crm_konto_buchung_korrigieren. Beträge in Cent. Die IDs der Buchungen brauchst du für crm_konto_buchung_korrigieren. limit Standard 100.`,
     { person: z.string(), auchInaktive, limit: z.number().optional() }
   );
   geldTool(
     "crm_auftrag_kosten",
-    "Kosten eines Auftrags (auftrag = Deal-ID, finden mit crm_search): Lohn je Person mit Rechenbasis und Stand (offen, teilweise bezahlt, bezahlt mit Datum und Geldort), Spritgeld, Team mit „ist gefahren“, alte Lohnbuchungen, Ausgaben, Marge (Erlös, Kosten, Gewinn, Prozent) und die Liste „Zu prüfen“ für diesen Auftrag. Beträge in Cent. altauftrag true: Auftragsdatum vor dem Start der Lohnabrechnung.",
+    "Kosten eines Auftrags (auftrag = Deal-ID, finden mit crm_search): Lohn je Person mit Rechenbasis und Stand (offen, teilweise bezahlt, bezahlt mit Datum und Geldort), Spritgeld, Team mit „ist gefahren“, alte Lohnbuchungen, Ausgaben (direkte und Anteile aufgeteilter Ausgaben; anteil nennt dann Gesamtbetrag und Zahl der Aufträge, storniert true heißt: es gibt eine Gegenbuchung), Marge (Erlös, Kosten, Gewinn, Prozent) und die Liste „Zu prüfen“ für diesen Auftrag. Beträge in Cent. altauftrag true: Auftragsdatum vor dem Start der Lohnabrechnung.",
     { auftrag: z.string() }
   );
   geldTool(
@@ -1573,7 +1573,7 @@ export function registerCrmTools(server: McpServer, req?: Request, zugriff: Geld
   );
   geldTool(
     "crm_konto_buchung_korrigieren",
-    "Buchung im Mitarbeiterkonto stornieren oder korrigieren, immer als Gegenbuchung, nichts wird gelöscht. buchungId aus crm_mitarbeiter_konto, aktion stornieren oder korrigieren, notiz = Grund (steht an der Gegenzeile). Lohn: korrigieren mit stunden {arbeitMinuten, fahrtMinuten, satzArbeitCents?, satzFahrtCents?} oder pauschaleCents. Spritgeld: korrigieren mit betragCents (1 bis 2000 Euro). Grenzen der Lohnbasis: Pauschale 1 bis 2000 Euro, Minuten 0 bis 1440, Sätze 1 bis 200 Euro je Stunde. Altsaldo („Altsaldo bis …“, etwa wenn die Person längst bezahlt war): stornieren nimmt ihn ganz weg, korrigieren mit betragCents setzt einen kleineren Betrag (nur verringern, nie erhöhen); dabei fließt kein Geld aus einem Geldort, und es erscheint nicht in den Bewegungen. Auszahlung: nur stornieren (gruppe: true storniert die ganze Sammelauszahlung), danach neu buchen. Zuordnungen wandern mit oder werden wieder offen. Die Vorschau zeigt Saldo und offene Beträge vorher und danach. dryRun Standard true.",
+    "Buchung im Mitarbeiterkonto stornieren oder korrigieren, immer als Gegenbuchung, nichts wird gelöscht. buchungId aus crm_mitarbeiter_konto, aktion stornieren oder korrigieren, notiz = Grund (steht an der Gegenzeile). Lohn: korrigieren mit stunden {arbeitMinuten, fahrtMinuten, satzArbeitCents?, satzFahrtCents?} oder pauschaleCents. Spritgeld: korrigieren mit betragCents (1 bis 2000 Euro). Grenzen der Lohnbasis: Pauschale 1 bis 2000 Euro, Minuten 0 bis 1440, Sätze 1 bis 200 Euro je Stunde. Altsaldo („Altsaldo bis …“, etwa wenn die Person längst bezahlt war): stornieren nimmt ihn ganz weg, korrigieren mit betragCents setzt einen kleineren Betrag (nur verringern, nie erhöhen); dabei fließt kein Geld aus einem Geldort, und es erscheint nicht in den Bewegungen. Auszahlung: nur stornieren (gruppe: true storniert die ganze Sammelauszahlung), danach neu buchen. Sachbezug und Erstattung (Auslage ohne Beleg-Ausgabe): nur stornieren, danach neu buchen mit crm_konto_buchen. Lohn ohne Auftrag: stornieren oder korrigieren wie Lohn. Zuordnungen wandern mit oder werden wieder offen. Die Vorschau zeigt Saldo und offene Beträge vorher und danach. dryRun Standard true.",
     {
       buchungId: z.string(),
       aktion: z.enum(["stornieren", "korrigieren"]),
@@ -1608,19 +1608,42 @@ export function registerCrmTools(server: McpServer, req?: Request, zugriff: Geld
   );
   geldTool(
     "crm_ausgabe_buchen",
-    `Ausgabe buchen, an einem Auftrag (auftrag = Deal-ID; Firma ist die des Auftrags) oder als Gemeinkosten (ohne auftrag; firma: ${FIRMA}, Standard die Firma des Geldorts). betragCents ganze Cent, kategorie als Wert oder Name (etwa fuel oder Kraftstoff, toll oder Maut, truck_rental oder LKW-Miete; eine falsche nennt alle), geldort (${GELDORT}), datum JJJJ-MM-TT (Standard heute), beschreibung, empfaenger. zahlendeFirma optional, muss zur Firma des Geldorts passen. Bußgelder sind nie abziehbar. Eine Ausgabe auf mehrere Aufträge aufteilen (anteile) geht hier noch nicht. Gleiche Ausgabe am selben Tag: Warnung, gebucht wird dann nur mit trotzDublette: true. Die Vorschau zeigt Belegnummer und Bestand des Geldorts. dryRun Standard true.`,
+    `Ausgabe buchen: an einem Auftrag (auftrag = Deal-ID; Firma ist die des Auftrags), als Gemeinkosten (ohne auftrag) oder aufgeteilt auf mehrere Aufträge (anteile). Bei Gemeinkosten und Aufteilung ist firma (${FIRMA}) die Firma, die bezahlt hat, Standard die Firma des Geldorts. anteile: entweder eine Liste von Deal-IDs (gleichmäßig verteilt, ein Restcent landet bei einem der Aufträge) oder eine Liste von {auftrag, betragCents} mit ausdrücklichen Beträgen; mindestens zwei Aufträge, jeder einmal, die Summe muss genau betragCents ergeben; nicht zusammen mit auftrag. betragCents ganze Cent, kategorie als Wert oder Name (etwa fuel oder Kraftstoff, toll oder Maut, truck_rental oder LKW-Miete; eine falsche nennt alle), geldort (${GELDORT}), datum JJJJ-MM-TT (Standard heute), beschreibung, empfaenger, steuer (voll, teilweise, nicht; Standard wie die Kategorie, Bußgelder sind immer nicht abziehbar). zahlendeFirma optional, muss zur Firma des Geldorts passen. Gleiche Ausgabe am selben Tag (auch gleiche Aufteilung): Warnung, gebucht wird dann nur mit trotzDublette: true. Die Vorschau zeigt Anteile je Auftrag, Steuer, Belegnummer und Bestand des Geldorts. dryRun Standard true.`,
     {
       betragCents: z.number(),
       kategorie: z.string(),
       geldort: z.string(),
       auftrag: z.string().optional(),
+      anteile: z.array(z.union([z.string(), z.object({ auftrag: z.string(), betragCents: z.number() })])).optional(),
       firma: z.string().optional(),
       zahlendeFirma: z.string().optional(),
       datum: z.string().optional(),
       beschreibung: z.string().optional(),
       empfaenger: z.string().optional(),
-      anteile: z.unknown().optional(),
+      steuer: z.enum(["voll", "teilweise", "nicht"]).optional(),
       trotzDublette: z.boolean().optional(),
+      dryRun,
+    }
+  );
+  geldTool(
+    "crm_ausgabe_stornieren",
+    "Ausgabe stornieren, als Gegenbuchung: neue Zeile mit negativem Betrag, gleichem Datum, Geldort, Firma und Kategorie, Anteile einer aufgeteilten Ausgabe gespiegelt, eigene Belegnummer; nichts wird gelöscht. ausgabeId aus crm_geld_bewegungen oder crm_auftrag_kosten, grund optional (steht an der Gegenbuchung). Nicht möglich: eine schon stornierte Ausgabe, eine Gegenbuchung selbst, eine privat ausgelegte Ausgabe (die über das Konto der Person). Eine falsche Ausgabe wird storniert und danach neu gebucht. Die Vorschau zeigt Ausgabe, Gegenbuchung mit Anteilen und den Bestand des Geldorts vorher und danach. dryRun Standard true.",
+    { ausgabeId: z.string(), grund: z.string().optional(), dryRun }
+  );
+  geldTool(
+    "crm_konto_buchen",
+    `Freie Buchung im Mitarbeiterkonto. art lohn: Lohn ohne Auftrag (Bürotag, Schulung), entweder betragCents oder arbeitMinuten (mit dem Satz Arbeit der Person); danach wird offener Vorschuss verrechnet. art sachbezug: Lohn in Waren (betragCents), senkt den Saldo wie eine Auszahlung ohne Geldort, wird auf offene Forderungen verteilt (älteste zuerst) und zählt nicht als Kosten. art erstattung: Auslage ohne Beleg-Ausgabe (betragCents), optional an einem auftrag (Deal-ID), ist eine offene Forderung und zählt als Kosten. person (${PERSON}), firma (${FIRMA}; mit Auftrag die des Auftrags, sonst Pflicht, wenn es mehr als eine Firma gibt), datum JJJJ-MM-TT (Standard heute), notiz. Beträge in ganzen Cent (200 € = 20000). Gleiche Buchung derselben Person am selben Tag: Warnung, gebucht wird dann nur mit trotzDublette: true. Stornieren: crm_konto_buchung_korrigieren. Die Vorschau zeigt Zuordnung, Saldo und offene Beträge vorher und danach. dryRun Standard true.`,
+    {
+      art: z.enum(["lohn", "sachbezug", "erstattung"]),
+      person: z.string(),
+      betragCents: z.number().optional(),
+      arbeitMinuten: z.number().optional(),
+      auftrag: z.string().optional(),
+      firma: z.string().optional(),
+      datum: z.string().optional(),
+      notiz: z.string().optional(),
+      trotzDublette: z.boolean().optional(),
+      auchInaktive,
       dryRun,
     }
   );

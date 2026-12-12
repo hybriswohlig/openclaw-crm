@@ -13,25 +13,39 @@
  * lehnen sie ab. Beträge immer in ganzen Cent.
  */
 import { berlinDateString } from "@/lib/berlin-date";
-import { EXPENSE_CATEGORIES } from "@/lib/expense-categories";
+import { ANTEIL_FEHLER_TEXT, anteileGleichmaessig, type Anteil } from "@/lib/ausgabe-anteile";
+import { EXPENSE_CATEGORIES, type ExpenseTaxTreatment } from "@/lib/expense-categories";
 import { GeldortBuchungFehler, LohnNichtEingerichtet, NICHT_EINGERICHTET_TEXT, type BewegungArt, zahlendeFirmaMitGeldort } from "@/lib/geldorte";
-import { centZuDezimal } from "@/lib/kosten-aufteilen";
-import { LohnAltauftrag, type LohnBasis } from "@/lib/lohn";
+import { LohnAltauftrag, stundenBetragCents, type LohnBasis } from "@/lib/lohn";
 import { berlinZeitZuIso } from "@/lib/plan-heute";
 import { AUSZAHLUNG_FEHLER_TEXT, pruefeAuszahlung } from "@/app/api/v1/geld/auszahlung/eingabe";
 import { UMBUCHUNG_FEHLER_TEXT, pruefeUmbuchungEingabe } from "@/app/api/v1/geld/umbuchung/eingabe";
 import { pruefeGeldortPatch } from "@/app/api/v1/geld/orte/eingabe";
 import { pruefeBasis } from "@/app/api/v1/deals/[recordId]/lohn/eingabe";
+import { ANTEILE_MAX, TEXT_MAX } from "@/app/api/v1/geld/ausgabe/eingabe";
 import { ladeLohnTeam } from "@/app/api/v1/deals/[recordId]/lohn/team";
 import { AuszahlungFehler, auszahlungBuchen, offeneForderungen, sammelAuszahlungBuchen, zuordnungenSperren } from "@/services/auszahlung";
 import { auftragsDatum } from "@/services/auftrags-datum";
-import { ausgabeDubletten, auszahlungDubletten, dublettenSperren, umbuchungDubletten } from "@/services/dubletten";
+import {
+  AUSGABE_FEHLER_TEXT,
+  AusgabeFehler,
+  ausgabeBuchen,
+  ausgabeLesen,
+  ausgabeStornieren,
+  ausgabenDesAuftrags,
+  ausgabenLesen,
+  pruefeAusgabeEingabe,
+  type AusgabeAnteilAnsicht,
+} from "@/services/ausgabe";
+import { ausgabeDubletten, auszahlungDubletten, dublettenSperren, kontoDubletten, umbuchungDubletten } from "@/services/dubletten";
 import { teamLohnLesen, teamLohnSetzen } from "@/services/einsatz";
 import type { DbExecutor } from "@/services/einsatz-personen";
-import { createCompanyBooking, createExpense, getProfitSummary, listExpenses, resolveDealOperatingCompany } from "@/services/financial";
+import { getProfitSummary, resolveDealOperatingCompany } from "@/services/financial";
 import { geldortBestandCents, ladeBewegungen, ladeGeldUebersicht } from "@/services/geld-bewegungen";
 import { featureStart, geldortAendern, ladeFirmen } from "@/services/geldorte";
+import { KONTO_BUCHUNG_TEXT, KontoBuchungFehler, kontoBuchen, pruefeKontoBuchung, type KontoBuchungArt, type KontoBuchungEingabe } from "@/services/konto-buchung";
 import { KontoKorrekturFehler, kontoBuchungKorrigieren } from "@/services/konto-korrektur";
+import { KontoStornoFehler } from "@/services/konto-storno";
 import {
   LOHN_FEHLER_TEXT,
   LohnFehler,
@@ -79,6 +93,9 @@ export const GELD_SCHREIB_WERKZEUGE = [
   "crm_umbuchung_buchen",
   "crm_ausgabe_buchen",
   "crm_geldort_startbestand",
+  // Integration P1b: Storno einer Ausgabe, freie Buchungen im Konto (Lohn ohne Auftrag, Sachbezug, Erstattung).
+  "crm_ausgabe_stornieren",
+  "crm_konto_buchen",
 ] as const;
 export const GELD_WERKZEUGE = [...GELD_LESE_WERKZEUGE, ...GELD_SCHREIB_WERKZEUGE] as const;
 export type GeldWerkzeug = (typeof GELD_WERKZEUGE)[number];
@@ -156,6 +173,9 @@ function uebersetzen(err: unknown): never {
   if (err instanceof KontoKorrekturFehler || err instanceof ZeitFehler || err instanceof GeldortBuchungFehler) throw fehler(err.code, err.message);
   if (err instanceof LohnAltauftrag) throw fehler(err.code, `${err.message} Zum Buchen trotzdem: altauftragBestaetigt: true.`);
   if (err instanceof LohnNichtEingerichtet) throw fehler(err.code, err.message);
+  if (err instanceof AusgabeFehler) throw fehler(err.code, AUSGABE_FEHLER_TEXT[err.code]);
+  if (err instanceof KontoBuchungFehler) throw fehler(err.code, KONTO_BUCHUNG_TEXT[err.code]);
+  if (err instanceof KontoStornoFehler) throw fehler(err.code, err.message);
   throw err;
 }
 
@@ -277,6 +297,13 @@ async function geldUebersicht(ctx: GeldKontext) {
   };
 }
 
+/** Anteile einer Ausgabe für Antworten: Auftrag mit Namen, nach Namen sortiert. */
+function anteileAnsicht(anteile: readonly AusgabeAnteilAnsicht[]) {
+  return [...anteile]
+    .sort((x, y) => (x.dealName ?? "").localeCompare(y.dealName ?? "", "de") || x.dealId.localeCompare(y.dealId))
+    .map((a) => ({ auftrag: { id: a.dealId, name: a.dealName }, betragCents: a.betragCents }));
+}
+
 const BEWEGUNG_ARTEN: readonly BewegungArt[] = ["einnahme", "ausgabe", "auszahlung", "umbuchung"];
 
 async function geldBewegungen(ctx: GeldKontext, a: Args) {
@@ -302,12 +329,19 @@ async function geldBewegungen(ctx: GeldKontext, a: Args) {
     employeeId: person?.id,
   });
   const ortName = new Map(orte.map((o) => [o.id, o.name]));
+  const gezeigt = liste.slice(0, limit);
+  // Geteilte Ausgaben (P1b): die Anteile je Auftrag statt nur ihrer Zahl.
+  const geteilt = await ausgabenLesen(
+    ws,
+    gezeigt.filter((b) => b.art === "ausgabe" && (b.anteile ?? 0) > 0).map((b) => b.id)
+  );
   return {
     einheit: "Cent",
     anzahl: liste.length,
-    gezeigt: Math.min(limit, liste.length),
-    bewegungen: liste.slice(0, limit).map((b) => ({
+    gezeigt: gezeigt.length,
+    bewegungen: gezeigt.map((b) => ({
       ...b,
+      ...(b.art === "ausgabe" ? { anteile: anteileAnsicht(geteilt.get(b.id)?.anteile ?? []) } : {}),
       von: b.vonGeldortId ? ortName.get(b.vonGeldortId) ?? null : null,
       nach: b.nachGeldortId ? ortName.get(b.nachGeldortId) ?? null : null,
     })),
@@ -355,7 +389,7 @@ async function auftragKosten(ctx: GeldKontext, a: Args) {
     ladeLohnTeam(ws, auftrag.id),
     ladeAltbuchungen(ws, auftrag.id),
     istAltauftrag(ws, auftrag.id),
-    listExpenses(auftrag.id),
+    ausgabenDesAuftrags(ws, auftrag.id),
     getProfitSummary(auftrag.id),
     ladePruefliste(ws, auftrag.id),
   ]);
@@ -379,13 +413,17 @@ async function auftragKosten(ctx: GeldKontext, a: Args) {
     spritgeld: zeilen.filter((z) => z.quelle === "spritgeld").map(lohnZeile),
     team,
     altbuchungen: alt,
+    // Direkte Ausgaben und Anteile geteilter Ausgaben (P1b): betragCents ist, was dieser Auftrag trägt.
     ausgaben: ausgaben.map((x) => ({
       id: x.id,
-      datum: x.date,
-      betragCents: zuCent(Number(x.amount)),
-      kategorie: x.category,
-      beschreibung: x.description,
-      belegnummer: x.receiptNumber,
+      datum: x.datum,
+      betragCents: x.betragCents,
+      kategorie: x.kategorie,
+      beschreibung: x.beschreibung,
+      belegnummer: x.belegnummer,
+      anteil: x.anteil,
+      storniert: x.storniert,
+      stornoVonId: x.stornoVonId,
     })),
     marge: {
       erloesCents: zuCent(gewinn.revenue),
@@ -855,44 +893,97 @@ function kategorieAus(v: unknown): string {
   return k.value;
 }
 
+const STEUER_WERTE: readonly ExpenseTaxTreatment[] = ["voll", "teilweise", "nicht"];
+
+/**
+ * `anteile` einer geteilten Ausgabe: Liste von Deal-IDs (gleichmäßig verteilt
+ * wie in der Oberfläche, `anteileGleichmaessig`) oder Liste von {auftrag, betragCents}
+ * (ausdrücklich). Die Summe prüft der Dienst (`pruefeAusgabeEingabe`).
+ */
+function anteileAus(v: unknown, betragCents: number): Anteil[] | null {
+  if (v === undefined || v === null) return null;
+  const form = "„anteile“ ist entweder eine Liste von Deal-IDs (gleichmäßig verteilt) oder eine Liste von {auftrag, betragCents} (ausdrückliche Beträge), nicht gemischt.";
+  if (!Array.isArray(v) || v.length === 0) throw fehler("EINGABE", form);
+  if (v.length > ANTEILE_MAX) throw fehler("EINGABE", `Höchstens ${ANTEILE_MAX} Aufträge je Ausgabe.`);
+  if (v.every((x) => typeof x === "string")) {
+    const ids = (v as string[]).map((x) => x.trim());
+    if (new Set(ids).size !== ids.length) throw fehler("DOPPELT", ANTEIL_FEHLER_TEXT.DOPPELT);
+    return anteileGleichmaessig(betragCents, ids);
+  }
+  if (v.every((x) => x !== null && typeof x === "object" && !Array.isArray(x))) {
+    return (v as Record<string, unknown>[]).map((x) => {
+      const auftrag = text(x.auftrag);
+      const c = ganz(x.betragCents);
+      if (!auftrag || c === undefined) throw fehler("EINGABE", "Jeder Anteil braucht auftrag (Deal-ID) und betragCents (ganze Cent).");
+      return { dealId: auftrag, betragCents: c };
+    });
+  }
+  throw fehler("EINGABE", form);
+}
+
+function textAus(v: unknown, feld: string): string | null {
+  const s = text(v) ?? null;
+  if (s && s.length > TEXT_MAX) throw fehler("EINGABE", `„${feld}“ darf höchstens ${TEXT_MAX} Zeichen haben.`);
+  return s;
+}
+
+/**
+ * Ausgabe buchen über den Dienst von P1b (`ausgabeBuchen`): an einem Auftrag,
+ * als Gemeinkosten oder aufgeteilt auf mehrere Aufträge (`anteile`).
+ */
 async function ausgabeBuchenWerkzeug(ctx: GeldKontext, a: Args) {
   const ws = ctx.workspaceId;
   const vorschau = istVorschau(a);
   await startPruefen(ws);
-  // Aufgeteilte Ausgaben (mehrere Aufträge) kommen mit P1b; das Feld ist dafür reserviert.
-  if (a.anteile !== undefined && a.anteile !== null) {
-    throw fehler("NOCH_NICHT", "Eine Ausgabe auf mehrere Aufträge aufteilen geht hier noch nicht. Buch sie als Gemeinkosten (ohne auftrag) oder je Auftrag einzeln.");
-  }
   const betragCents = cents(a.betragCents, "betragCents")!;
-  if (betragCents > 1_000_000_000) throw fehler("EINGABE", "Der Betrag ist zu hoch.");
   const kategorie = kategorieAus(a.kategorie);
   const datum = datumAus(a.datum);
+  const steuerRoh = text(a.steuer);
+  if (steuerRoh !== undefined && !(STEUER_WERTE as readonly string[]).includes(steuerRoh)) {
+    throw fehler("EINGABE", "„steuer“ muss voll, teilweise oder nicht sein (ohne Angabe: wie die Kategorie).");
+  }
+  const steuer = (steuerRoh as ExpenseTaxTreatment | undefined) ?? null;
+  const beschreibung = textAus(a.beschreibung, "beschreibung");
+  const empfaenger = textAus(a.empfaenger, "empfaenger");
+  const anteile = anteileAus(a.anteile, betragCents);
+  if (anteile && text(a.auftrag)) throw fehler("AUFTRAG_UND_ANTEILE", AUSGABE_FEHLER_TEXT.AUFTRAG_UND_ANTEILE);
+  // Form, Summe der Anteile und Betrag rein prüfen, bevor etwas aufgelöst wird (Firma kommt danach).
+  const form = pruefeAusgabeEingabe({ betragCents, kategorie, datum, geldortId: null, firmaId: "x", dealId: text(a.auftrag) ?? null, anteile });
+  if (form) throw fehler(form, AUSGABE_FEHLER_TEXT[form]);
+
   const orte = await geldorteMitFirma(ws);
   const ort = await geldortAufloesen(ws, text(a.geldort) ?? "", orte);
   const zahlende = text(a.zahlendeFirma) ? await firmaAufloesen(ws, text(a.zahlendeFirma)!) : null;
   const auftrag = text(a.auftrag) ? await auftragAufloesen(ws, text(a.auftrag)!) : null;
-  const beschreibung = text(a.beschreibung) ?? null;
-  const empfaenger = text(a.empfaenger) ?? null;
+  const anteilAuftraege = new Map<string, { id: string; name: string }>();
+  for (const x of anteile ?? []) anteilAuftraege.set(x.dealId, await auftragAufloesen(ws, x.dealId));
 
   let firmaId: string | null;
   if (auftrag) {
     firmaId = await resolveDealOperatingCompany(ws, auftrag.id);
     if (text(a.firma)) {
       const f = await firmaAufloesen(ws, text(a.firma)!);
-      if (f.id !== firmaId) throw fehler("EINGABE", "Mit Auftrag gilt die Firma des Auftrags. Lass „firma“ weg oder buch ohne Auftrag.");
+      if (firmaId && f.id !== firmaId) throw fehler("EINGABE", "Mit Auftrag gilt die Firma des Auftrags. Lass „firma“ weg oder buch ohne Auftrag.");
+      firmaId ??= f.id;
     }
   } else {
+    // Gemeinkosten und Aufteilung: die Firma, die bezahlt hat (Standard die des Geldorts).
     firmaId = text(a.firma) ? (await firmaAufloesen(ws, text(a.firma)!)).id : ort.operatingCompanyId;
-    // Firmenbuchungen leiten die zahlende Firma aus dem Geldort ab; eine abweichende Angabe ist ein Fehler (wie am Auftrag).
-    if (zahlende && !zahlendeFirmaMitGeldort({ firmaId, zahlendeFirmaId: zahlende.id, geldortFirmaId: ort.operatingCompanyId }).ok) {
-      uebersetzen(new GeldortBuchungFehler("ZAHLENDE_FIRMA"));
-    }
+  }
+  // Die zahlende Firma folgt dem Geldort; eine abweichende Angabe ist ein Fehler.
+  if (zahlende && !zahlendeFirmaMitGeldort({ firmaId, zahlendeFirmaId: zahlende.id, geldortFirmaId: ort.operatingCompanyId }).ok) {
+    uebersetzen(new GeldortBuchungFehler("ZAHLENDE_FIRMA"));
   }
 
   const warnungen: string[] = [];
   const trotz = a.trotzDublette === true;
-  const dublette = { firmaId, betragCents, datum, geldortId: ort.id, kategorie, dealId: auftrag?.id ?? null };
-  const was = `eine Ausgabe (${kategorie}) über ${betragCents} Cent am ${datum} aus ${ort.name}${auftrag ? ` am Auftrag ${auftrag.name}` : ""}`;
+  const dublette = { firmaId, betragCents, datum, geldortId: ort.id, kategorie, dealId: auftrag?.id ?? null, anteilDealIds: anteile?.map((x) => x.dealId) ?? null };
+  const ziel = auftrag
+    ? ` am Auftrag ${auftrag.name}`
+    : anteile
+      ? ` aufgeteilt auf ${anteile.map((x) => anteilAuftraege.get(x.dealId)?.name ?? x.dealId).join(", ")}`
+      : "";
+  const was = `eine Ausgabe (${kategorie}) über ${betragCents} Cent am ${datum} aus ${ort.name}${ziel}`;
   const w = dublettenRegel(vorschau, await ausgabeDubletten(ws, dublette), trotz, was);
   if (w) warnungen.push(w);
   const bestandVorher = await geldortBestandCents(db, ws, ort.id);
@@ -900,50 +991,197 @@ async function ausgabeBuchenWerkzeug(ctx: GeldKontext, a: Args) {
     // Unter Sperre noch einmal suchen (zwei gleiche Aufrufe nacheinander).
     await dublettenSperren(tx, ws, "ausgabe", [ort.id]);
     dublettenRegel(vorschau, await ausgabeDubletten(ws, dublette, tx), trotz, was);
-    const amount = centZuDezimal(betragCents);
-    const row = auftrag
-      ? await createExpense(
-          ws,
-          auftrag.id,
-          {
-            date: datum,
-            amount,
-            category: kategorie as Parameters<typeof createExpense>[2]["category"],
-            description: beschreibung ?? undefined,
-            recipient: empfaenger ?? undefined,
-            geldortId: ort.id,
-            payingOperatingCompanyId: zahlende?.id ?? null,
-            operatingCompanyId: firmaId,
-          },
-          tx
-        )
-      : await createCompanyBooking(
-          ws,
-          {
-            type: "expense",
-            operatingCompanyId: firmaId!,
-            date: datum,
-            amount,
-            category: kategorie as Parameters<typeof createExpense>[2]["category"],
-            description: beschreibung,
-            recipient: empfaenger,
-            geldortId: ort.id,
-          },
-          tx
-        );
-    return { id: row.id, belegnummer: row.receiptNumber ?? null, bestandDanach: await geldortBestandCents(tx, ws, ort.id) };
+    const r = await ausgabeBuchen(
+      ws,
+      { betragCents, kategorie, datum, geldortId: ort.id, firmaId, dealId: auftrag?.id ?? null, anteile, beschreibung, empfaenger, steuer },
+      ctx.userId,
+      tx
+    );
+    return { ...r, bestandDanach: await geldortBestandCents(tx, ws, ort.id) };
   });
   return {
     ...kopf(vorschau),
     id: g.ergebnis.id,
     belegnummer: g.ergebnis.belegnummer,
-    gehoertZu: auftrag ? { auftrag } : "Gemeinkosten",
+    gehoertZu: auftrag ? { auftrag } : anteile ? "aufgeteilt" : "Gemeinkosten",
+    anteile: g.ergebnis.anteile.map((x) => ({ auftrag: anteilAuftraege.get(x.dealId) ?? { id: x.dealId, name: null }, betragCents: x.betragCents })),
     firmaId,
     geldort: ortKurz(ort),
     betragCents,
     kategorie,
+    steuer: g.ergebnis.steuer,
     datum,
     geldortBestand: { vorherCents: bestandVorher, danachCents: g.ergebnis.bestandDanach },
+    warnungen,
+    angelegt: angelegt(g.geschrieben, vorschau),
+  };
+}
+
+/**
+ * Ausgabe stornieren über den Dienst von P1b (`ausgabeStornieren`): Gegenbuchung
+ * mit negativem Betrag, gleichem Datum und Geldort, Anteile gespiegelt, eigene
+ * Belegnummer. Nichts wird gelöscht.
+ */
+async function ausgabeStornierenWerkzeug(ctx: GeldKontext, a: Args) {
+  const ws = ctx.workspaceId;
+  const vorschau = istVorschau(a);
+  await startPruefen(ws);
+  const id = text(a.ausgabeId);
+  if (!id) throw fehler("EINGABE", "„ausgabeId“ fehlt (ID aus crm_geld_bewegungen oder crm_auftrag_kosten).");
+  const grund = textAus(a.grund, "grund");
+  const alt = await ausgabeLesen(ws, id);
+  if (!alt) throw fehler("NICHT_GEFUNDEN", AUSGABE_FEHLER_TEXT.NICHT_GEFUNDEN);
+  const orte = await geldorteMitFirma(ws);
+  const ort = alt.geldortId ? orte.find((o) => o.id === alt.geldortId) ?? null : null;
+  const bestandVorher = alt.geldortId ? await geldortBestandCents(db, ws, alt.geldortId) : null;
+  const g = await buchen(ws, vorschau, async (tx) => {
+    // Gleiche Sperre wie das Buchen einer Ausgabe aus diesem Geldort über die Werkzeuge.
+    if (alt.geldortId) await dublettenSperren(tx, ws, "ausgabe", [alt.geldortId]);
+    const r = await ausgabeStornieren(ws, id, ctx.userId, { grund }, tx);
+    return { r, bestandDanach: alt.geldortId ? await geldortBestandCents(tx, ws, alt.geldortId) : null };
+  });
+  const gegen = g.geschrieben.ausgaben.find((x) => x.id === g.ergebnis.r.id);
+  const namen = new Map(alt.anteile.map((x) => [x.dealId, x.dealName]));
+  const gegenAnteile = g.geschrieben.anteile
+    .filter((x) => x.ausgabeId === g.ergebnis.r.id)
+    .map((x) => ({ dealId: x.dealId, dealName: namen.get(x.dealId) ?? null, betragCents: x.betragCents }));
+  const warnungen: string[] = [];
+  if (alt.dealId || alt.anteile.length > 0) warnungen.push("Die Kosten der betroffenen Aufträge sinken um diesen Betrag (Marge steigt).");
+  return {
+    ...kopf(vorschau),
+    ausgabe: {
+      id: alt.id,
+      datum: alt.datum,
+      betragCents: alt.betragCents,
+      kategorie: alt.kategorie,
+      beschreibung: alt.beschreibung,
+      belegnummer: alt.belegnummer,
+      dealId: alt.dealId,
+      anteile: anteileAnsicht(alt.anteile),
+    },
+    gegenbuchung: {
+      id: g.ergebnis.r.id,
+      belegnummer: g.ergebnis.r.belegnummer,
+      datum: gegen?.datum ?? alt.datum,
+      betragCents: gegen?.betragCents ?? -alt.betragCents,
+      beschreibung: gegen?.beschreibung ?? null,
+      anteile: anteileAnsicht(gegenAnteile),
+    },
+    geldort: ort ? ortKurz(ort) : null,
+    geldortBestand: bestandVorher === null ? null : { vorherCents: bestandVorher, danachCents: g.ergebnis.bestandDanach },
+    warnungen,
+    angelegt: angelegt(g.geschrieben, vorschau),
+  };
+}
+
+const KONTO_ARTEN: Record<KontoBuchungArt, { kind: "earning" | "in_kind" | "reimbursement"; quelle: "lohn" | "sachbezug" | "auslage"; name: string }> = {
+  lohn: { kind: "earning", quelle: "lohn", name: "Lohn ohne Auftrag" },
+  sachbezug: { kind: "in_kind", quelle: "sachbezug", name: "Sachbezug" },
+  erstattung: { kind: "reimbursement", quelle: "auslage", name: "Erstattung" },
+};
+
+/**
+ * Freie Buchung im Mitarbeiterkonto über den Dienst von P1b (`kontoBuchen`):
+ * Lohn ohne Auftrag (Betrag oder Arbeitsminuten mit dem Satz der Person),
+ * Sachbezug oder Erstattung (optional an einem Auftrag).
+ */
+async function kontoBuchenWerkzeug(ctx: GeldKontext, a: Args) {
+  const ws = ctx.workspaceId;
+  const vorschau = istVorschau(a);
+  const trotz = a.trotzDublette === true;
+  await startPruefen(ws);
+  const art = text(a.art);
+  if (!art || !(art in KONTO_ARTEN)) throw fehler("EINGABE", "„art“ muss lohn (ohne Auftrag), sachbezug oder erstattung sein.");
+  const k = KONTO_ARTEN[art as KontoBuchungArt];
+  const notiz = textAus(a.notiz, "notiz");
+  const datum = datumAus(a.datum);
+  if (text(a.auftrag) && art !== "erstattung") {
+    throw fehler("EINGABE", "Einen Auftrag gibt es hier nur bei der Erstattung. Lohn an einem Auftrag bucht crm_lohn_buchen.");
+  }
+  const roh: Omit<KontoBuchungEingabe, "employeeId" | "firmaId"> = {
+    art: art as KontoBuchungArt,
+    datum,
+    betragCents: (a.betragCents ?? null) as number | null,
+    arbeitMin: (a.arbeitMinuten ?? null) as number | null,
+    dealId: text(a.auftrag) ?? null,
+    notiz,
+  };
+  const form = pruefeKontoBuchung({ ...roh, employeeId: "x", firmaId: "x" });
+  if (form) throw fehler(form, KONTO_BUCHUNG_TEXT[form]);
+
+  const person = await personAufloesen(ws, text(a.person) ?? "", undefined, personOpts(a));
+  const auftrag = roh.dealId ? await auftragAufloesen(ws, roh.dealId) : null;
+  const firmen = await ladeFirmen(ws);
+  let firma: { id: string; name: string };
+  if (auftrag) {
+    const id = await resolveDealOperatingCompany(ws, auftrag.id);
+    const angegeben = text(a.firma) ? await firmaAufloesen(ws, text(a.firma)!) : null;
+    if (id && angegeben && angegeben.id !== id) throw fehler("EINGABE", "Mit Auftrag gilt die Firma des Auftrags. Lass „firma“ weg.");
+    const fid = id ?? angegeben?.id;
+    if (!fid) throw fehler("EINGABE", "Der Auftrag hat keine Firma. Gib „firma“ an.");
+    firma = { id: fid, name: firmen.find((f) => f.id === fid)?.name ?? angegeben?.name ?? "" };
+  } else if (text(a.firma)) {
+    firma = await firmaAufloesen(ws, text(a.firma)!);
+  } else if (firmen.length === 1) {
+    firma = firmen[0];
+  } else {
+    throw fehler("EINGABE", `„firma“ fehlt. Gib die Firma an, zu der die Buchung gehört (${firmen.map((f) => f.name).join(", ")}).`, { firmen });
+  }
+
+  // Betrag wie der Dienst: Stunden mit dem Satz Arbeit der Person, sonst der Betrag.
+  let betragCents = roh.betragCents ?? 0;
+  if (art === "lohn" && roh.arbeitMin) {
+    const [p] = await db
+      .select({ satzArbeitCents: employees.rateWorkCents, satzFahrtCents: employees.rateDriveCents })
+      .from(employees)
+      .where(and(eq(employees.id, person.id), eq(employees.workspaceId, ws)))
+      .limit(1);
+    if (!p || !(p.satzArbeitCents > 0)) throw fehler("KEIN_SATZ", KONTO_BUCHUNG_TEXT.KEIN_SATZ);
+    betragCents = stundenBetragCents({ art: "stunden", arbeitMin: roh.arbeitMin, fahrtMin: 0, satzArbeitCents: p.satzArbeitCents, satzFahrtCents: p.satzFahrtCents, herkunft: "manuell" });
+  }
+  const eingabe: KontoBuchungEingabe = { ...roh, employeeId: person.id, firmaId: firma.id };
+
+  const warnungen: string[] = [];
+  const inaktiv = inaktivWarnung(person);
+  if (inaktiv) warnungen.push(inaktiv);
+  const dublette = { employeeId: person.id, firmaId: firma.id, kind: k.kind, quelle: k.quelle, betragCents, datum, dealId: auftrag?.id ?? null };
+  const was = `${k.name} über ${betragCents} Cent für ${person.name} am ${datum}${auftrag ? ` am Auftrag ${auftrag.name}` : ""}`;
+  const w = dublettenRegel(vorschau, await kontoDubletten(ws, dublette), trotz, was);
+  if (w) warnungen.push(w);
+  const vorher = await personStand(ws, person.id, firma.id);
+  const g = await buchen(ws, vorschau, async (tx) => {
+    // Zuordnungssperre der Person (dieselbe wie Auszahlung und Dienst), dann noch einmal suchen.
+    await zuordnungenSperren(tx, ws, [person.id], firma.id);
+    dublettenRegel(vorschau, await kontoDubletten(ws, dublette, tx), trotz, was);
+    const r = await kontoBuchen(ws, eingabe, ctx.userId, tx);
+    return { r, danach: await personStand(ws, person.id, firma.id, tx) };
+  });
+  const { r, danach } = g.ergebnis;
+  if (art === "sachbezug") {
+    warnungen.push("Sachbezug zählt nicht als Kosten in der Marge.");
+    if (r.zugeordnetCents < r.betragCents) {
+      warnungen.push(`${r.betragCents - r.zugeordnetCents} Cent sind noch keiner Forderung zugeordnet und werden mit späteren Forderungen verrechnet.`);
+    }
+  }
+  const zuordnung = g.geschrieben.zuordnungen
+    .filter((z) => z.auszahlungId === r.ledgerId)
+    .map((z) => {
+      const f = vorher.offeneForderungen.find((x) => x.id === z.forderungId);
+      return { forderungId: z.forderungId, betragCents: z.betragCents, text: f?.text ?? null, dealId: f?.dealId ?? null };
+    });
+  return {
+    ...kopf(vorschau),
+    art,
+    person: personKurz(person),
+    firma,
+    ...(auftrag ? { auftrag } : {}),
+    datum,
+    ledgerId: r.ledgerId,
+    betragCents: r.betragCents,
+    zugeordnetCents: r.zugeordnetCents,
+    zuordnung,
+    vorher: { saldoCents: vorher.saldoCents, offenCents: vorher.offenCents },
+    danach,
     warnungen,
     angelegt: angelegt(g.geschrieben, vorschau),
   };
@@ -1030,5 +1268,9 @@ async function geldWerkzeugAusfuehren(ctx: GeldKontext, name: GeldWerkzeug, args
       return ausgabeBuchenWerkzeug(ctx, args);
     case "crm_geldort_startbestand":
       return geldortStartbestand(ctx, args);
+    case "crm_ausgabe_stornieren":
+      return ausgabeStornierenWerkzeug(ctx, args);
+    case "crm_konto_buchen":
+      return kontoBuchenWerkzeug(ctx, args);
   }
 }

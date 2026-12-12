@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ToolAntwortFehler } from "./tool-antwort-fehler";
 
-const LEER = { mitarbeiterkonto: [], zuordnungen: [], umbuchungen: [], ausgaben: [], zeiten: [], geldorte: [], team: [] };
+const LEER = { mitarbeiterkonto: [], zuordnungen: [], umbuchungen: [], ausgaben: [], anteile: [], zeiten: [], geldorte: [], team: [] };
 
 const m = vi.hoisted(() => ({
   start: new Date("2026-11-01T00:00:00Z") as Date | null,
@@ -27,8 +27,7 @@ const m = vi.hoisted(() => ({
   saldoJeFirma: vi.fn(),
   geldortBestandCents: vi.fn(),
   ladeGeldUebersicht: vi.fn(),
-  createExpense: vi.fn(),
-  createCompanyBooking: vi.fn(),
+  ausgabeBuchen: vi.fn(),
   resolveDealOperatingCompany: vi.fn(),
   umbuchungBuchen: vi.fn(),
   geldortAendern: vi.fn(),
@@ -71,8 +70,8 @@ vi.mock("./geld-aufloesen", async () => {
     personenDesWorkspace: async () => m.personen,
     personAufloesen: async (_ws: string, q: string, ps?: typeof m.personen, opts?: { auchInaktive?: boolean }) => echt.personAusListe(ps ?? m.personen, q, opts),
     auftragAufloesen: async (_ws: string, id: string) => {
-      if (id !== "d1") throw new ToolAntwortFehler({ error: true, code: "AUFTRAG_UNBEKANNT", message: "Diesen Auftrag gibt es nicht." });
-      return { id: "d1", name: "Umzug Jonas" };
+      if (id !== "d1" && id !== "d2") throw new ToolAntwortFehler({ error: true, code: "AUFTRAG_UNBEKANNT", message: "Diesen Auftrag gibt es nicht." });
+      return { id, name: id === "d1" ? "Umzug Jonas" : "Umzug Kaya" };
     },
   };
 });
@@ -107,10 +106,9 @@ vi.mock("@/services/geld-bewegungen", async (orig) => ({
 }));
 vi.mock("@/services/financial", async (orig) => ({
   ...(await orig<typeof import("@/services/financial")>()),
-  createExpense: m.createExpense,
-  createCompanyBooking: m.createCompanyBooking,
   resolveDealOperatingCompany: m.resolveDealOperatingCompany,
 }));
+vi.mock("@/services/ausgabe", async (orig) => ({ ...(await orig<typeof import("@/services/ausgabe")>()), ausgabeBuchen: m.ausgabeBuchen }));
 vi.mock("@/services/umbuchung", async (orig) => ({ ...(await orig<typeof import("@/services/umbuchung")>()), umbuchungBuchen: m.umbuchungBuchen }));
 vi.mock("@/services/konto-korrektur", async (orig) => ({
   ...(await orig<typeof import("@/services/konto-korrektur")>()),
@@ -320,30 +318,41 @@ describe("Geld-Werkzeuge: schreiben", () => {
     expect(r.vorschau).toBe(true);
   });
 
-  it("Ausgabe: aufteilen geht noch nicht; Gemeinkosten mit Kategorie per Name; am Auftrag mit dessen Firma", async () => {
-    const f = await fehlerVon(geldWerkzeug(ctx, "crm_ausgabe_buchen", { anteile: [{ auftrag: "d1", betragCents: 100 }], betragCents: 100, kategorie: "fuel", geldort: "oK" }));
-    expect(f.code).toBe("NOCH_NICHT");
-
-    m.createCompanyBooking.mockResolvedValue({ id: "x1", receiptNumber: "K-A-2026-0100" });
+  it("Ausgabe über den P1b-Dienst: Gemeinkosten mit Kategorie per Name; am Auftrag mit dessen Firma; aufgeteilt gleichmäßig", async () => {
+    m.ausgabeBuchen.mockResolvedValue({ id: "x1", belegnummer: "K-A-2026-0100", anteile: [], steuer: "voll" });
     const r = (await geldWerkzeug(ctx, "crm_ausgabe_buchen", { betragCents: 4599, kategorie: "Kraftstoff", geldort: "Barkasse Ceylan", datum: "2026-12-05", beschreibung: "Tanken" })) as Record<string, unknown>;
-    expect(m.createCompanyBooking).toHaveBeenCalledWith(
+    expect(m.ausgabeBuchen).toHaveBeenCalledWith(
       "w1",
-      { type: "expense", operatingCompanyId: "fC", date: "2026-12-05", amount: "45.99", category: "fuel", description: "Tanken", recipient: null, geldortId: "oC" },
+      { betragCents: 4599, kategorie: "fuel", datum: "2026-12-05", geldortId: "oC", firmaId: "fC", dealId: null, anteile: null, beschreibung: "Tanken", empfaenger: null, steuer: null },
+      "u1",
       "TX"
     );
-    expect(r).toMatchObject({ id: "x1", belegnummer: "K-A-2026-0100", gehoertZu: "Gemeinkosten" });
+    expect(r).toMatchObject({ id: "x1", belegnummer: "K-A-2026-0100", gehoertZu: "Gemeinkosten", steuer: "voll" });
 
     m.resolveDealOperatingCompany.mockResolvedValue("fK");
     const g = await fehlerVon(geldWerkzeug(ctx, "crm_ausgabe_buchen", { betragCents: 100, kategorie: "fuel", geldort: "oK", auftrag: "d1", firma: "Ceylan Operations" }));
     expect(g.code).toBe("EINGABE");
-    m.createExpense.mockResolvedValue({ id: "x2", receiptNumber: null });
-    await geldWerkzeug(ctx, "crm_ausgabe_buchen", { betragCents: 100, kategorie: "toll", geldort: "oK", auftrag: "d1", datum: "2026-12-05" });
-    expect(m.createExpense).toHaveBeenCalledWith(
+    m.ausgabeBuchen.mockResolvedValue({ id: "x2", belegnummer: null, anteile: [], steuer: "teilweise" });
+    await geldWerkzeug(ctx, "crm_ausgabe_buchen", { betragCents: 100, kategorie: "toll", geldort: "oK", auftrag: "d1", datum: "2026-12-05", steuer: "teilweise" });
+    expect(m.ausgabeBuchen).toHaveBeenLastCalledWith(
       "w1",
-      "d1",
-      expect.objectContaining({ date: "2026-12-05", amount: "1.00", category: "toll", geldortId: "oK", operatingCompanyId: "fK", payingOperatingCompanyId: null }),
+      expect.objectContaining({ datum: "2026-12-05", betragCents: 100, kategorie: "toll", geldortId: "oK", firmaId: "fK", dealId: "d1", anteile: null, steuer: "teilweise" }),
+      "u1",
       "TX"
     );
+
+    m.ausgabeBuchen.mockResolvedValue({ id: "x3", belegnummer: null, anteile: [{ dealId: "d1", betragCents: 51 }, { dealId: "d2", betragCents: 50 }], steuer: "voll" });
+    const t = (await geldWerkzeug(ctx, "crm_ausgabe_buchen", { betragCents: 100, kategorie: "fuel", geldort: "oK", anteile: ["d1", "d2"] })) as Record<string, any>;
+    expect(m.ausgabeBuchen).toHaveBeenLastCalledWith(
+      "w1",
+      expect.objectContaining({ dealId: null, firmaId: "fK", anteile: [{ dealId: "d1", betragCents: 50 }, { dealId: "d2", betragCents: 50 }] }),
+      "u1",
+      "TX"
+    );
+    expect(t.gehoertZu).toBe("aufgeteilt");
+    expect(t.anteile.map((x: { betragCents: number }) => x.betragCents)).toEqual([51, 50]);
+    const f = await fehlerVon(geldWerkzeug(ctx, "crm_ausgabe_buchen", { anteile: [{ auftrag: "d1", betragCents: 100 }], betragCents: 100, kategorie: "fuel", geldort: "oK" }));
+    expect(f).toMatchObject({ code: "ZU_WENIG", message: "Zum Aufteilen braucht es mindestens zwei Aufträge." });
   });
 
   it("Zeiten: Minuten ab 08:00 Berlin am Auftragsdatum; vorhandene Zeiten nur mit Bestätigung dazu", async () => {

@@ -530,8 +530,21 @@ describe("Lohn- und Geld-Werkzeuge (P3)", () => {
       const text = web.get(name) ?? "";
       expect(text, name).toContain("dryRun");
     }
-    for (const name of ["crm_auszahlung_buchen", "crm_umbuchung_buchen", "crm_ausgabe_buchen", "crm_geldort_startbestand"]) {
+    for (const name of ["crm_auszahlung_buchen", "crm_umbuchung_buchen", "crm_ausgabe_buchen", "crm_geldort_startbestand", "crm_konto_buchen"]) {
       expect(web.get(name), name).toContain("Cent");
     }
+  });
+
+  it("die Werkzeuge aus P1b sind dabei: Ausgabe stornieren und Konto buchen, schreibend", () => {
+    for (const name of ["crm_ausgabe_stornieren", "crm_konto_buchen"]) {
+      expect(GELD_WERKZEUG_NAMEN as readonly string[], name).toContain(name);
+      expect(GELD_SCHREIB_WERKZEUGE as readonly string[], name).toContain(name);
+      expect(MCP_MUTATING_TOOL_NAMES.has(name), name).toBe(true);
+    }
+    const web = webRegistry();
+    expect(web.get("crm_ausgabe_buchen")).toContain("anteile");
+    expect(web.get("crm_ausgabe_buchen")).not.toContain("geht hier noch nicht");
+    expect(web.get("crm_konto_buchen")).toContain("trotzDublette");
+    expect(web.get("crm_konto_buchung_korrigieren")).toContain("Sachbezug");
   });
 });

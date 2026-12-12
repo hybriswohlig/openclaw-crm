@@ -231,6 +231,9 @@ describe("Lohn und Geld nur mit Scope „geld“ am Schlüssel", () => {
     "crm_umbuchung_buchen",
     "crm_ausgabe_buchen",
     "crm_geldort_startbestand",
+    // Integration P1b: Ausgabe stornieren, Lohn ohne Auftrag, Sachbezug, Erstattung.
+    "crm_ausgabe_stornieren",
+    "crm_konto_buchen",
   ];
   async function werkzeuge(): Promise<string[]> {
     const body = await readRpc(await POST(rpc("tools/list", 1)));

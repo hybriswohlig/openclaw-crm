@@ -164,6 +164,8 @@ export const MCP_MUTATING_TOOL_NAMES = new Set<string>([
   "crm_umbuchung_buchen",
   "crm_ausgabe_buchen",
   "crm_geldort_startbestand",
+  "crm_ausgabe_stornieren",
+  "crm_konto_buchen",
 ]);
 
 /**
