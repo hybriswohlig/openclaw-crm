@@ -32,6 +32,7 @@ import {
 import type { AusgabeAnsicht } from "@/services/ausgabe";
 import {
   ART_FILTER,
+  dateinameAus,
   exportAdresse,
   ART_TEXT,
   betragText,
@@ -108,6 +109,31 @@ export function GeldBewegungen({
   const [ausgabeAuf, setAusgabeAuf] = useState<Record<string, AusgabeAuf>>({});
   const [ausgabeStorno, setAusgabeStorno] = useState<Bewegung | null>(null);
   const [importOffen, setImportOffen] = useState(false);
+  const [exportLaeuft, setExportLaeuft] = useState(false);
+
+  /** Export als Datei holen; Fehler (abgelaufene Anmeldung, Server) als deutscher Toast statt rohem JSON (Fixwelle 1, K2). */
+  async function exportieren() {
+    setExportLaeuft(true);
+    try {
+      const r = await fetch(exportAdresse({ firma, geldort, art, von, bis, person: person || null }), { credentials: "same-origin" });
+      if (!r.ok) {
+        toast.error(r.status === 401 ? "Du bist nicht mehr angemeldet. Bitte neu anmelden und noch einmal exportieren." : "Export hat nicht geklappt. Bitte noch einmal versuchen.");
+        return;
+      }
+      const url = URL.createObjectURL(await r.blob());
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = dateinameAus(r.headers.get("content-disposition"));
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch {
+      toast.error("Export hat nicht geklappt. Bitte die Verbindung prüfen.");
+    } finally {
+      setExportLaeuft(false);
+    }
+  }
   const lauf = useRef(0);
 
   // Alle Geldorte (auch stillgelegte) für Namen und Filter; ein Fehler lässt nur die Namen weg.
@@ -258,10 +284,11 @@ export function GeldBewegungen({
           <GlassButton
             size="sm"
             variant="ghost"
-            disabled={!datumOk || !!zeitraumFehler}
-            onClick={() => window.location.assign(exportAdresse({ firma, geldort, art, von, bis, person: person || null }))}
+            disabled={!datumOk || !!zeitraumFehler || exportLaeuft}
+            aria-busy={exportLaeuft || undefined}
+            onClick={() => void exportieren()}
           >
-            Export
+            {exportLaeuft ? "Wird erstellt …" : "Export"}
           </GlassButton>
           <GlassButton size="sm" variant="ghost" onClick={() => setImportOffen(true)}>
             Import
@@ -341,7 +368,7 @@ export function GeldBewegungen({
                           {b.dealId ? <Link href={`/app/leads/${b.dealId}`}>{b.dealName ?? "Auftrag"}</Link> : null}
                           {b.anteile ? `aufgeteilt auf ${b.anteile} Aufträge` : null}
                           {(b.dealId || b.anteile) && b.beleg ? " · " : null}
-                          {b.beleg ? `Beleg ${b.beleg}` : null}
+                          {b.beleg ? <span className="gs-belegnr">Belegnr. {b.beleg}</span> : null}
                         </span>
                       ) : null}
                     </span>

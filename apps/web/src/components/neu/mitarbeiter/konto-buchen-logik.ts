@@ -38,3 +38,12 @@ export function kontoStornoText(z: { text: string; betragCents: number; datum: s
   const [j, m, d] = z.datum.slice(0, 10).split("-");
   return `${z.text} über ${euro(Math.abs(z.betragCents))} vom ${d}.${m}.${j} wird mit einer Gegenbuchung zurückgenommen. Beide Zeilen bleiben im Konto sichtbar, Zuordnungen zu Auszahlungen werden neu verteilt.`;
 }
+
+/** „7,5 h × 20,00 € = 150,00 €“ beim Lohn nach Stunden (Fixwelle 1, K8); null bei leeren oder ungültigen Stunden. */
+export function lohnVorschau(stundenEingabe: string, satzCent: number, euro: (cent: number) => string): string | null {
+  if (!(satzCent > 0)) return "Für diese Person ist kein Stundensatz hinterlegt. Bitte einen festen Betrag buchen.";
+  const min = stundenZuMinuten(stundenEingabe);
+  if (min === null) return null;
+  const stunden = String(Math.round((min / 60) * 100) / 100).replace(".", ",");
+  return `${stunden} h × ${euro(satzCent)} = ${euro(Math.round((min * satzCent) / 60))}`;
+}

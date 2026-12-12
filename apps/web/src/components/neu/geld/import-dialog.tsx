@@ -15,7 +15,7 @@ import {
 import { apiAufruf, jsonAufruf } from "@/components/neu/akte/api";
 import { euroText } from "@/lib/anzeige";
 import type { ImportVorschau } from "@/services/geld-import";
-import { dateiAlsText, importZusammenfassung, ART_IMPORT_TEXT } from "./import-logik";
+import { ART_IMPORT_TEXT, dateiAlsText, importHinweis, importZusammenfassung } from "./import-logik";
 
 type Stand = { art: "leer" } | { art: "pruefen" } | { art: "vorschau"; csv: string; vorschau: ImportVorschau } | { art: "buchen"; csv: string; vorschau: ImportVorschau };
 
@@ -44,6 +44,9 @@ export function ImportDialog({ portalZiel, onFertig, onSchliessen }: { portalZie
     } catch {
       setStand({ art: "leer" });
       return setFehler("Die Datei ließ sich nicht lesen.");
+    } finally {
+      // Feld leeren: dieselbe, korrigierte Datei unter gleichem Namen löst sonst kein „change“ aus (W4).
+      if (feld.current) feld.current.value = "";
     }
     const r = await apiAufruf<ImportVorschau>("/api/v1/geld/import", jsonAufruf("POST", { aktion: "pruefen", csv }));
     if (!r.ok) {
@@ -90,15 +93,21 @@ export function ImportDialog({ portalZiel, onFertig, onSchliessen }: { portalZie
         <div className="akte-dialog-feld">
           <span id={`${id}-datei`}>Ausgefüllte Datei (CSV)</span>
           <div className="gs-beleg">
+            {/* Eigener Knopf statt des Browsertexts („Choose File“), das Feld selbst ist versteckt (K11). */}
             <input
               ref={feld}
+              id={`${id}-feld`}
+              className="gs-datei-versteckt"
               type="file"
               accept=".csv,text/csv"
               aria-labelledby={`${id}-datei`}
               onChange={(e) => void dateiWaehlen(e.target.files?.[0])}
               disabled={beschaeftigt}
             />
-            {stand.art === "pruefen" ? <span>Wird geprüft …</span> : null}
+            <GlassButton type="button" size="sm" variant="ghost" onClick={() => feld.current?.click()} disabled={beschaeftigt} aria-describedby={`${id}-datei`}>
+              {dateiName ? "Andere Datei wählen" : "Datei wählen"}
+            </GlassButton>
+            {stand.art === "pruefen" ? <span>Wird geprüft …</span> : dateiName ? <span>{dateiName}</span> : null}
           </div>
         </div>
 
@@ -136,9 +145,9 @@ export function ImportDialog({ portalZiel, onFertig, onSchliessen }: { portalZie
                 ))}
               </ul>
             ) : null}
-            {!vorschau.ok && vorschau.zeilen.some((z) => z.fehler.length > 0) ? (
+            {importHinweis(vorschau) ? (
               <p className="akte-dialog-hilfe" id={`${id}-sperre`}>
-                Bitte die Zeilen mit Fehler in der Datei korrigieren und neu wählen. Gebucht wird nur, wenn alle Zeilen stimmen.
+                {importHinweis(vorschau)}
               </p>
             ) : null}
           </section>

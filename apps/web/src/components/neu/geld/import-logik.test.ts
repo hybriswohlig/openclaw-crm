@@ -17,3 +17,16 @@ describe("importZusammenfassung", () => {
     ).toBe("0 neu, 1 schon importiert, 1 mit Fehler");
   });
 });
+
+describe("importHinweis (K3)", () => {
+  it("sagt, wenn alles schon gebucht ist", async () => {
+    const { importHinweis } = await import("./import-logik");
+    expect(importHinweis({ zeilen: [{ fehler: [], schonImportiert: true }], neu: 0, uebersprungen: 1, dateiFehler: [] })).toBe(
+      "Alles in dieser Datei ist schon gebucht. Es gibt nichts Neues.",
+    );
+    expect(importHinweis({ zeilen: [{ fehler: ["x"], schonImportiert: false }], neu: 0, uebersprungen: 0, dateiFehler: [] })).toBe(
+      "Bitte die Zeilen mit Fehler in der Datei korrigieren, speichern und hier neu wählen. Gebucht wird nur, wenn alle Zeilen stimmen.",
+    );
+    expect(importHinweis({ zeilen: [{ fehler: [], schonImportiert: false }], neu: 1, uebersprungen: 0, dateiFehler: [] })).toBeNull();
+  });
+});

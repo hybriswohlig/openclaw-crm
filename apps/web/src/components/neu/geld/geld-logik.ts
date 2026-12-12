@@ -69,6 +69,12 @@ export function exportAdresse(f: BewegungFilter): string {
   return `/api/v1/geld/bewegungen/export${q ? `?${q}` : ""}`;
 }
 
+/** Dateiname aus `Content-Disposition` (Export), sonst „bewegungen.csv“. */
+export function dateinameAus(kopf: string | null): string {
+  const m = kopf ? /filename="([^"]+)"/.exec(kopf) : null;
+  return m?.[1] ?? "bewegungen.csv";
+}
+
 /** Kalendertag `tage` vor `tag` (beides JJJJ-MM-TT). */
 export function tageZurueck(tag: string, tage: number): string {
   const d = new Date(`${tag}T12:00:00Z`);

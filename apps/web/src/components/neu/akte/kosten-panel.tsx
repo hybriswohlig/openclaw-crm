@@ -578,7 +578,7 @@ export function KostenPanel({
                 a.empfaenger?.trim(),
                 a.anteil ? anteilHinweis(a.anteil) : null,
                 a.storniert ? "storniert" : null,
-                a.hatBeleg || a.stornoVonId ? null : "ohne Beleg",
+                a.hatBeleg || a.stornoVonId ? null : "ohne Belegfoto",
               ]
                 .filter(Boolean)
                 .join(" · ");

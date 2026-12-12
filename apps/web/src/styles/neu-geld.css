@@ -886,6 +886,12 @@
   [data-neu] .gs-import-nr {
     grid-column: 1 / -1;
   }
+
+  /* Kein Scroll im Scroll am Handy: der Dialog scrollt schon (K12). */
+  [data-neu] .gs-import-liste {
+    max-height: none;
+    overflow-y: visible;
+  }
 }
 
 /* ── Ausgabe aufteilen (P1b) ─────────────────────────── */
@@ -927,6 +933,19 @@
 
 [data-neu] .gs-forderung[data-aus] .gs-anteil-wahl > span {
   color: var(--ink-2);
+}
+
+[data-neu] .gs-datei-versteckt {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+[data-neu] .gs-belegnr {
+  white-space: nowrap;
 }
 
 [data-neu] .gs-sperr-hinweis {

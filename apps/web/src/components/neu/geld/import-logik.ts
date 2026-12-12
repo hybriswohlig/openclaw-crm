@@ -30,3 +30,12 @@ export function importZusammenfassung(v: { zeilen: { fehler: string[]; schonImpo
   const fehler = v.zeilen.filter((z) => z.fehler.length > 0).length;
   return [`${v.neu} neu`, v.uebersprungen > 0 ? `${v.uebersprungen} schon importiert` : null, fehler > 0 ? `${fehler} mit Fehler` : null].filter(Boolean).join(", ");
 }
+
+/** Satz unter der Vorschau, wenn nicht gebucht werden kann (Fixwelle 1, K3); null, wenn es gebucht werden kann. */
+export function importHinweis(v: { zeilen: { fehler: string[]; schonImportiert: boolean }[]; neu: number; uebersprungen: number; dateiFehler: string[] }): string | null {
+  if (v.zeilen.some((z) => z.fehler.length > 0)) {
+    return "Bitte die Zeilen mit Fehler in der Datei korrigieren, speichern und hier neu wählen. Gebucht wird nur, wenn alle Zeilen stimmen.";
+  }
+  if (v.neu === 0 && v.uebersprungen > 0) return "Alles in dieser Datei ist schon gebucht. Es gibt nichts Neues.";
+  return null;
+}

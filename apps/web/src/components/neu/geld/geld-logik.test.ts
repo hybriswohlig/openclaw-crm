@@ -749,3 +749,11 @@ describe("exportAdresse (P1b)", () => {
     expect(exportAdresse({ firma: null, geldort: null, art: "", von: "", bis: "", person: null })).toBe("/api/v1/geld/bewegungen/export");
   });
 });
+
+describe("dateinameAus (K2)", () => {
+  it("liest den Dateinamen aus Content-Disposition, sonst Standard", async () => {
+    const { dateinameAus } = await import("./geld-logik");
+    expect(dateinameAus('attachment; filename="bewegungen-2026-12-01-bis-2026-12-12.csv"')).toBe("bewegungen-2026-12-01-bis-2026-12-12.csv");
+    expect(dateinameAus(null)).toBe("bewegungen.csv");
+  });
+});

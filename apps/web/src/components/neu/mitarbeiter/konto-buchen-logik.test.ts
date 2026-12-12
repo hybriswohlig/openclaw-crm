@@ -28,3 +28,15 @@ describe("kontoStornoText", () => {
     expect(t).not.toMatch(/[—–]/);
   });
 });
+
+describe("lohnVorschau (K8)", () => {
+  it("Stunden mal Satz, ohne Satz ein Hinweis, ungültige Stunden nichts", async () => {
+    const { lohnVorschau } = await import("./konto-buchen-logik");
+    const euro = (c: number) => `${(c / 100).toFixed(2).replace(".", ",")} €`;
+    expect(lohnVorschau("7,5", 2000, euro)).toBe("7,5 h × 20,00 € = 150,00 €");
+    expect(lohnVorschau("7:30", 1850, euro)).toBe("7,5 h × 18,50 € = 138,75 €");
+    expect(lohnVorschau("", 2000, euro)).toBeNull();
+    expect(lohnVorschau("abc", 2000, euro)).toBeNull();
+    expect(lohnVorschau("8", 0, euro)).toBe("Für diese Person ist kein Stundensatz hinterlegt. Bitte einen festen Betrag buchen.");
+  });
+});

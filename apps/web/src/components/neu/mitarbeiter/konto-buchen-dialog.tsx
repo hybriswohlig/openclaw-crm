@@ -3,7 +3,7 @@
 import "@/styles/neu-akte-dock.css";
 import "@/styles/neu-geld.css";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { GlassButton } from "@/components/glassyui/glass-button";
 import {
@@ -19,7 +19,8 @@ import { FirmaAuswahl, StammHinweis } from "@/components/neu/geld/geld-felder";
 import { euroText } from "@/lib/anzeige";
 import { berlinDateString } from "@/lib/berlin-date";
 import { eurosToCents } from "@/lib/work-ui";
-import { KONTO_ART_TEXT, stundenZuMinuten, type KontoArt } from "./konto-buchen-logik";
+import { KONTO_ART_TEXT, lohnVorschau, stundenZuMinuten, type KontoArt } from "./konto-buchen-logik";
+import { personenLaden as einsatzPersonenLaden } from "./mitarbeiter-api";
 
 /**
  * „Buchen“ im Konto einer Person (Lohn P1b): Lohn ohne Auftrag (nach Stunden
@@ -52,6 +53,22 @@ export function KontoBuchenDialog({
   const [fehler, setFehler] = useState<string | null>(null);
   const [beschaeftigt, setBeschaeftigt] = useState(false);
   const sperre = useRef(false);
+  /** Satz Arbeit der Person für die Vorschau (null: noch nicht geladen). */
+  const [satzCent, setSatzCent] = useState<number | null>(null);
+
+  useEffect(() => {
+    let aktiv = true;
+    void einsatzPersonenLaden().then((r) => {
+      if (!aktiv || !r.ok) return;
+      const satz = r.data.find((p) => p.id === personId)?.satzArbeitCent ?? 0;
+      setSatzCent(satz);
+      // Ohne Satz geht Lohn nur als fester Betrag.
+      if (!(satz > 0)) setNachStunden(false);
+    });
+    return () => {
+      aktiv = false;
+    };
+  }, [personId]);
 
   const firmen = zustand.art === "fertig" ? zustand.stamm.firmen : [];
   const gewaehlteFirma = firmaId || (firmen.length === 1 ? firmen[0].id : "");
@@ -138,7 +155,9 @@ export function KontoBuchenDialog({
                   autoComplete="off"
                   disabled={beschaeftigt}
                 />
-                <span className="akte-dialog-hilfe">Gerechnet wird mit dem Stundensatz der Person.</span>
+                <span className="akte-dialog-hilfe" aria-live="polite">
+                  {satzCent === null ? "Gerechnet wird mit dem Stundensatz der Person." : (lohnVorschau(stunden, satzCent, euroText) ?? `Satz ${euroText(satzCent)} je Stunde.`)}
+                </span>
               </label>
             ) : (
               <label className="akte-dialog-feld">
