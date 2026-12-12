@@ -50,12 +50,12 @@ host_aus_url() {
 # So hat der Inhaber das Skript aufgerufen (für die Befehle am Ende der Lesephase).
 SELBST="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
 
-# Skript aus dem Arbeitsbaum feat/lohn-p1b; nach dem Merge aus dem Hauptordner.
-WEB=""
-for KANDIDAT in "$CRM/.worktrees/lohn-p1b/apps/web" "$CRM/apps/web"; do
-  if [ -f "$KANDIDAT/scripts/sixt-zusammenfuehren.ts" ] && [ -x "$KANDIDAT/node_modules/.bin/tsx" ]; then WEB="$KANDIDAT"; break; fi
-done
-[ -n "$WEB" ] || abbruch "scripts/sixt-zusammenfuehren.ts (mit node_modules) nicht gefunden. Bitte Claude Bescheid sagen."
+# Code aus dem Ordner, in dem dieses Skript liegt (apps/web/scripts → apps/web), nie aus einem
+# anderen Arbeitsbaum: so läuft immer der Stand, aus dem der Inhaber das Skript aufruft.
+WEB="$(cd "$(dirname "$0")/.." && pwd)"
+if [ ! -f "$WEB/scripts/sixt-zusammenfuehren.ts" ] || [ ! -x "$WEB/node_modules/.bin/tsx" ]; then
+  abbruch "Neben diesem Skript fehlt scripts/sixt-zusammenfuehren.ts oder node_modules ($WEB). Bitte Claude Bescheid sagen."
+fi
 
 # Vercel-CLI: installiert oder per npx (Login aus ~/Library/Application Support/com.vercel.cli wird mitbenutzt).
 if command -v vercel >/dev/null; then VERCEL=(vercel)

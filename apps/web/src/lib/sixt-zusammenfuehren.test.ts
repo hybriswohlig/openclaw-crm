@@ -97,3 +97,13 @@ describe("sixtPlanCode", () => {
     expect(sixtPlanCode("w", p.plan)).not.toBe(sixtPlanCode("w", a.plan));
   });
 });
+
+describe("sixt-zusammenfuehren.sh (Abschlussreview K5)", () => {
+  it("läuft aus dem Ordner, in dem das Skript liegt, nicht aus einem festen Worktree", async () => {
+    const { readFileSync } = await import("node:fs");
+    const path = await import("node:path");
+    const text = readFileSync(path.join(__dirname, "..", "..", "scripts", "sixt-zusammenfuehren.sh"), "utf8");
+    expect(text).not.toContain(".worktrees/");
+    expect(text).toContain('WEB="$(cd "$(dirname "$0")/.." && pwd)"');
+  });
+});
