@@ -235,4 +235,40 @@ describe.skipIf(!url)("Auslage aus dem Portal auf Postgres", { timeout: 60_000 }
       expect(await saldoCents(p)).toBe(0);
     }
   });
+
+  it("K2: derselbe Beleg zweimal (auch gleichzeitig) bucht nur einmal", async () => {
+    const p = await neuePerson();
+    const beleg = `jm-${randomUUID()}`;
+    const e = { employeeId: p, dealId: deal, betragCents: 1990, kategorie: "fuel" as const, beschreibung: "Tanken", jobMediaId: beleg, datum: "2026-12-14" };
+    const [a, b] = await Promise.all([auslageAusPortal(ws, e), auslageAusPortal(ws, e)]);
+    const c = await auslageAusPortal(ws, e);
+    expect(new Set([a.expense.id, b.expense.id, c.expense.id]).size).toBe(1);
+    expect(new Set([a.ledgerId, b.ledgerId, c.ledgerId]).size).toBe(1);
+    expect((await sql`select count(*)::int as n from expenses where receipt_job_media_id = ${beleg}`)[0].n).toBe(1);
+    expect((await sql`select count(*)::int as n from employee_ledger where employee_id = ${p}`)[0].n).toBe(1);
+    // Ohne Beleg-Foto zählt jeder Aufruf für sich.
+    await auslageAusPortal(ws, { ...e, jobMediaId: null });
+    expect((await sql`select count(*)::int as n from employee_ledger where employee_id = ${p}`)[0].n).toBe(2);
+  });
+
+  it("K6: Auftrag ohne Firma: klare Ablehnung, nichts gebucht", async () => {
+    const ohneFirma = randomUUID();
+    await sql`insert into records (id, object_id) values (${ohneFirma}, ${dealObj})`;
+    const p = await neuePerson();
+    try {
+      const vorher = (await sql`select count(*)::int as n from expenses where workspace_id = ${ws}`)[0].n;
+      let fehler: { code?: string; message?: string } = {};
+      try {
+        await auslageAusPortal(ws, { employeeId: p, dealId: ohneFirma, betragCents: 500, kategorie: "other", beschreibung: null, jobMediaId: null, datum: "2026-12-14" });
+      } catch (err) {
+        fehler = err as { code?: string; message?: string };
+      }
+      expect(fehler.code).toBe("KEINE_FIRMA");
+      expect(fehler.message).toBe("Für diesen Auftrag fehlt noch die Firma. Sag uns bitte kurz Bescheid, dann buchen wir deinen Beleg.");
+      expect((await sql`select count(*)::int as n from expenses where workspace_id = ${ws}`)[0].n).toBe(vorher);
+      expect((await sql`select count(*)::int as n from employee_ledger where employee_id = ${p}`)[0].n).toBe(0);
+    } finally {
+      await sql`delete from records where id = ${ohneFirma}`;
+    }
+  });
 });

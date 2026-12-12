@@ -16,10 +16,15 @@
  *
  * Vor dem Start der neuen Lohn- und Geldlogik (`featureStart` null) bleibt es
  * beim alten Verhalten: nur die Ausgabe, ohne Kontozeile und ohne „privat“.
+ *
+ * Fixwelle 1: Derselbe Beleg (`receipt_job_media_id`) am selben Auftrag bucht
+ * nur einmal; ein zweiter Aufruf gibt die erste Buchung zurück (Sperre je
+ * Beleg). Nach dem Start lehnt ein Auftrag ohne Firma ab (`KEINE_FIRMA`, wie
+ * beim Lohn), statt eine Forderung ohne Firma anzulegen.
  */
-import { and, eq } from "drizzle-orm";
+import { and, asc, eq, isNull, sql } from "drizzle-orm";
 import { db } from "@/db";
-import { employeeLedger, employees } from "@/db/schema";
+import { employeeLedger, employees, expenses } from "@/db/schema";
 import { centZuDezimal } from "@/lib/kosten-aufteilen";
 import { vorschussAnwenden, zuordnungSperren } from "./auszahlung";
 import type { DbExecutor } from "./einsatz-personen";
@@ -41,12 +46,18 @@ export interface AuslageEingabe {
   datum: string;
 }
 
-export type AuslageFehlerCode = "BETRAG_UNGUELTIG" | "PERSON_UNBEKANNT";
+export type AuslageFehlerCode = "BETRAG_UNGUELTIG" | "PERSON_UNBEKANNT" | "KEINE_FIRMA";
+
+export const AUSLAGE_FEHLER_TEXT: Record<AuslageFehlerCode, string> = {
+  BETRAG_UNGUELTIG: "Der Betrag muss größer als 0 sein.",
+  PERSON_UNBEKANNT: "Diese Person gibt es nicht.",
+  KEINE_FIRMA: "Für diesen Auftrag fehlt noch die Firma. Sag uns bitte kurz Bescheid, dann buchen wir deinen Beleg.",
+};
 
 export class AuslageFehler extends Error {
   readonly code: AuslageFehlerCode;
   constructor(code: AuslageFehlerCode) {
-    super(code === "BETRAG_UNGUELTIG" ? "Der Betrag muss größer als 0 sein." : "Diese Person gibt es nicht.");
+    super(AUSLAGE_FEHLER_TEXT[code]);
     this.name = "AuslageFehler";
     this.code = code;
   }
@@ -68,8 +79,36 @@ export async function auslageAusPortal(
       .limit(1);
     if (!person) throw new AuslageFehler("PERSON_UNBEKANNT");
     const gestartet = (await featureStart(ws, tx)) !== null;
+    // Wie der Lohn (KEINE_FIRMA): ohne Firma keine Forderung, die keiner Auszahlung zugeordnet werden kann.
+    if (gestartet && !firmaId) throw new AuslageFehler("KEINE_FIRMA");
     // Sperrreihenfolge wie Auszahlung und Lohn: erst Person und Firma.
     if (gestartet && firmaId) await zuordnungSperren(tx, ws, e.employeeId, firmaId);
+
+    // Derselbe Beleg (Foto) zweimal, etwa nach einer Zeitüberschreitung: die erste Buchung zurückgeben.
+    if (e.jobMediaId) {
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`auslage-beleg:${ws}:${e.jobMediaId}`}, 0))`);
+      const [schon] = await tx
+        .select()
+        .from(expenses)
+        .where(
+          and(
+            eq(expenses.workspaceId, ws),
+            eq(expenses.dealRecordId, e.dealId),
+            eq(expenses.receiptJobMediaId, e.jobMediaId),
+            isNull(expenses.stornoVonExpenseId),
+          ),
+        )
+        .orderBy(asc(expenses.createdAt))
+        .limit(1);
+      if (schon) {
+        const [zeile] = await tx
+          .select({ id: employeeLedger.id })
+          .from(employeeLedger)
+          .where(and(eq(employeeLedger.workspaceId, ws), eq(employeeLedger.expenseId, schon.id), eq(employeeLedger.quelle, "auslage")))
+          .limit(1);
+        return { expense: schon, ledgerId: zeile?.id ?? null };
+      }
+    }
 
     const expense = await createExpense(
       ws,
