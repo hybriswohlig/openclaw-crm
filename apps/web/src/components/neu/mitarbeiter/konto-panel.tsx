@@ -10,6 +10,7 @@ import { usePortalZiel } from "@/components/neu/portal-ziel";
 import { datumKurz, euroText } from "@/lib/anzeige";
 import { berlinDateString } from "@/lib/berlin-date";
 import { kontoMeta, type KontoZeile, type MitarbeiterKonto } from "@/lib/mitarbeiter-konto";
+import { KontoBuchenDialog } from "./konto-buchen-dialog";
 import { kontoLaden } from "./mitarbeiter-api";
 
 type Zustand = { art: "laden" } | { art: "fehler"; meldung: string } | { art: "fertig"; konto: MitarbeiterKonto };
@@ -49,6 +50,7 @@ export function KontoPanel({ personId, personName, onGeaendert }: { personId: st
   const [neuLaden, setNeuLaden] = useState(false);
   const [alle, setAlle] = useState(false);
   const [bezahlen, setBezahlen] = useState(false);
+  const [buchen, setBuchen] = useState(false);
   const [storno, setStorno] = useState<KontoZeile | null>(null);
   // Antworten zu einer vorher gewählten Person verwerfen.
   const aktuelleId = useRef(personId);
@@ -72,6 +74,7 @@ export function KontoPanel({ personId, personName, onGeaendert }: { personId: st
     let aktiv = true;
     setAlle(false);
     setBezahlen(false);
+    setBuchen(false);
     setStorno(null);
     void laden(false, () => aktiv);
     return () => {
@@ -81,6 +84,12 @@ export function KontoPanel({ personId, personName, onGeaendert }: { personId: st
 
   function nachBezahlen() {
     setBezahlen(false);
+    void laden(true);
+    onGeaendert?.();
+  }
+
+  function nachBuchen() {
+    setBuchen(false);
     void laden(true);
     onGeaendert?.();
   }
@@ -101,9 +110,14 @@ export function KontoPanel({ personId, personName, onGeaendert }: { personId: st
     <section className="ma-abschnitt ma-konto" aria-labelledby={`konto-${personId}`}>
       <div className="ma-abschnitt-kopf">
         <h3 id={`konto-${personId}`}>Konto</h3>
-        <GlassButton type="button" size="sm" onClick={() => setBezahlen(true)} disabled={zustand.art === "laden"}>
-          Bezahlen
-        </GlassButton>
+        <span className="ma-konto-knoepfe">
+          <GlassButton type="button" size="sm" variant="ghost" onClick={() => setBuchen(true)} disabled={zustand.art === "laden"}>
+            Buchen
+          </GlassButton>
+          <GlassButton type="button" size="sm" onClick={() => setBezahlen(true)} disabled={zustand.art === "laden"}>
+            Bezahlen
+          </GlassButton>
+        </span>
       </div>
 
       {zustand.art === "laden" ? (
@@ -169,6 +183,16 @@ export function KontoPanel({ personId, personName, onGeaendert }: { personId: st
           portalZiel={portalZiel}
           onFertig={nachBezahlen}
           onSchliessen={() => setBezahlen(false)}
+        />
+      ) : null}
+      {buchen ? (
+        <KontoBuchenDialog
+          personId={personId}
+          personName={personName}
+          firma={firmaVorbelegt}
+          portalZiel={portalZiel}
+          onFertig={nachBuchen}
+          onSchliessen={() => setBuchen(false)}
         />
       ) : null}
       {storno ? (

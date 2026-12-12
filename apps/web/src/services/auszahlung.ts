@@ -18,7 +18,7 @@
  * mehrere Personen immer vorab und sortiert über `zuordnungenSperren`.
  * Jede Abfrage ist auf den Workspace beschränkt.
  */
-import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { employeeLedger, geldorte, ledgerZuordnungen } from "@/db/schema";
 import { centZuDezimal, euroZuCent } from "@/lib/kosten-aufteilen";
@@ -302,8 +302,9 @@ export async function sammelAuszahlungBuchen(ws: string, e: SammelEingabe, _user
 /**
  * Unzugeordnete Reste der Auszahlungen dieser Person und Firma (älteste
  * zuerst) auf offene Forderungen (älteste zuerst) verteilen. Nur Auszahlungen
- * aus diesem Ablauf (`quelle` auszahlung/vorschuss) und `uebertrag`-Zahlungen
- * der Altdaten-Übernahme; Altzahlungen ohne `quelle` nie. `quelle` bleibt dabei,
+ * aus diesem Ablauf (`quelle` auszahlung/vorschuss), `uebertrag`-Zahlungen
+ * der Altdaten-Übernahme und Sachbezüge (`in_kind`, `quelle` sachbezug, P1b);
+ * Altzahlungen ohne `quelle` nie. `quelle` bleibt dabei,
  * wie sie ist. Gibt die Anzahl neuer Zuordnungen zurück. Mit `ex` läuft es in
  * der Transaktion des Aufrufers, sonst in einer eigenen.
  */
@@ -318,9 +319,12 @@ export async function vorschussAnwenden(ws: string, employeeId: string, firmaId:
           eq(employeeLedger.workspaceId, ws),
           eq(employeeLedger.employeeId, employeeId),
           eq(employeeLedger.operatingCompanyId, firmaId),
-          eq(employeeLedger.kind, "payment"),
           isNull(employeeLedger.storniertVonId),
-          inArray(employeeLedger.quelle, ["auszahlung", "vorschuss", "uebertrag"])
+          or(
+            and(eq(employeeLedger.kind, "payment"), inArray(employeeLedger.quelle, ["auszahlung", "vorschuss", "uebertrag"])),
+            // Sachbezug (P1b) begleicht Forderungen wie eine Auszahlung ohne Geldort.
+            and(eq(employeeLedger.kind, "in_kind"), eq(employeeLedger.quelle, "sachbezug"))
+          )
         )
       )
       .orderBy(asc(employeeLedger.date), asc(employeeLedger.createdAt), asc(employeeLedger.id));

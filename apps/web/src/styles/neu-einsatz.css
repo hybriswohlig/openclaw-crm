@@ -1882,6 +1882,13 @@
 
 /* Konto */
 
+[data-neu] .ma-konto-knoepfe {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
 [data-neu] .ma-konto-salden {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));

@@ -11,7 +11,7 @@ import type { EmployeeLedgerKind } from "./employee-ledger";
 import { ledgerDelta } from "./employee-ledger";
 import { zahlungsartText } from "./zahlungsart";
 
-export type KontoQuelle = "lohn" | "spritgeld" | "auslage" | "auszahlung" | "vorschuss" | "korrektur" | "uebertrag";
+export type KontoQuelle = "lohn" | "spritgeld" | "auslage" | "auszahlung" | "vorschuss" | "korrektur" | "uebertrag" | "sachbezug";
 
 export interface KontoZeile {
   id: string;
@@ -53,7 +53,7 @@ export interface MitarbeiterKonto {
   zeilen: KontoZeile[];
 }
 
-const QUELLEN: readonly KontoQuelle[] = ["lohn", "spritgeld", "auslage", "auszahlung", "vorschuss", "korrektur", "uebertrag"];
+const QUELLEN: readonly KontoQuelle[] = ["lohn", "spritgeld", "auslage", "auszahlung", "vorschuss", "korrektur", "uebertrag", "sachbezug"];
 
 const QUELLE_TEXT: Record<KontoQuelle, string> = {
   lohn: "Lohn",
@@ -63,6 +63,7 @@ const QUELLE_TEXT: Record<KontoQuelle, string> = {
   vorschuss: "Vorschuss",
   korrektur: "Korrektur",
   uebertrag: "Altsaldo",
+  sachbezug: "Sachbezug",
 };
 
 /** Altzeilen ohne Herkunft: Text nach Art. */

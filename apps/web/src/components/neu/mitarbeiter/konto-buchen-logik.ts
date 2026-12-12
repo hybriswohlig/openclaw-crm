@@ -1,0 +1,34 @@
+/**
+ * Dialog „Buchen“ im Konto einer Person (Lohn P1b), reine Logik: Stunden aus
+ * der Eingabe („7,5“, „7:30“, „7“) in Minuten, Texte je Art. Kein Gedankenstrich.
+ */
+export type KontoArt = "lohn" | "sachbezug" | "erstattung";
+
+export const KONTO_ART_TEXT: Record<KontoArt, { titel: string; hilfe: string; erfolg: string }> = {
+  lohn: {
+    titel: "Lohn ohne Auftrag",
+    hilfe: "Für Arbeit, die zu keinem Auftrag gehört, etwa ein Bürotag. Nach Stunden mit dem Satz der Person oder als fester Betrag.",
+    erfolg: "Lohn gebucht.",
+  },
+  sachbezug: {
+    titel: "Sachbezug",
+    hilfe: "Die Person bekommt etwas statt Geld, etwa ein Handy. Das begleicht offenen Lohn wie eine Auszahlung und zählt nicht als Kosten.",
+    erfolg: "Sachbezug gebucht.",
+  },
+  erstattung: {
+    titel: "Erstattung",
+    hilfe: "Die Person hat etwas für die Firma bezahlt. Die Firma schuldet ihr den Betrag, bis er ausgezahlt ist.",
+    erfolg: "Erstattung gebucht.",
+  },
+};
+
+/** „7,5“ oder „7.5“ (Stunden), „7:30“ (Stunden:Minuten) → Minuten; null bei ungültiger Eingabe oder über 24 Stunden. */
+export function stundenZuMinuten(eingabe: string): number | null {
+  const s = eingabe.trim();
+  let min: number | null = null;
+  const uhr = /^(\d{1,2}):([0-5]\d)$/.exec(s);
+  if (uhr) min = Number(uhr[1]) * 60 + Number(uhr[2]);
+  else if (/^\d{1,2}([.,]\d{1,2})?$/.test(s)) min = Math.round(Number(s.replace(",", ".")) * 60);
+  if (min === null || min <= 0 || min > 24 * 60) return null;
+  return min;
+}
