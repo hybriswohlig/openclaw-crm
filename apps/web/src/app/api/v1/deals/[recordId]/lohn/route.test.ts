@@ -27,6 +27,13 @@ vi.mock("@/services/lohn", async () => {
   }
   return {
     LOHN_GEAENDERT_TEXT: "Die Buchung wurde gerade geändert. Bitte noch einmal versuchen.",
+    LOHN_FEHLER_TEXT: {
+      NICHT_GEFUNDEN: "Lohnzeile nicht gefunden.",
+      SCHON_STORNIERT: "Die Buchung wurde schon storniert.",
+      NICHT_KORRIGIERBAR: "Diese Zeile kannst du so nicht korrigieren. Spritgeld geht nur als Pauschale.",
+      BETRAG_UNGUELTIG: "Der neue Betrag muss über 0 liegen. Zum Streichen nimm Stornieren.",
+      GEAENDERT: "Die Buchung wurde gerade geändert. Bitte noch einmal versuchen.",
+    },
     LohnFehler,
     ladeLohnZeilen: m.zeilen,
     lohnFuerAuftragBuchen: m.buchen,

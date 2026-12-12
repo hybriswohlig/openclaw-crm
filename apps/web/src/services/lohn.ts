@@ -97,6 +97,15 @@ export type LohnFehlerCode = "NICHT_GEFUNDEN" | "SCHON_STORNIERT" | "NICHT_KORRI
 /** Text zu `GEAENDERT`: Person oder Firma der Zeile hat sich zwischen Lesen und Sperren geändert. */
 export const LOHN_GEAENDERT_TEXT = "Die Buchung wurde gerade geändert. Bitte noch einmal versuchen.";
 
+/** Texte zu den Fehlern der Lohnkorrektur (Route und MCP-Werkzeug). */
+export const LOHN_FEHLER_TEXT: Record<LohnFehlerCode, string> = {
+  NICHT_GEFUNDEN: "Lohnzeile nicht gefunden.",
+  SCHON_STORNIERT: "Die Buchung wurde schon storniert.",
+  NICHT_KORRIGIERBAR: "Diese Zeile kannst du so nicht korrigieren. Spritgeld geht nur als Pauschale.",
+  BETRAG_UNGUELTIG: "Der neue Betrag muss über 0 liegen. Zum Streichen nimm Stornieren.",
+  GEAENDERT: LOHN_GEAENDERT_TEXT,
+};
+
 export class LohnFehler extends Error {
   constructor(readonly code: LohnFehlerCode) {
     super(code === "GEAENDERT" ? LOHN_GEAENDERT_TEXT : code);

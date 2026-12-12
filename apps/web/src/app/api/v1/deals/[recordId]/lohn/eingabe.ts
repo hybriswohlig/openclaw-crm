@@ -3,7 +3,6 @@
  * und Person zum Auftrag gehören, prüft die Route danach.
  */
 import type { LohnBasis } from "@/lib/lohn";
-import { LOHN_GEAENDERT_TEXT, type LohnFehlerCode } from "@/services/lohn";
 
 export const MINUTEN_MAX = 1440;
 export const SATZ_MIN_CENTS = 100;
@@ -26,15 +25,6 @@ export type LohnAktion =
     };
 
 type Ergebnis<T> = { ok: true; wert: T } | { ok: false; fehler: string };
-
-/** Texte zu den Fehlern der Lohnkorrektur (Route und MCP-Werkzeug). */
-export const LOHN_FEHLER_TEXT: Record<LohnFehlerCode, string> = {
-  NICHT_GEFUNDEN: "Lohnzeile nicht gefunden.",
-  SCHON_STORNIERT: "Die Buchung wurde schon storniert.",
-  NICHT_KORRIGIERBAR: "Diese Zeile kannst du so nicht korrigieren. Spritgeld geht nur als Pauschale.",
-  BETRAG_UNGUELTIG: "Der neue Betrag muss über 0 liegen. Zum Streichen nimm Stornieren.",
-  GEAENDERT: LOHN_GEAENDERT_TEXT,
-};
 
 const ganzImBereich = (n: unknown, min: number, max: number): n is number =>
   typeof n === "number" && Number.isInteger(n) && n >= min && n <= max;

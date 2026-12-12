@@ -26,6 +26,7 @@ import { dealImWorkspace } from "@/lib/kalkulation-versionen-antwort";
 import { LohnAltauftrag } from "@/lib/lohn";
 import { teamLohnSetzen } from "@/services/einsatz";
 import {
+  LOHN_FEHLER_TEXT,
   LohnFehler,
   ladeLohnZeilen,
   lohnErneutBuchen,
@@ -36,7 +37,7 @@ import {
   ladeAltbuchungen,
   istAltauftrag,
 } from "@/services/lohn";
-import { LOHN_FEHLER_TEXT, pruefeLohnAktion } from "./eingabe";
+import { pruefeLohnAktion } from "./eingabe";
 import { ladeLohnTeam } from "./team";
 
 type Params = { params: Promise<{ recordId: string }> };

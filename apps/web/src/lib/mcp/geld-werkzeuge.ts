@@ -21,7 +21,7 @@ import { berlinZeitZuIso } from "@/lib/plan-heute";
 import { AUSZAHLUNG_FEHLER_TEXT, pruefeAuszahlung } from "@/app/api/v1/geld/auszahlung/eingabe";
 import { UMBUCHUNG_FEHLER_TEXT, pruefeUmbuchungEingabe } from "@/app/api/v1/geld/umbuchung/eingabe";
 import { pruefeGeldortPatch } from "@/app/api/v1/geld/orte/eingabe";
-import { LOHN_FEHLER_TEXT, pruefeBasis } from "@/app/api/v1/deals/[recordId]/lohn/eingabe";
+import { pruefeBasis } from "@/app/api/v1/deals/[recordId]/lohn/eingabe";
 import { ladeLohnTeam } from "@/app/api/v1/deals/[recordId]/lohn/team";
 import { AuszahlungFehler, auszahlungBuchen, offeneForderungen, sammelAuszahlungBuchen } from "@/services/auszahlung";
 import { auftragsDatum } from "@/services/auftrags-datum";
@@ -33,6 +33,7 @@ import { geldortBestandCents, ladeBewegungen, ladeGeldUebersicht } from "@/servi
 import { featureStart, geldortAendern, ladeFirmen } from "@/services/geldorte";
 import { KontoKorrekturFehler, kontoBuchungKorrigieren } from "@/services/konto-korrektur";
 import {
+  LOHN_FEHLER_TEXT,
   LohnFehler,
   istAltauftrag,
   ladeAltbuchungen,
