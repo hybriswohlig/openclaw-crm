@@ -92,6 +92,17 @@ describe("POST /api/v1/geld/ausgabe", () => {
     expect((await POST(req({ ...buchen, steuer: "halb" }))).status).toBe(400);
   });
 
+  it("Abo (P4): vorlageId und vorlageZeitraum gehen zusammen als vorlage an den Dienst, eins allein ist ein Formfehler", async () => {
+    expect((await POST(req({ ...buchen, anteile: null, vorlageId: "v1", vorlageZeitraum: "2026-12" }))).status).toBe(201);
+    expect(m.buchen.mock.calls[0][1]).toMatchObject({ vorlage: { id: "v1", zeitraum: "2026-12" } });
+    for (const halb of [{ vorlageId: "v1" }, { vorlageZeitraum: "2026-12" }, { vorlageId: "v1", vorlageZeitraum: "Dezember" }]) {
+      const r = await POST(req({ ...buchen, ...halb }));
+      expect(r.status).toBe(400);
+      expect((await r.json()).error.message).toMatch(/Abo/);
+    }
+    expect(m.buchen).toHaveBeenCalledTimes(1);
+  });
+
   it("stornieren mit Grund", async () => {
     const r = await POST(req({ aktion: "stornieren", id: "e1", grund: " doppelt " }));
     expect(r.status).toBe(201);

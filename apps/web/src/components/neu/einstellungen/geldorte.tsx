@@ -9,6 +9,7 @@ import { apiAufruf, jsonAufruf } from "@/components/neu/akte/api";
 import type { SpritgeldAntwort, SpritgeldZeile } from "@/app/api/v1/geld/einstellungen/eingabe";
 import { berlinDateString } from "@/lib/berlin-date";
 import { GELDORT_ART_TEXT } from "@/lib/geldorte";
+import { AboEinstellungen } from "./abo-vorlagen";
 import { Abschnitt, useSpeichern } from "./abschnitt";
 import { datumText, euroText } from "./einstellungen-logik";
 import {
@@ -48,7 +49,8 @@ function useEinmal() {
 
 /**
  * Abschnitt „Geld“ (P1a, Task 13, nur Admin): Geldorte je Firma anlegen,
- * Startbestand und Startdatum ändern, stilllegen; darunter Spritgeld je Firma.
+ * Startbestand und Startdatum ändern, stilllegen; darunter Spritgeld je Firma
+ * und die Abo-Vorlagen (P4).
  * Geldorte der Art `person` entstehen von selbst und stehen hier nicht.
  * Liest `GET /api/v1/geld/orte` und `GET /api/v1/geld/einstellungen`, nach
  * jedem Speichern beide neu.
@@ -150,6 +152,7 @@ export function GeldEinstellungen({ portalZiel }: { portalZiel: HTMLElement | un
             />
           ))}
           <Spritgeld liste={z.spritgeld} onGespeichert={neuLaden} />
+          <AboEinstellungen orte={z.orte} firmen={z.spritgeld.map((f) => ({ id: f.firmaId, name: f.firmaName }))} />
         </GlassPanel>
       ) : null}
     </section>

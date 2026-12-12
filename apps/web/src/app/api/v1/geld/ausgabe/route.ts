@@ -8,7 +8,8 @@
  *   für „mehrere Aufträge“).
  *
  * POST, nur für Menschen (jeder API-Schlüssel 403):
- *   `{ aktion: "buchen", betragCents, kategorie, datum, geldortId?, firmaId?, dealId?, anteile?, beschreibung?, empfaenger?, beleg? }` → 201 `{ id, belegnummer, anteile }`
+ *   `{ aktion: "buchen", betragCents, kategorie, datum, geldortId?, firmaId?, dealId?, anteile?, beschreibung?, empfaenger?, beleg?, vorlageId?, vorlageZeitraum? }` → 201 `{ id, belegnummer, anteile }`
+ *   (vorlageId und vorlageZeitraum: Abo aus den Vorlagen, P4; die Ausgabe merkt sich beides)
  *   `{ aktion: "stornieren", id, grund? }` → 201 `{ id, belegnummer }` (Gegenzeile)
  * Fehler mit deutschem Text: Eingabe 400, unbekannt 404, Zustand 409
  * (schon storniert, Storno eines Stornos, Auslage, gesperrt, nicht eingerichtet).

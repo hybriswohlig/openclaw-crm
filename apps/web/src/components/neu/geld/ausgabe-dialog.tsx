@@ -29,6 +29,7 @@ import {
   type AufteilZeile,
   type GehoertZu,
 } from "./ausgabe-logik";
+import { centsToEuroInputValue } from "@/lib/work-ui";
 import { auftraegeImZeitraumLaden, ausgabeBuchen, useGeldStamm, type GeldStamm } from "./geld-api";
 import { FirmaAuswahl, OrtAuswahl, StammHinweis } from "./geld-felder";
 
@@ -40,12 +41,15 @@ import { FirmaAuswahl, OrtAuswahl, StammHinweis } from "./geld-felder";
  * werden vorgeschlagen und gleichmäßig verteilt; Auswahl und Anteile sind
  * änderbar, weitere Aufträge über die Suche. Gespeichert wird nur, wenn die
  * Anteile genau den Betrag ergeben. Aus der Akte steht der Auftrag schon da.
+ * Aus einem fälligen Abo (P4) ist alles vorbelegt (Gemeinkosten der Firma des
+ * Abos), der Betrag bleibt änderbar; die Ausgabe merkt sich Abo und Zeitraum.
  */
 export function AusgabeDialog({
   dealId,
   dealName,
   firma,
   stamm,
+  abo,
   portalZiel,
   onFertig,
   onSchliessen,
@@ -54,6 +58,7 @@ export function AusgabeDialog({
   dealName?: string;
   firma?: string;
   stamm?: GeldStamm;
+  abo?: AboVorbelegung;
   portalZiel?: HTMLElement;
   onFertig: () => void;
   onSchliessen: () => void;
@@ -63,13 +68,16 @@ export function AusgabeDialog({
   return (
     <GlassDialog open onOpenChange={(o) => !o && !beschaeftigt && onSchliessen()}>
       <GlassDialogContent container={portalZiel} closeLabel="Schließen" className="gs-dialog gs-dialog-breit">
-        <GlassDialogTitle className="akte-dialog-titel">Ausgabe</GlassDialogTitle>
-        <GlassDialogDescription className="akte-dialog-text">Was ging raus, wofür und woher kam das Geld?</GlassDialogDescription>
+        <GlassDialogTitle className="akte-dialog-titel">{abo ? `Abo buchen: ${abo.name}` : "Ausgabe"}</GlassDialogTitle>
+        <GlassDialogDescription className="akte-dialog-text">
+          {abo ? `Für ${abo.zeitraumText}. Stimmt der Betrag nicht, änder ihn vor dem Speichern.` : "Was ging raus, wofür und woher kam das Geld?"}
+        </GlassDialogDescription>
         {zustand.art === "fertig" ? (
           <Formular
             stamm={zustand.stamm}
             deal={dealId ? { id: dealId, name: dealName ?? "Auftrag" } : null}
             firma={firma ?? null}
+            abo={abo ?? null}
             beschaeftigt={beschaeftigt}
             setBeschaeftigt={setBeschaeftigt}
             onFertig={onFertig}
@@ -81,6 +89,19 @@ export function AusgabeDialog({
       </GlassDialogContent>
     </GlassDialog>
   );
+}
+
+/** Vorbelegung aus einem fälligen Abo (P4). */
+export interface AboVorbelegung {
+  vorlageId: string;
+  zeitraum: string;
+  zeitraumText: string;
+  name: string;
+  betragCents: number;
+  kategorie: string;
+  geldortId: string;
+  firmaId: string;
+  datum: string;
 }
 
 type Vorschlag = { art: "ruhe" } | { art: "laden" } | { art: "fehler"; meldung: string } | { art: "fertig"; anzahl: number };
@@ -148,6 +169,7 @@ function Formular({
   stamm,
   deal: dealStart,
   firma,
+  abo,
   beschaeftigt,
   setBeschaeftigt,
   onFertig,
@@ -156,6 +178,7 @@ function Formular({
   stamm: GeldStamm;
   deal: { id: string; name: string } | null;
   firma: string | null;
+  abo: AboVorbelegung | null;
   beschaeftigt: boolean;
   setBeschaeftigt: (b: boolean) => void;
   onFertig: () => void;
@@ -163,14 +186,15 @@ function Formular({
 }) {
   const id = useId();
   const [gehoertZu, setGehoertZu] = useState<GehoertZu>(dealStart ? "auftrag" : "keiner");
-  const [betrag, setBetrag] = useState("");
-  const [kategorie, setKategorie] = useState("");
-  const [datum, setDatum] = useState(() => berlinDateString());
-  const [geldortId, setGeldortId] = useState("");
-  const [firmaId, setFirmaId] = useState(() => firma ?? (stamm.firmen.length === 1 ? stamm.firmen[0].id : ""));
-  const [firmaBearbeitet, setFirmaBearbeitet] = useState(!!firma);
+  const [betrag, setBetrag] = useState(() => (abo ? centsToEuroInputValue(abo.betragCents) : ""));
+  const [kategorie, setKategorie] = useState(abo?.kategorie ?? "");
+  const [datum, setDatum] = useState(() => abo?.datum ?? berlinDateString());
+  // Ein stillgelegter Geldort des Abos steht nicht zur Wahl: dann leer, bitte neu wählen.
+  const [geldortId, setGeldortId] = useState(() => (abo && stamm.orte.some((o) => o.id === abo.geldortId) ? abo.geldortId : ""));
+  const [firmaId, setFirmaId] = useState(() => abo?.firmaId ?? firma ?? (stamm.firmen.length === 1 ? stamm.firmen[0].id : ""));
+  const [firmaBearbeitet, setFirmaBearbeitet] = useState(!!firma || !!abo);
   const [deal, setDeal] = useState(dealStart);
-  const [beschreibung, setBeschreibung] = useState("");
+  const [beschreibung, setBeschreibung] = useState(() => (abo ? `${abo.name}, ${abo.zeitraumText}` : ""));
   const [beleg, setBeleg] = useState<{ datei: string; name: string } | null>(null);
   const [belegLaeuft, setBelegLaeuft] = useState(false);
   const [fehler, setFehler] = useState<string | null>(null);
@@ -304,11 +328,12 @@ function Formular({
       beschreibung: beschreibung.trim() || null,
       beleg,
       steuer: steuer || null,
+      ...(abo ? { vorlageId: abo.vorlageId, vorlageZeitraum: abo.zeitraum } : {}),
     });
     laeuft.current = false;
     setBeschaeftigt(false);
     if (!r.ok) return setFehler(r.message);
-    toast.success(gehoertZu === "mehrere" ? `Ausgabe auf ${stand.anteile.length} Aufträge verteilt.` : "Ausgabe gespeichert.");
+    toast.success(abo ? `Abo ${abo.name} für ${abo.zeitraumText} gebucht.` : gehoertZu === "mehrere" ? `Ausgabe auf ${stand.anteile.length} Aufträge verteilt.` : "Ausgabe gespeichert.");
     onFertig();
   }
 

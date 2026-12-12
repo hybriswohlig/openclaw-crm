@@ -12,9 +12,10 @@ import { seitentitel } from "@/components/neu/nav-config";
 import { usePortalZiel } from "@/components/neu/portal-ziel";
 import { useNavZaehler } from "@/hooks/use-nav-zaehler";
 import type { GeldUebersicht } from "@/lib/geldorte";
-import { AusgabeDialog } from "./ausgabe-dialog";
+import { AusgabeDialog, type AboVorbelegung } from "./ausgabe-dialog";
+import { FaelligeAbos } from "./faellige-abos";
 import { BezahlenDialog } from "./bezahlen-dialog";
-import { personenLaden, uebersichtLaden, type GeldStamm, type PersonKurz } from "./geld-api";
+import { abosLaden, personenLaden, uebersichtLaden, type AbosAntwort, type GeldStamm, type PersonKurz } from "./geld-api";
 import { GeldBewegungen } from "./geld-bewegungen";
 import { GeldKontext } from "./geld-kontext";
 import { firmaKurz, GELD_REITER, REITER_TITEL, reiterAus, type GeldReiter } from "./geld-logik";
@@ -66,6 +67,9 @@ export function GeldSeite({ kundengeld }: { kundengeld: React.ReactNode }) {
   const [personenZustand, setPersonenZustand] = useState<Personen>({ art: "laden" });
   const [dialog, setDialog] = useState<DialogArt | null>(null);
   const [umbuchungVorbelegt, setUmbuchungVorbelegt] = useState<UmbuchungVorbelegt | undefined>(undefined);
+  const [aboVorbelegt, setAboVorbelegt] = useState<AboVorbelegung | undefined>(undefined);
+  const [abos, setAbos] = useState<AbosAntwort | null>(null);
+  const abosLauf = useRef(0);
   const [einnahmeHinweis, setEinnahmeHinweis] = useState(false);
   const [stand, setStand] = useState(0);
   const lauf = useRef(0);
@@ -86,6 +90,19 @@ export function GeldSeite({ kundengeld }: { kundengeld: React.ReactNode }) {
   useEffect(() => {
     void laden();
   }, [laden]);
+
+  // Fällige Abos (P4): ein Fehler blendet nur die Liste aus, die Übersicht bleibt.
+  const abosHolen = useCallback(async () => {
+    const dieser = ++abosLauf.current;
+    const r = await abosLaden();
+    if (dieser !== abosLauf.current) return;
+    if (r.ok) setAbos(r.data);
+    else toast.error("Fällige Abos konnten nicht geladen werden.", { description: r.message });
+  }, []);
+
+  useEffect(() => {
+    void abosHolen();
+  }, [abosHolen]);
 
   // Personen für Filter und Dialoge. Schlägt das fehl, zeigt die Seite den
   // Fehler mit „Erneut versuchen“; die Dialoge laden dann selbst und bekommen
@@ -143,9 +160,11 @@ export function GeldSeite({ kundengeld }: { kundengeld: React.ReactNode }) {
   const nachBuchung = useCallback(() => {
     setDialog(null);
     setUmbuchungVorbelegt(undefined);
+    setAboVorbelegt(undefined);
     void laden(true);
+    void abosHolen();
     setStand((s) => s + 1);
-  }, [laden]);
+  }, [laden, abosHolen]);
 
   const firmaVorbelegt = firmaFilter ?? undefined;
 
@@ -208,7 +227,14 @@ export function GeldSeite({ kundengeld }: { kundengeld: React.ReactNode }) {
             >
               Einnahme
             </GlassButton>
-            <GlassButton size="sm" variant="ghost" onClick={() => setDialog("ausgabe")}>
+            <GlassButton
+              size="sm"
+              variant="ghost"
+              onClick={() => {
+                setAboVorbelegt(undefined);
+                setDialog("ausgabe");
+              }}
+            >
               Ausgabe
             </GlassButton>
             <GlassButton
@@ -269,6 +295,28 @@ export function GeldSeite({ kundengeld }: { kundengeld: React.ReactNode }) {
           )
         ) : null}
 
+        {reiter === "uebersicht" && zustand.art !== "fehler" ? (
+          <FaelligeAbos
+            abos={abos}
+            firma={firmaFilter}
+            onGeaendert={() => void abosHolen()}
+            onBuchen={(f) => {
+              setAboVorbelegt({
+                vorlageId: f.vorlageId,
+                zeitraum: f.zeitraum,
+                zeitraumText: f.zeitraumText,
+                name: f.name,
+                betragCents: f.betragCents,
+                kategorie: f.kategorie,
+                geldortId: f.geldortId,
+                firmaId: f.firmaId,
+                datum: f.datumVorschlag,
+              });
+              setDialog("ausgabe");
+            }}
+          />
+        ) : null}
+
         {reiter === "bewegungen" ? (
           <GeldBewegungen
             firma={firmaFilter}
@@ -311,7 +359,17 @@ export function GeldSeite({ kundengeld }: { kundengeld: React.ReactNode }) {
         />
       ) : null}
       {dialog === "ausgabe" ? (
-        <AusgabeDialog firma={firmaVorbelegt} stamm={stamm} portalZiel={portalZiel} onFertig={nachBuchung} onSchliessen={() => setDialog(null)} />
+        <AusgabeDialog
+          firma={firmaVorbelegt}
+          stamm={stamm}
+          abo={aboVorbelegt}
+          portalZiel={portalZiel}
+          onFertig={nachBuchung}
+          onSchliessen={() => {
+            setDialog(null);
+            setAboVorbelegt(undefined);
+          }}
+        />
       ) : null}
     </div>
   );

@@ -81,6 +81,17 @@ export function pruefeAusgabeAktion(b: unknown): Ergebnis<AusgabeAktion> {
     steuer = e.steuer;
   }
 
+  // Abo (P4): beide Felder zusammen oder keins.
+  let vorlage: AusgabeBuchenEingabe["vorlage"] = null;
+  const vorlageId = leerZuNull(e.vorlageId);
+  const vorlageZeitraum = leerZuNull(e.vorlageZeitraum);
+  if (vorlageId !== null || vorlageZeitraum !== null) {
+    if (!istId(vorlageId) || typeof vorlageZeitraum !== "string" || !/^\d{4}(-\d{2})?$/.test(vorlageZeitraum)) {
+      return { ok: false, fehler: "Das Abo ist ungültig: Abo und Zeitraum (JJJJ-MM oder JJJJ) gehören zusammen." };
+    }
+    vorlage = { id: vorlageId, zeitraum: vorlageZeitraum };
+  }
+
   let beleg: string | null = null;
   if (leerZuNull(e.beleg) !== null) {
     if (typeof e.beleg !== "string" || !e.beleg.startsWith("data:")) return { ok: false, fehler: "Der Beleg muss ein Foto oder PDF sein." };
@@ -103,6 +114,7 @@ export function pruefeAusgabeAktion(b: unknown): Ergebnis<AusgabeAktion> {
       empfaenger: empfaenger.wert,
       beleg,
       ...(steuer ? { steuer } : {}),
+      ...(vorlage ? { vorlage } : {}),
     },
   };
 }

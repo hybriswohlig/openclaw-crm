@@ -13,6 +13,7 @@ import type { AuszahlungGruppe as GruppeDienst, AuszahlungTeil as TeilDienst } f
 import type { Anteil } from "@/lib/ausgabe-anteile";
 import type { AuftragImZeitraum, AuftragsAusgabeZeile, AusgabeAnsicht } from "@/services/ausgabe";
 import type { FirmenverrechnungAnsicht } from "@/services/firmenverrechnung";
+import type { AboVorlageAnsicht, FaelligesAboAnsicht } from "@/services/abo-vorlagen";
 import { bewegungenSuche, type BewegungFilter } from "./geld-logik";
 
 /** Teil einer Auszahlung; `storniert` (dann Vorschuss 0) kommt mit dem Storno dazu, fehlt es, gilt false. */
@@ -139,6 +140,9 @@ export interface AusgabeEingabe {
   beleg: { datei: string; name: string } | null;
   /** Steuerliche Behandlung; null = Standard der Kategorie. */
   steuer?: "voll" | "teilweise" | "nicht" | null;
+  /** Gebucht aus einem Abo (P4): Vorlage und Zeitraum gehen zusammen. */
+  vorlageId?: string;
+  vorlageZeitraum?: string;
 }
 
 /**
@@ -168,6 +172,27 @@ export function auftraegeImZeitraumLaden(von: string, bis: string, signal?: Abor
 /** Ausgaben eines Auftrags für die Akte: direkt und Anteile geteilter Ausgaben. */
 export function ausgabenDesAuftragsLaden(dealId: string): Promise<ApiAntwort<AuftragsAusgabeZeile[]>> {
   return apiAufruf<AuftragsAusgabeZeile[]>(`/api/v1/geld/ausgabe?dealId=${encodeURIComponent(dealId)}`);
+}
+
+// ─── Abos (P4) ────────────────────────────────────────────────────────────────
+
+export interface AbosAntwort {
+  vorlagen: AboVorlageAnsicht[];
+  faellig: FaelligesAboAnsicht[];
+}
+
+export function abosLaden(): Promise<ApiAntwort<AbosAntwort>> {
+  return apiAufruf<AbosAntwort>("/api/v1/geld/abos");
+}
+
+/** „Diesmal überspringen“ für den Zeitraum. 409, wenn schon übersprungen. */
+export function aboUeberspringen(vorlageId: string, zeitraum: string): Promise<ApiAntwort<{ id: string; zeitraum: string }>> {
+  return apiAufruf("/api/v1/geld/abos", jsonAufruf("POST", { aktion: "ueberspringen", vorlageId, zeitraum }));
+}
+
+/** „Überspringen“ zurücknehmen; das Abo ist danach wieder fällig. */
+export function aboZuruecknehmen(vorlageId: string, zeitraum: string): Promise<ApiAntwort<{ ok: true }>> {
+  return apiAufruf("/api/v1/geld/abos", jsonAufruf("POST", { aktion: "zuruecknehmen", vorlageId, zeitraum }));
 }
 
 // ─── Stammdaten der Dialoge ───────────────────────────────────────────────────

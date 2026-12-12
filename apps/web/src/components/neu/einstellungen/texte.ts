@@ -181,7 +181,7 @@ export const TEXT = {
   schluesselUngenutzt: "seit 30 Tagen ungenutzt",
 
   abschnittGeld: "Geld",
-  geldSatz: "Wo das Geld jeder Firma liegt und wie viel Spritgeld es gibt.",
+  geldSatz: "Wo das Geld jeder Firma liegt, wie viel Spritgeld es gibt und welche Abos regelmäßig fällig sind.",
   geldLaden: "Geldorte werden geladen",
   geldLadeFehler: "Geldorte konnten nicht geladen werden.",
   geldOrte: "Geldorte",
