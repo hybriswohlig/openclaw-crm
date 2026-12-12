@@ -43,6 +43,9 @@ const m = vi.hoisted(() => ({
   lohnKorrigieren: vi.fn(),
   lohnFuerAuftragBuchen: vi.fn(),
   istAltauftrag: vi.fn(),
+  auftragStufenKategorie: vi.fn(),
+  zuordnungenSperren: vi.fn(),
+  dublettenSperren: vi.fn(),
   ledgerZeile: null as null | Record<string, unknown>,
 }));
 
@@ -66,7 +69,7 @@ vi.mock("./geld-aufloesen", async () => {
     geldortAufloesen: async (_ws: string, q: string, orte?: T[]) => echt.eindeutig((orte ?? m.orte) as T[], q, "Geldort"),
     firmaAufloesen: async (_ws: string, q: string) => echt.eindeutig(m.firmen, q, "Firma"),
     personenDesWorkspace: async () => m.personen,
-    personAufloesen: async (_ws: string, q: string, ps?: T[]) => echt.eindeutig(ps ?? m.personen, q, "Person"),
+    personAufloesen: async (_ws: string, q: string, ps?: typeof m.personen, opts?: { auchInaktive?: boolean }) => echt.personAusListe(ps ?? m.personen, q, opts),
     auftragAufloesen: async (_ws: string, id: string) => {
       if (id !== "d1") throw new ToolAntwortFehler({ error: true, code: "AUFTRAG_UNBEKANNT", message: "Diesen Auftrag gibt es nicht." });
       return { id: "d1", name: "Umzug Jonas" };
@@ -88,11 +91,13 @@ vi.mock("@/services/auszahlung", async (orig) => ({
   auszahlungBuchen: m.auszahlungBuchen,
   sammelAuszahlungBuchen: m.sammelAuszahlungBuchen,
   offeneForderungen: m.offeneForderungen,
+  zuordnungenSperren: m.zuordnungenSperren,
 }));
 vi.mock("@/services/dubletten", () => ({
   auszahlungDubletten: m.auszahlungDubletten,
   umbuchungDubletten: m.umbuchungDubletten,
   ausgabeDubletten: m.ausgabeDubletten,
+  dublettenSperren: m.dublettenSperren,
 }));
 vi.mock("@/services/mitarbeiter-konto", () => ({ saldoJeFirma: m.saldoJeFirma, ladeKonto: vi.fn(), ladeKontoDetails: vi.fn() }));
 vi.mock("@/services/geld-bewegungen", async (orig) => ({
@@ -115,6 +120,7 @@ vi.mock("@/services/zeiten", async (orig) => ({
   ...(await orig<typeof import("@/services/zeiten")>()),
   zeitEintragenUndRechnen: m.zeitEintragenUndRechnen,
   zeitenDerPerson: m.zeitenDerPerson,
+  auftragStufenKategorie: m.auftragStufenKategorie,
 }));
 vi.mock("@/services/auftrags-datum", () => ({ auftragsDatum: m.auftragsDatum }));
 vi.mock("@/services/einsatz", () => ({ teamLohnLesen: m.teamLohnLesen, teamLohnSetzen: m.teamLohnSetzen }));
@@ -168,6 +174,8 @@ beforeEach(() => {
   m.auftragsDatum.mockResolvedValue("2026-12-03");
   m.ladeLohnZeilen.mockResolvedValue([]);
   m.istAltauftrag.mockResolvedValue(false);
+  m.auftragStufenKategorie.mockResolvedValue("done_unpaid");
+  m.resolveDealOperatingCompany.mockResolvedValue("fK");
 });
 
 describe("Geld-Werkzeuge: lesen", () => {
@@ -236,6 +244,7 @@ describe("Geld-Werkzeuge: schreiben", () => {
       {
         employeeId: "p3",
         name: "Yusuf Demir",
+        aktiv: true,
         betragCents: 20000,
         ledgerId: "l9",
         zuordnung: [{ forderungId: "f1", betragCents: 15000, text: "Lohn Umzug Jonas", dealId: "d1" }],
@@ -399,5 +408,69 @@ describe("Geld-Werkzeuge: schreiben", () => {
     await geldWerkzeug(ctx, "crm_lohn_buchen", { auftrag: "d1", person: "Imad", istGefahren: true });
     expect(m.teamLohnSetzen).toHaveBeenCalledWith("w1", "d1", "p4", { istGefahren: true }, "TX");
     expect(m.lohnFuerAuftragBuchen).toHaveBeenCalledWith("w1", "d1", "u1", { bestaetigt: false }, "TX");
+  });
+
+  it("W2: nur istGefahren ohne Lohnzeile setzt nur den Schalter; Basis vor „Durchgeführt“ nur mit nachbuchen", async () => {
+    m.teamLohnLesen.mockResolvedValue([{ employeeId: "p4", name: "Imad", rateWorkCents: 2000, rateDriveCents: 1500 }]);
+    m.auftragStufenKategorie.mockResolvedValue("booked");
+    const r = (await geldWerkzeug(ctx, "crm_lohn_buchen", { auftrag: "d1", person: "Imad", istGefahren: true })) as Record<string, unknown>;
+    expect(r.aktion).toBe("nur „ist gefahren“ gesetzt");
+    expect(m.teamLohnSetzen).toHaveBeenCalledWith("w1", "d1", "p4", { istGefahren: true }, "TX");
+    expect(m.lohnErneutBuchen).not.toHaveBeenCalled();
+    expect(m.lohnFuerAuftragBuchen).not.toHaveBeenCalled();
+
+    const f = await fehlerVon(geldWerkzeug(ctx, "crm_lohn_buchen", { auftrag: "d1", person: "Imad", pauschaleCents: 9000 }));
+    expect(f.code).toBe("NICHT_DURCHGEFUEHRT");
+    expect(m.lohnErneutBuchen).not.toHaveBeenCalled();
+
+    m.lohnErneutBuchen.mockResolvedValue({ gebucht: false, spritgeld: false, grund: "KEIN_SATZ" });
+    const n = (await geldWerkzeug(ctx, "crm_lohn_buchen", { auftrag: "d1", person: "Imad", nachbuchen: true })) as Record<string, unknown>;
+    expect(m.lohnErneutBuchen).toHaveBeenCalledTimes(1);
+    expect((n.warnungen as string[]).join(" ")).toContain("noch nicht durchgeführt");
+    expect(n.grundText).toBe("weder Satz noch Pauschale hinterlegt, kein Lohn gebucht");
+  });
+
+  it("K7: „ist gefahren“ aus bei gebuchtem Spritgeld sagt, dass es bleibt", async () => {
+    m.teamLohnLesen.mockResolvedValue([{ employeeId: "p4", name: "Imad", rateWorkCents: 2000, rateDriveCents: 1500 }]);
+    m.ladeLohnZeilen.mockResolvedValue([
+      { id: "l5", employeeId: "p4", quelle: "lohn" },
+      { id: "s5", employeeId: "p4", quelle: "spritgeld" },
+    ]);
+    const r = (await geldWerkzeug(ctx, "crm_lohn_buchen", { auftrag: "d1", person: "Imad", istGefahren: false })) as { warnungen: string[] };
+    expect(r.warnungen.join(" ")).toContain("Spritgeld bleibt gebucht");
+  });
+
+  it("Auszahlung ohne firma: Warnung, wenn bei der anderen Firma auch etwas offen ist", async () => {
+    m.offeneForderungen.mockImplementation(async (_ws: string, _p: string, firma: string) =>
+      firma === "fK"
+        ? [{ id: "k1", datum: "2026-12-01", offenCents: 5000, text: "Lohn", dealId: null, quelle: "lohn" }]
+        : [{ id: "c1", datum: "2026-12-01", offenCents: 40000, text: "Lohn", dealId: null, quelle: "lohn" }]
+    );
+    m.auszahlungBuchen.mockResolvedValue({ ledgerId: "l1", vorschussCents: 15000 });
+    const r = (await geldWerkzeug(ctx, "crm_auszahlung_buchen", { person: "Imad", betragCents: 20000, geldort: "Barkasse Kottke" })) as { warnungen: string[] };
+    const text = r.warnungen.join(" ");
+    expect(text).toContain("Achtung");
+    expect(text).toContain("Ceylan Operations 40000 Cent");
+    expect(text).toContain("gib firma an");
+  });
+
+  it("Auszahlung: ledgerId kommt aus der Rückgabe des Dienstes, nicht aus der xmin-Liste", async () => {
+    m.auszahlungBuchen.mockResolvedValue({ ledgerId: "l42", vorschussCents: 0 });
+    m.geschrieben = { ...LEER, zuordnungen: [{ id: "z", neu: false, auszahlungId: "l42", forderungId: "f1", betragCents: 20000 }] };
+    const r = (await geldWerkzeug(ctx, "crm_auszahlung_buchen", { person: "Imad", betragCents: 20000, geldort: "oK" })) as { personen: { ledgerId: string; vorschussCents: number }[] };
+    expect(r.personen[0]).toMatchObject({ ledgerId: "l42", vorschussCents: 0 });
+    // Die Dubletten-Suche läuft auch in der Transaktion unter der Zuordnungssperre.
+    expect(m.zuordnungenSperren).toHaveBeenCalledWith("TX", "w1", ["p4"], "fK");
+    expect(m.auszahlungDubletten).toHaveBeenLastCalledWith("w1", expect.objectContaining({ employeeId: "p4" }), "TX");
+  });
+
+  it("Unerwarteter Fehler: allgemeine deutsche Meldung, keine Rohdaten", async () => {
+    const spion = vi.spyOn(console, "error").mockImplementation(() => {});
+    m.auszahlungBuchen.mockRejectedValue(new Error("deadlock detected"));
+    const f = await fehlerVon(geldWerkzeug(ctx, "crm_auszahlung_buchen", { person: "Imad", betragCents: 100, geldort: "oK" }));
+    expect(f.code).toBe("UNERWARTET");
+    expect(String(f.message)).not.toContain("deadlock");
+    expect(String(f.message)).toContain("ob etwas gebucht wurde");
+    spion.mockRestore();
   });
 });

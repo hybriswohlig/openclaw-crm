@@ -26,9 +26,10 @@ export function nameNorm(s: string): string {
 const MAX_TREFFER = 40;
 
 /**
- * Genau ein Eintrag zu `eingabe`: gleiche ID, sonst gleicher Name, sonst jedes
- * Wort der Eingabe ist Anfang eines Wortes im Namen. `zusatz` ergänzt die
- * Trefferliste (etwa Firma eines Geldorts).
+ * Genau ein Eintrag zu `eingabe`: gleiche ID, sonst jedes Wort der Eingabe ist
+ * Anfang eines Wortes im Namen. Ein genau gleicher Name gewinnt nicht still:
+ * passt die Eingabe auch auf andere Namen („Mehmet“ und „Mehmet Kaya“), ist sie
+ * mehrdeutig (dann die ID nehmen). `zusatz` ergänzt die Trefferliste.
  */
 export function eindeutig<T extends { id: string; name: string }>(
   liste: readonly T[],
@@ -47,16 +48,12 @@ export function eindeutig<T extends { id: string; name: string }>(
   const perId = liste.find((t) => t.id === q);
   if (perId) return perId;
 
-  const n = nameNorm(q);
-  const gleich = liste.filter((t) => nameNorm(t.name) === n);
-  let kandidaten = gleich;
-  if (kandidaten.length === 0) {
-    const woerter = n.split(" ");
-    kandidaten = liste.filter((t) => {
-      const teile = nameNorm(t.name).split(" ");
-      return woerter.every((w) => teile.some((x) => x.startsWith(w)));
-    });
-  }
+  const woerter = nameNorm(q).split(" ");
+  // Ein genau gleicher Name ist hier immer dabei (jedes Wort ist Anfang von sich selbst).
+  const kandidaten = liste.filter((t) => {
+    const teile = nameNorm(t.name).split(" ");
+    return woerter.every((w) => teile.some((x) => x.startsWith(w)));
+  });
   if (kandidaten.length === 1) return kandidaten[0];
   if (kandidaten.length > 1) {
     throw new ToolAntwortFehler({
@@ -107,8 +104,37 @@ export async function personenDesWorkspace(ws: string): Promise<Person[]> {
   return rows;
 }
 
-export async function personAufloesen(ws: string, eingabe: string, personen?: Person[]): Promise<Person> {
-  return eindeutig(personen ?? (await personenDesWorkspace(ws)), eingabe, "Person", (p) => ({ aktiv: p.aktiv }));
+/**
+ * Person aus der Liste: per ID jede (auch ausgeschiedene), per Name nur aktive,
+ * außer mit `auchInaktive`. Passt ein Name nur auf Ausgeschiedene, sagt der
+ * Fehler, wie es trotzdem geht.
+ */
+export function personAusListe(personen: readonly Person[], eingabe: string, opts: { auchInaktive?: boolean } = {}): Person {
+  const perId = personen.find((p) => p.id === eingabe.trim());
+  if (perId) return perId;
+  const auswahl = opts.auchInaktive ? personen : personen.filter((p) => p.aktiv);
+  try {
+    return eindeutig(auswahl, eingabe, "Person", (p) => ({ aktiv: p.aktiv }));
+  } catch (err) {
+    const inaktiv = !opts.auchInaktive && err instanceof ToolAntwortFehler && err.antwort.code === "UNBEKANNT";
+    if (inaktiv) {
+      const nurAlt = personen.filter((p) => !p.aktiv);
+      try {
+        eindeutig(nurAlt, eingabe, "Person");
+      } catch {
+        throw err;
+      }
+      throw new ToolAntwortFehler({
+        ...err.antwort,
+        message: `„${eingabe.trim()}“ passt nur auf eine ausgeschiedene Person. Nimm ihre ID oder ruf mit auchInaktive: true auf.`,
+      });
+    }
+    throw err;
+  }
+}
+
+export async function personAufloesen(ws: string, eingabe: string, personen?: Person[], opts: { auchInaktive?: boolean } = {}): Promise<Person> {
+  return personAusListe(personen ?? (await personenDesWorkspace(ws)), eingabe, opts);
 }
 
 /** Auftrag nur per ID (Suche über crm_search); fremd oder gelöscht: Fehler. */

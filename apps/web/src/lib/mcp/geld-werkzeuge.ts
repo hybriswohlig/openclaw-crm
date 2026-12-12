@@ -23,9 +23,9 @@ import { UMBUCHUNG_FEHLER_TEXT, pruefeUmbuchungEingabe } from "@/app/api/v1/geld
 import { pruefeGeldortPatch } from "@/app/api/v1/geld/orte/eingabe";
 import { pruefeBasis } from "@/app/api/v1/deals/[recordId]/lohn/eingabe";
 import { ladeLohnTeam } from "@/app/api/v1/deals/[recordId]/lohn/team";
-import { AuszahlungFehler, auszahlungBuchen, offeneForderungen, sammelAuszahlungBuchen } from "@/services/auszahlung";
+import { AuszahlungFehler, auszahlungBuchen, offeneForderungen, sammelAuszahlungBuchen, zuordnungenSperren } from "@/services/auszahlung";
 import { auftragsDatum } from "@/services/auftrags-datum";
-import { ausgabeDubletten, auszahlungDubletten, umbuchungDubletten } from "@/services/dubletten";
+import { ausgabeDubletten, auszahlungDubletten, dublettenSperren, umbuchungDubletten } from "@/services/dubletten";
 import { teamLohnLesen, teamLohnSetzen } from "@/services/einsatz";
 import type { DbExecutor } from "@/services/einsatz-personen";
 import { createCompanyBooking, createExpense, getProfitSummary, listExpenses, resolveDealOperatingCompany } from "@/services/financial";
@@ -42,11 +42,12 @@ import {
   lohnErneutBuchen,
   lohnFuerAuftragBuchen,
   lohnKorrigieren,
+  type LohnLauf,
 } from "@/services/lohn";
 import { ladeKonto, ladeKontoDetails, saldoJeFirma } from "@/services/mitarbeiter-konto";
 import { geschriebeneZeilen, inTransaktion, type GeschriebeneZeilen } from "@/services/probelauf";
 import { UmbuchungAbgelehnt, umbuchungBuchen } from "@/services/umbuchung";
-import { ZeitFehler, zeitEintragenUndRechnen, zeitenDerPerson } from "@/services/zeiten";
+import { ZeitFehler, auftragStufenKategorie, zeitEintragenUndRechnen, zeitenDerPerson } from "@/services/zeiten";
 import { employeeLedger, employees } from "@/db/schema";
 import { and, eq } from "drizzle-orm";
 import { db } from "@/db";
@@ -58,6 +59,7 @@ import {
   personAufloesen,
   personenDesWorkspace,
   type Geldort,
+  type Person,
 } from "./geld-aufloesen";
 import { ToolAntwortFehler } from "./tool-antwort-fehler";
 
@@ -150,10 +152,7 @@ function uebersetzen(err: unknown): never {
   if (err instanceof ToolAntwortFehler) throw err;
   if (err instanceof AuszahlungFehler) throw fehler(err.code, AUSZAHLUNG_FEHLER_TEXT[err.code]);
   if (err instanceof UmbuchungAbgelehnt) throw fehler(err.code, UMBUCHUNG_FEHLER_TEXT[err.code]);
-  if (err instanceof LohnFehler) {
-    const t = err.code === "NICHT_KORRIGIERBAR" ? "Diese Buchung lässt sich so nicht korrigieren." : LOHN_FEHLER_TEXT[err.code];
-    throw fehler(err.code, t);
-  }
+  if (err instanceof LohnFehler) throw fehler(err.code, LOHN_FEHLER_TEXT[err.code]);
   if (err instanceof KontoKorrekturFehler || err instanceof ZeitFehler || err instanceof GeldortBuchungFehler) throw fehler(err.code, err.message);
   if (err instanceof LohnAltauftrag) throw fehler(err.code, `${err.message} Zum Buchen trotzdem: altauftragBestaetigt: true.`);
   if (err instanceof LohnNichtEingerichtet) throw fehler(err.code, err.message);
@@ -203,6 +202,52 @@ function dublettenRegel(vorschau: boolean, treffer: string[], trotz: boolean, wa
 
 const ortKurz = (o: Geldort) => ({ id: o.id, name: o.name, art: o.art, firmaId: o.operatingCompanyId, firma: o.firmaName });
 
+/** Deutsche Texte zu den Gründen des Lohnlaufs und von lohnErneutBuchen. */
+const GRUND_TEXT: Record<string, string> = {
+  KEINE_ZEITEN: "weder Stempel noch Plan, kein Lohn gebucht",
+  KEIN_SATZ: "weder Satz noch Pauschale hinterlegt, kein Lohn gebucht",
+  ABWEICHUNG: "Stempel weichen mehr als 25 Prozent vom Plan ab, bitte prüfen",
+  NEUE_ZEITEN: "neue Zeiten, die Lohnzeile bleibt und ist zum Prüfen markiert",
+  STORNIERT: "Lohn wurde bewusst storniert, der Lauf bucht ihn nicht wieder",
+  NICHT_GEBUCHT: "Lohn noch nicht gebucht",
+  KEINE_FIRMA: "der Auftrag hat keine Firma, kein Lohn gebucht",
+  ALTBUCHUNG: "hat an diesem Auftrag schon Lohn aus der alten Erfassung, kein neuer Lohn",
+  SCHON_GEBUCHT: "Lohn ist schon gebucht",
+  NICHT_IM_TEAM: "ist nicht im Team des Auftrags",
+};
+
+const grundText = (grund: string | undefined) => (grund ? GRUND_TEXT[grund] ?? grund : undefined);
+
+/** Lauf-Ergebnis mit deutschen Gründen. */
+function laufAntwort(l: LohnLauf | null) {
+  if (!l) return null;
+  return {
+    gebucht: l.gebucht,
+    gebuchtFuer: l.gebuchtFuer,
+    uebersprungen: l.uebersprungen.map((u) => ({ ...u, text: `${u.employeeName}: ${grundText(u.grund)}` })),
+  };
+}
+
+/**
+ * Warnung, wenn ein Lohnlauf im Mitarbeiterkonto anderer Personen geschrieben
+ * hat (neue Zeile oder Markierung „zu prüfen“). Liest die geschriebenen Zeilen,
+ * nicht nur die neuen.
+ */
+function andereWarnung(g: GeschriebeneZeilen, personId: string): string | null {
+  const andere = g.mitarbeiterkonto.filter((z) => z.employeeId !== personId);
+  if (andere.length === 0) return null;
+  const namen = [...new Set(andere.map((z) => z.employeeName ?? z.employeeId))].sort((x, y) => x.localeCompare(y, "de"));
+  return `Der Lohnlauf gilt dem ganzen Auftrag und hat auch bei ${namen.join(", ")} gebucht oder markiert (siehe angelegt).`;
+}
+
+const personKurz = (p: Person) => ({ id: p.id, name: p.name, aktiv: p.aktiv });
+
+function inaktivWarnung(p: Person): string | null {
+  return p.aktiv ? null : `${p.name} ist ausgeschieden (inaktiv).`;
+}
+
+const personOpts = (a: Args) => ({ auchInaktive: a.auchInaktive === true });
+
 // ─── Lesen ──────────────────────────────────────────────────────────────────
 
 async function geldUebersicht(ctx: GeldKontext) {
@@ -247,7 +292,7 @@ async function geldBewegungen(ctx: GeldKontext, a: Args) {
   const orte = await geldorteMitFirma(ws);
   const firma = text(a.firma) ? await firmaAufloesen(ws, text(a.firma)!) : undefined;
   const geldort = text(a.geldort) ? await geldortAufloesen(ws, text(a.geldort)!, orte) : undefined;
-  const person = text(a.person) ? await personAufloesen(ws, text(a.person)!) : undefined;
+  const person = text(a.person) ? await personAufloesen(ws, text(a.person)!, undefined, personOpts(a)) : undefined;
   const liste = await ladeBewegungen(ws, {
     firmaId: firma?.id,
     geldortId: geldort?.id,
@@ -271,7 +316,7 @@ async function geldBewegungen(ctx: GeldKontext, a: Args) {
 
 async function mitarbeiterKonto(ctx: GeldKontext, a: Args) {
   const ws = ctx.workspaceId;
-  const person = await personAufloesen(ws, text(a.person) ?? "");
+  const person = await personAufloesen(ws, text(a.person) ?? "", undefined, personOpts(a));
   const limit = Math.min(Math.max(ganz(a.limit) ?? 100, 1), 1000);
   const [konto, details, firmen] = await Promise.all([ladeKonto(ws, person.id), ladeKontoDetails(ws, person.id), ladeFirmen(ws)]);
   if (!konto) throw fehler("UNBEKANNT", "Diese Person gibt es nicht.");
@@ -368,7 +413,7 @@ async function zeitenEintragen(ctx: GeldKontext, a: Args) {
   const vorschau = istVorschau(a);
   await startPruefen(ws);
   const auftrag = await auftragAufloesen(ws, text(a.auftrag) ?? "");
-  const person = await personAufloesen(ws, text(a.person) ?? "");
+  const person = await personAufloesen(ws, text(a.person) ?? "", undefined, personOpts(a));
   const datum = text(a.datum) ? datumAus(a.datum) : (await auftragsDatum(ws, auftrag.id)) ?? berlinDateString();
   const pause = a.pauseMinuten === undefined ? 0 : ganz(a.pauseMinuten);
   if (pause === undefined || pause < 0) throw fehler("EINGABE", "„pauseMinuten“ muss eine ganze Zahl ab 0 sein.");
@@ -390,6 +435,8 @@ async function zeitenEintragen(ctx: GeldKontext, a: Args) {
 
   const vorher = await zeitenDerPerson(ws, auftrag.id, person.id);
   const warnungen: string[] = [];
+  const inaktiv = inaktivWarnung(person);
+  if (inaktiv) warnungen.push(inaktiv);
   if (vorher.length > 0) {
     const w = `Für ${person.name} gibt es an diesem Auftrag schon ${vorher.length} Zeiteintrag(e) mit zusammen ${vorher.reduce((s, z) => s + (z.minuten ?? 0), 0)} Minuten. Die neue Zeit kommt dazu.`;
     if (!vorschau && a.trotzVorhandenerZeiten !== true) {
@@ -413,14 +460,16 @@ async function zeitenEintragen(ctx: GeldKontext, a: Args) {
   const { r, lohnDanach, zeitenDanach } = g.ergebnis;
   if (r.altauftrag) warnungen.push("Altauftrag (Auftragsdatum vor dem Start): Zeit eingetragen, Lohn nicht gerechnet. Mit altauftragBestaetigt: true rechnet der Lohnlauf trotzdem.");
   if (!r.lohn && !r.altauftrag) warnungen.push("Der Auftrag ist noch nicht durchgeführt: der Lohn entsteht beim Wechsel auf „Durchgeführt“.");
+  const andere = andereWarnung(g.geschrieben, person.id);
+  if (andere) warnungen.push(andere);
   return {
     ...kopf(vorschau),
     auftrag,
-    person,
+    person: personKurz(person),
     zeitId: r.zeitId,
     zeit: { datum, startAt: startAt.toISOString(), endAt: endAt.toISOString(), pauseMinuten: pause },
     summeMinutenDanach: zeitenDanach.reduce((s, z) => s + (z.minuten ?? 0), 0),
-    lohnlauf: r.lohn ? { gebucht: r.lohn.gebucht, gebuchtFuer: r.lohn.gebuchtFuer, uebersprungen: r.lohn.uebersprungen } : null,
+    lohnlauf: laufAntwort(r.lohn),
     lohnDanach,
     warnungen,
     angelegt: angelegt(g.geschrieben, vorschau),
@@ -451,27 +500,40 @@ function basisAus(a: Args, standard: { satzArbeitCents: number; satzFahrtCents: 
   return r.wert;
 }
 
+/** Stufen, ab denen der Lohn gebucht wird (wie der Hook „Durchgeführt“). */
+const LOHN_STUFEN: ReadonlySet<string> = new Set(["done_unpaid", "paid"]);
+
 async function lohnBuchen(ctx: GeldKontext, a: Args) {
   const ws = ctx.workspaceId;
   const vorschau = istVorschau(a);
   await startPruefen(ws);
   const auftrag = await auftragAufloesen(ws, text(a.auftrag) ?? "");
-  const person = await personAufloesen(ws, text(a.person) ?? "");
-  const p = (await teamLohnLesen(ws, auftrag.id)).find((t) => t.employeeId === person.id);
+  const person = await personAufloesen(ws, text(a.person) ?? "", undefined, personOpts(a));
+  const team = await teamLohnLesen(ws, auftrag.id);
+  const p = team.find((t) => t.employeeId === person.id);
   if (!p) throw fehler("NICHT_IM_TEAM", `${person.name} ist nicht im bestätigten Team dieses Auftrags.`);
   const basis = basisAus(a, { satzArbeitCents: p.rateWorkCents, satzFahrtCents: p.rateDriveCents });
   if (a.istGefahren !== undefined && typeof a.istGefahren !== "boolean") throw fehler("EINGABE", "„istGefahren“ muss ja oder nein sein.");
   const istGefahren = a.istGefahren as boolean | undefined;
-  if (!basis && istGefahren === undefined && a.nachbuchen !== true) {
+  const nachbuchen = a.nachbuchen === true;
+  if (!basis && istGefahren === undefined && !nachbuchen) {
     throw fehler("EINGABE", "Nichts zu tun: gib „stunden“, „pauschaleCents“ oder „istGefahren“ an, oder nachbuchen: true (Lohn aus Stempel oder Plan rechnen).");
   }
   const bestaetigt = a.altauftragBestaetigt === true;
   const notiz = text(a.notiz) ?? null;
+  const [stufe, firmaId] = await Promise.all([auftragStufenKategorie(ws, auftrag.id), resolveDealOperatingCompany(ws, auftrag.id)]);
+  const durchgefuehrt = stufe !== null && LOHN_STUFEN.has(stufe);
   const warnungen: string[] = [];
+  const inaktiv = inaktivWarnung(person);
+  if (inaktiv) warnungen.push(inaktiv);
 
   const g = await buchen(ws, vorschau, async (tx) => {
+    // Erst das ganze Team sperren, sortiert wie Lohnlauf und Sammelauszahlung; die Dienste sperren danach
+    // nur noch Personen, die sie schon halten. So wartet nie eine Korrektur gegen einen Lauf im Kreis.
+    if (firmaId) await zuordnungenSperren(tx, ws, team.map((t) => t.employeeId), firmaId);
     if (istGefahren !== undefined) await teamLohnSetzen(ws, auftrag.id, person.id, { istGefahren }, tx);
-    const aktiv = (await ladeLohnZeilen(ws, auftrag.id, tx)).find((z) => z.employeeId === person.id && z.quelle === "lohn");
+    const vorher = (await ladeLohnZeilen(ws, auftrag.id, tx)).filter((z) => z.employeeId === person.id);
+    const aktiv = vorher.find((z) => z.quelle === "lohn");
     let aktion: string;
     let grund: string | undefined;
     if (aktiv && basis) {
@@ -479,11 +541,23 @@ async function lohnBuchen(ctx: GeldKontext, a: Args) {
       aktion = "korrigiert";
     } else if (aktiv) {
       aktion = "unverändert";
-      grund = "SCHON_GEBUCHT";
-    } else {
+      grund = istGefahren === undefined ? "SCHON_GEBUCHT" : undefined;
+    } else if (basis || nachbuchen) {
+      // Lohn entsteht erst ab „Durchgeführt“; vorher nur mit ausdrücklichem nachbuchen.
+      if (!durchgefuehrt && !nachbuchen) {
+        throw fehler(
+          "NICHT_DURCHGEFUEHRT",
+          "Der Auftrag ist noch nicht durchgeführt. Lohn bucht hier erst ab „Durchgeführt“; soll er trotzdem jetzt gebucht werden, ruf mit nachbuchen: true auf."
+        );
+      }
+      if (!durchgefuehrt) warnungen.push("Achtung: der Auftrag ist noch nicht durchgeführt. Der Lohn wird trotzdem gebucht, weil nachbuchen: true gesetzt ist.");
       const r = await lohnErneutBuchen(ws, auftrag.id, person.id, ctx.userId, { bestaetigt, basis }, tx);
       aktion = r.gebucht ? "gebucht" : "nicht gebucht";
       grund = r.grund;
+    } else {
+      // Nur der Schalter, wie in der Akte: Lohn und Spritgeld bucht der Lauf beim Wechsel auf „Durchgeführt“.
+      aktion = "nur „ist gefahren“ gesetzt";
+      if (!durchgefuehrt) warnungen.push("Lohn und Spritgeld bucht der Lauf beim Wechsel auf „Durchgeführt“.");
     }
     // Wie der Schalter in der Akte: „ist gefahren“ an, Lohn steht schon → Lauf bucht das Spritgeld (nie still am Altauftrag).
     if (istGefahren === true && aktiv) {
@@ -493,17 +567,21 @@ async function lohnBuchen(ctx: GeldKontext, a: Args) {
         await lohnFuerAuftragBuchen(ws, auftrag.id, ctx.userId, { bestaetigt }, tx);
       }
     }
+    if (istGefahren === false && vorher.some((z) => z.quelle === "spritgeld")) {
+      warnungen.push("Spritgeld bleibt gebucht. Zum Streichen: crm_konto_buchung_korrigieren mit aktion stornieren.");
+    }
     const lohnDanach = (await ladeLohnZeilen(ws, auftrag.id, tx)).filter((z) => z.employeeId === person.id);
     return { aktion, grund, lohnDanach };
   });
-  const andere = g.geschrieben.mitarbeiterkonto.filter((z) => z.employeeId !== person.id && z.neu);
-  if (andere.length > 0) warnungen.push("Der Lohnlauf gilt dem ganzen Auftrag und hat auch für andere Personen gebucht (siehe angelegt).");
+  const andere = andereWarnung(g.geschrieben, person.id);
+  if (andere) warnungen.push(andere);
   return {
     ...kopf(vorschau),
     auftrag,
-    person,
+    stufe,
+    person: personKurz(person),
     aktion: g.ergebnis.aktion,
-    ...(g.ergebnis.grund ? { grund: g.ergebnis.grund } : {}),
+    ...(g.ergebnis.grund ? { grund: g.ergebnis.grund, grundText: grundText(g.ergebnis.grund) } : {}),
     lohnDanach: g.ergebnis.lohnDanach,
     warnungen,
     angelegt: angelegt(g.geschrieben, vorschau),
@@ -522,29 +600,32 @@ async function personStand(ws: string, employeeId: string, firmaId: string, ex?:
 async function auszahlungBuchenWerkzeug(ctx: GeldKontext, a: Args) {
   const ws = ctx.workspaceId;
   const vorschau = istVorschau(a);
+  const trotz = a.trotzDublette === true;
   await startPruefen(ws);
   const orte = await geldorteMitFirma(ws);
   const ort = await geldortAufloesen(ws, text(a.geldort) ?? "", orte);
   const firmen = await ladeFirmen(ws);
-  const firma = text(a.firma) ? await firmaAufloesen(ws, text(a.firma)!) : { id: ort.operatingCompanyId, name: ort.firmaName };
+  const firmaAngegeben = text(a.firma) !== undefined;
+  const firma = firmaAngegeben ? await firmaAufloesen(ws, text(a.firma)!) : { id: ort.operatingCompanyId, name: ort.firmaName };
   const datum = datumAus(a.datum);
   const notiz = text(a.notiz) ?? null;
   const personen = await personenDesWorkspace(ws);
-  const sammel = Array.isArray(a.teile);
+  const opts = personOpts(a);
 
   let body: Record<string, unknown>;
-  const beteiligte: { id: string; name: string }[] = [];
-  if (sammel) {
-    const empfaenger = await personAufloesen(ws, text(a.empfaenger) ?? text(a.person) ?? "", personen);
+  const beteiligte: Person[] = [];
+  let empfaenger: Person | null = null;
+  if (Array.isArray(a.teile)) {
+    empfaenger = await personAufloesen(ws, text(a.empfaenger) ?? text(a.person) ?? "", personen, opts);
     const teile = [];
     for (const t of a.teile as Record<string, unknown>[]) {
-      const p = await personAufloesen(ws, text(t?.person) ?? "", personen);
+      const p = await personAufloesen(ws, text(t?.person) ?? "", personen, opts);
       beteiligte.push(p);
       teile.push({ employeeId: p.id, betragCents: t?.betragCents });
     }
     body = { art: "sammel", empfaengerEmployeeId: empfaenger.id, firmaId: firma.id, datum, geldortId: ort.id, notiz, teile };
   } else {
-    const p = await personAufloesen(ws, text(a.person) ?? "", personen);
+    const p = await personAufloesen(ws, text(a.person) ?? "", personen, opts);
     beteiligte.push(p);
     body = { art: "einzeln", employeeId: p.id, firmaId: firma.id, betragCents: a.betragCents, datum, geldortId: ort.id, notiz };
     if (a.zuordnungen !== undefined) body.zuordnungen = a.zuordnungen;
@@ -552,57 +633,79 @@ async function auszahlungBuchenWerkzeug(ctx: GeldKontext, a: Args) {
   const geprueft = pruefeAuszahlung(body);
   if (!geprueft.ok) throw fehler("EINGABE", geprueft.fehler);
   const e = geprueft.wert;
+  if (e.art === "stornieren") throw fehler("EINGABE", "Ungültige Eingabe.");
+  const teileListe = e.art === "sammel" ? e.teile : [{ employeeId: e.employeeId, betragCents: e.betragCents }];
+  const nameVon = (id: string) => beteiligte.find((b) => b.id === id)?.name ?? id;
+  const dublettenText = (t: { employeeId: string; betragCents: number }) =>
+    `eine Auszahlung von ${t.betragCents} Cent an ${nameVon(t.employeeId)} am ${datum} aus ${ort.name}`;
 
-  // Vorher: Stand je Person, Dubletten, Hinweis auf Forderungen bei einer anderen Firma.
+  // Vorher: Stand je Person, frühe Dubletten-Suche (für die Vorschau), offene Forderungen bei der anderen Firma.
   const warnungen: string[] = [];
-  const teileListe = e.art === "sammel" ? e.teile : e.art === "einzeln" ? [{ employeeId: e.employeeId, betragCents: e.betragCents }] : [];
+  for (const p of beteiligte) {
+    const w = inaktivWarnung(p);
+    if (w) warnungen.push(w);
+  }
   const vorher = new Map<string, Awaited<ReturnType<typeof personStand>>>();
   for (const t of teileListe) {
-    const name = beteiligte.find((b) => b.id === t.employeeId)?.name ?? t.employeeId;
     vorher.set(t.employeeId, await personStand(ws, t.employeeId, firma.id));
     const d = await auszahlungDubletten(ws, { employeeId: t.employeeId, firmaId: firma.id, betragCents: t.betragCents, datum, geldortId: ort.id });
-    const w = dublettenRegel(vorschau, d, a.trotzDublette === true, `eine Auszahlung von ${t.betragCents} Cent an ${name} am ${datum} aus ${ort.name}`);
+    const w = dublettenRegel(vorschau, d, trotz, dublettenText(t));
     if (w) warnungen.push(w);
-    if ((vorher.get(t.employeeId)?.offenCents ?? 0) === 0) {
-      for (const f of firmen.filter((x) => x.id !== firma.id)) {
-        const anderswo = await offeneForderungen(ws, t.employeeId, f.id);
-        if (anderswo.length > 0) {
-          warnungen.push(`${name} hat bei ${firma.name} nichts offen, aber bei ${f.name} ${anderswo.reduce((s, x) => s + x.offenCents, 0)} Cent. Gehört die Auszahlung zu ${f.name}, gib firma an.`);
-        }
-      }
+    for (const f of firmen.filter((x) => x.id !== firma.id)) {
+      const anderswo = await offeneForderungen(ws, t.employeeId, f.id);
+      if (anderswo.length === 0) continue;
+      const summe = anderswo.reduce((s, x) => s + x.offenCents, 0);
+      const hier = vorher.get(t.employeeId)?.offenCents ?? 0;
+      warnungen.push(
+        firmaAngegeben
+          ? `Hinweis: ${nameVon(t.employeeId)} hat auch bei ${f.name} ${summe} Cent offen; diese Auszahlung geht an ${firma.name}.`
+          : `Achtung: ${nameVon(t.employeeId)} hat bei ${firma.name} ${hier} Cent offen und bei ${f.name} ${summe} Cent. Ohne firma gilt die Firma des Geldorts (${firma.name}). Gehört die Auszahlung zu ${f.name}, gib firma an.`
+      );
     }
   }
   if (ort.operatingCompanyId !== firma.id) warnungen.push(`Der Geldort gehört ${ort.firmaName}, der Lohn ${firma.name}: das läuft als Verrechnung zwischen den Firmen.`);
 
   const bestandVorher = await geldortBestandCents(db, ws, ort.id);
   const g = await buchen(ws, vorschau, async (tx) => {
-    const r =
+    // Unter der Zuordnungssperre der Personen (dieselbe, die die Auszahlung nimmt) noch einmal suchen:
+    // zwei gleiche Aufrufe laufen so nacheinander, und der zweite findet die Buchung des ersten.
+    await zuordnungenSperren(tx, ws, teileListe.map((t) => t.employeeId), firma.id);
+    for (const t of teileListe) {
+      const d = await auszahlungDubletten(ws, { employeeId: t.employeeId, firmaId: firma.id, betragCents: t.betragCents, datum, geldortId: ort.id }, tx);
+      dublettenRegel(vorschau, d, trotz, dublettenText(t));
+    }
+    const ledgerIds =
       e.art === "sammel"
-        ? await sammelAuszahlungBuchen(ws, { empfaengerEmployeeId: e.empfaengerEmployeeId, firmaId: e.firmaId, datum: e.datum, geldortId: e.geldortId, notiz: e.notiz, teile: e.teile }, ctx.userId, tx)
-        : e.art === "einzeln"
-          ? await auszahlungBuchen(ws, { employeeId: e.employeeId, firmaId: e.firmaId, betragCents: e.betragCents, datum: e.datum, geldortId: e.geldortId, notiz: e.notiz, zuordnungen: e.zuordnungen }, ctx.userId, tx)
-          : null;
+        ? (await sammelAuszahlungBuchen(ws, { empfaengerEmployeeId: e.empfaengerEmployeeId, firmaId: e.firmaId, datum: e.datum, geldortId: e.geldortId, notiz: e.notiz, teile: e.teile }, ctx.userId, tx))
+        : await auszahlungBuchen(ws, { employeeId: e.employeeId, firmaId: e.firmaId, betragCents: e.betragCents, datum: e.datum, geldortId: e.geldortId, notiz: e.notiz, zuordnungen: e.zuordnungen }, ctx.userId, tx);
     const danach = new Map<string, Awaited<ReturnType<typeof personStand>>>();
     for (const t of teileListe) danach.set(t.employeeId, await personStand(ws, t.employeeId, firma.id, tx));
-    return { r, danach, bestandDanach: await geldortBestandCents(tx, ws, ort.id) };
+    return { r: ledgerIds, danach, bestandDanach: await geldortBestandCents(tx, ws, ort.id) };
   });
 
-  const konto = g.geschrieben.mitarbeiterkonto.filter((z) => z.neu && z.kind === "payment" && (z.quelle === "auszahlung" || z.quelle === "vorschuss"));
+  // Zeilen-IDs aus den Rückgaben der Dienste (Sammelauszahlung: in der Reihenfolge der Teile), nicht aus `neu`.
+  const r = g.ergebnis.r;
+  const idJe = new Map<string, string>(
+    "sammelId" in r ? teileListe.map((t, i) => [t.employeeId, r.ledgerIds[i]] as const) : [[teileListe[0].employeeId, r.ledgerId]]
+  );
   return {
     ...kopf(vorschau),
     art: e.art,
     geldort: ortKurz(ort),
     firma,
+    ...(empfaenger ? { empfaenger: personKurz(empfaenger) } : {}),
     datum,
     personen: teileListe.map((t) => {
-      const zeile = konto.find((z) => z.employeeId === t.employeeId);
-      const zuordnung = zeile ? g.geschrieben.zuordnungen.filter((z) => z.auszahlungId === zeile.id) : [];
+      const ledgerId = idJe.get(t.employeeId) ?? null;
+      const zuordnung = ledgerId ? g.geschrieben.zuordnungen.filter((z) => z.auszahlungId === ledgerId) : [];
       const zugeordnet = zuordnung.reduce((s, z) => s + z.betragCents, 0);
+      const p = beteiligte.find((b) => b.id === t.employeeId);
       return {
         employeeId: t.employeeId,
-        name: beteiligte.find((b) => b.id === t.employeeId)?.name ?? null,
+        name: p?.name ?? null,
+        aktiv: p?.aktiv ?? null,
         betragCents: t.betragCents,
-        ledgerId: zeile?.id ?? null,
+        ledgerId,
         zuordnung: zuordnung.map((z) => {
           const f = vorher.get(t.employeeId)?.offeneForderungen.find((x) => x.id === z.forderungId);
           return { forderungId: z.forderungId, betragCents: z.betragCents, text: f?.text ?? null, dealId: f?.dealId ?? null };
@@ -612,7 +715,7 @@ async function auszahlungBuchenWerkzeug(ctx: GeldKontext, a: Args) {
         danach: g.ergebnis.danach.get(t.employeeId) ?? null,
       };
     }),
-    ...(g.ergebnis.r && "sammelId" in g.ergebnis.r ? { sammelId: g.ergebnis.r.sammelId } : {}),
+    ...("sammelId" in r ? { sammelId: r.sammelId } : {}),
     geldortBestand: { vorherCents: bestandVorher, danachCents: g.ergebnis.bestandDanach },
     warnungen,
     angelegt: angelegt(g.geschrieben, vorschau),
@@ -628,18 +731,17 @@ async function kontoBuchungKorrigierenWerkzeug(ctx: GeldKontext, a: Args) {
   const aktion = a.aktion;
   if (aktion !== "stornieren" && aktion !== "korrigieren") throw fehler("EINGABE", "„aktion“ muss stornieren oder korrigieren sein.");
   const [zeile] = await db
-    .select({ employeeId: employeeLedger.employeeId, firmaId: employeeLedger.operatingCompanyId, basis: employeeLedger.basis })
+    .select({ employeeId: employeeLedger.employeeId, firmaId: employeeLedger.operatingCompanyId, basis: employeeLedger.basis, sammelId: employeeLedger.sammelId })
     .from(employeeLedger)
     .where(and(eq(employeeLedger.id, id), eq(employeeLedger.workspaceId, ws)))
     .limit(1);
   if (!zeile) throw fehler("NICHT_GEFUNDEN", "Diese Buchung gibt es nicht.");
   const alteBasis = zeile.basis as LohnBasis | null;
-  const standard = alteBasis?.art === "stunden" ? { satzArbeitCents: alteBasis.satzArbeitCents, satzFahrtCents: alteBasis.satzFahrtCents } : null;
   let k: Parameters<typeof kontoBuchungKorrigieren>[2];
   if (aktion === "stornieren") {
     k = { aktion, gruppe: a.gruppe === true };
   } else {
-    let standardSaetze = standard;
+    let standardSaetze = alteBasis?.art === "stunden" ? { satzArbeitCents: alteBasis.satzArbeitCents, satzFahrtCents: alteBasis.satzFahrtCents } : null;
     if (!standardSaetze && a.stunden) {
       // Sätze nicht angegeben und die alte Zeile hatte keine Stunden: die Sätze der Person.
       const [p] = await db
@@ -652,11 +754,21 @@ async function kontoBuchungKorrigierenWerkzeug(ctx: GeldKontext, a: Args) {
     const basis = a.stunden || a.pauschaleCents !== undefined ? basisAus(a, standardSaetze) : undefined;
     k = { aktion, basis, betragCents: cents(a.betragCents, "betragCents", { pflicht: false }) };
   }
+
+  // Betroffene Personen: bei Storno einer ganzen Sammelauszahlung alle ihre Personen, sonst die eine.
+  const betroffen =
+    aktion === "stornieren" && a.gruppe === true && zeile.sammelId
+      ? [...new Set((await db.select({ employeeId: employeeLedger.employeeId }).from(employeeLedger).where(and(eq(employeeLedger.workspaceId, ws), eq(employeeLedger.sammelId, zeile.sammelId)))).map((r) => r.employeeId))]
+      : [zeile.employeeId];
   const firmaId = zeile.firmaId;
-  const vorher = firmaId ? await personStand(ws, zeile.employeeId, firmaId) : null;
+  const [alle, firmen] = await Promise.all([personenDesWorkspace(ws), ladeFirmen(ws)]);
+  const vorher = new Map<string, Awaited<ReturnType<typeof personStand>>>();
+  if (firmaId) for (const p of betroffen) vorher.set(p, await personStand(ws, p, firmaId));
   const g = await buchen(ws, vorschau, async (tx) => {
     const r = await kontoBuchungKorrigieren(ws, id, k, ctx.userId, text(a.notiz) ?? null, tx);
-    return { r, danach: firmaId ? await personStand(ws, zeile.employeeId, firmaId, tx) : null };
+    const danach = new Map<string, Awaited<ReturnType<typeof personStand>>>();
+    if (firmaId) for (const p of betroffen) danach.set(p, await personStand(ws, p, firmaId, tx));
+    return { r, danach };
   });
   const warnungen: string[] = [];
   if (g.ergebnis.r.art === "altsaldo") warnungen.push("Altsaldo: es fließt kein Geld aus einem Geldort, und die Korrektur erscheint nicht in den Bewegungen.");
@@ -665,9 +777,18 @@ async function kontoBuchungKorrigierenWerkzeug(ctx: GeldKontext, a: Args) {
     art: g.ergebnis.r.art,
     neuId: g.ergebnis.r.neuId,
     storniert: g.ergebnis.r.storniert,
-    person: { employeeId: zeile.employeeId, firmaId },
-    vorher: vorher ? { saldoCents: vorher.saldoCents, offenCents: vorher.offenCents } : null,
-    danach: g.ergebnis.danach,
+    firma: firmaId ? { id: firmaId, name: firmen.find((f) => f.id === firmaId)?.name ?? null } : null,
+    personen: betroffen.map((pid) => {
+      const p = alle.find((x) => x.id === pid);
+      const v = vorher.get(pid);
+      return {
+        id: pid,
+        name: p?.name ?? null,
+        aktiv: p?.aktiv ?? null,
+        vorher: v ? { saldoCents: v.saldoCents, offenCents: v.offenCents } : null,
+        danach: g.ergebnis.danach.get(pid) ?? null,
+      };
+    }),
     warnungen,
     angelegt: angelegt(g.geschrieben, vorschau),
   };
@@ -676,6 +797,7 @@ async function kontoBuchungKorrigierenWerkzeug(ctx: GeldKontext, a: Args) {
 async function umbuchungBuchenWerkzeug(ctx: GeldKontext, a: Args) {
   const ws = ctx.workspaceId;
   const vorschau = istVorschau(a);
+  const trotz = a.trotzDublette === true;
   await startPruefen(ws);
   const orte = await geldorteMitFirma(ws);
   const von = text(a.von) ? await geldortAufloesen(ws, text(a.von)!, orte) : null;
@@ -693,20 +815,21 @@ async function umbuchungBuchenWerkzeug(ctx: GeldKontext, a: Args) {
   if (!geprueft.ok) throw fehler("EINGABE", geprueft.fehler);
   if (geprueft.wert.aktion !== "buchen") throw fehler("EINGABE", "Ungültige Eingabe.");
   const { aktion: _aktion, ...e } = geprueft.wert;
+  const was = `eine Umbuchung (${e.art}) über ${e.betragCents} Cent am ${datum} von ${von?.name ?? "außen"} nach ${nach?.name ?? "außen"}`;
   const warnungen: string[] = [];
-  const w = dublettenRegel(
-    vorschau,
-    await umbuchungDubletten(ws, e),
-    a.trotzDublette === true,
-    `eine Umbuchung (${e.art}) über ${e.betragCents} Cent am ${datum} von ${von?.name ?? "außen"} nach ${nach?.name ?? "außen"}`
-  );
+  const w = dublettenRegel(vorschau, await umbuchungDubletten(ws, e), trotz, was);
   if (w) warnungen.push(w);
   const bestand = async (ex: DbExecutor) => ({
     ...(von ? { [von.name]: await geldortBestandCents(ex, ws, von.id) } : {}),
     ...(nach ? { [nach.name]: await geldortBestandCents(ex, ws, nach.id) } : {}),
   });
   const vorher = await bestand(db);
-  const g = await buchen(ws, vorschau, async (tx) => ({ r: await umbuchungBuchen(ws, e, ctx.userId, tx), danach: await bestand(tx) }));
+  const g = await buchen(ws, vorschau, async (tx) => {
+    // Unter Sperre noch einmal suchen (zwei gleiche Aufrufe nacheinander).
+    await dublettenSperren(tx, ws, "umbuchung", [e.vonGeldortId, e.nachGeldortId]);
+    dublettenRegel(vorschau, await umbuchungDubletten(ws, e, tx), trotz, was);
+    return { r: await umbuchungBuchen(ws, e, ctx.userId, tx), danach: await bestand(tx) };
+  });
   return {
     ...kopf(vorschau),
     id: g.ergebnis.r.id,
@@ -767,15 +890,16 @@ async function ausgabeBuchenWerkzeug(ctx: GeldKontext, a: Args) {
   }
 
   const warnungen: string[] = [];
-  const w = dublettenRegel(
-    vorschau,
-    await ausgabeDubletten(ws, { firmaId, betragCents, datum, geldortId: ort.id, kategorie, dealId: auftrag?.id ?? null }),
-    a.trotzDublette === true,
-    `eine Ausgabe (${kategorie}) über ${betragCents} Cent am ${datum} aus ${ort.name}${auftrag ? ` am Auftrag ${auftrag.name}` : ""}`
-  );
+  const trotz = a.trotzDublette === true;
+  const dublette = { firmaId, betragCents, datum, geldortId: ort.id, kategorie, dealId: auftrag?.id ?? null };
+  const was = `eine Ausgabe (${kategorie}) über ${betragCents} Cent am ${datum} aus ${ort.name}${auftrag ? ` am Auftrag ${auftrag.name}` : ""}`;
+  const w = dublettenRegel(vorschau, await ausgabeDubletten(ws, dublette), trotz, was);
   if (w) warnungen.push(w);
   const bestandVorher = await geldortBestandCents(db, ws, ort.id);
   const g = await buchen(ws, vorschau, async (tx) => {
+    // Unter Sperre noch einmal suchen (zwei gleiche Aufrufe nacheinander).
+    await dublettenSperren(tx, ws, "ausgabe", [ort.id]);
+    dublettenRegel(vorschau, await ausgabeDubletten(ws, dublette, tx), trotz, was);
     const amount = centZuDezimal(betragCents);
     const row = auftrag
       ? await createExpense(
@@ -857,8 +981,32 @@ export function istGeldWerkzeug(name: string): name is GeldWerkzeug {
   return (GELD_WERKZEUGE as readonly string[]).includes(name);
 }
 
-/** Führt ein Geld-Werkzeug aus. Fehler kommen als `ToolAntwortFehler` mit deutschem Text. */
+export const UNERWARTET_LESEN_TEXT = "Das ließ sich gerade nicht laden. Bitte versuch es gleich noch einmal.";
+export const UNERWARTET_BUCHEN_TEXT =
+  "Das hat nicht geklappt. Bitte prüf mit crm_mitarbeiter_konto oder crm_geld_bewegungen, ob etwas gebucht wurde, bevor du es noch einmal versuchst.";
+
+/**
+ * Führt ein Geld-Werkzeug aus. Fehler kommen als `ToolAntwortFehler` mit
+ * deutschem Text; Unerwartetes (Datenbank, Verklemmung) als allgemeine deutsche
+ * Meldung, die Einzelheiten ins Protokoll.
+ */
 export async function geldWerkzeug(ctx: GeldKontext, name: GeldWerkzeug, args: Args): Promise<unknown> {
+  try {
+    return await geldWerkzeugAusfuehren(ctx, name, args);
+  } catch (err) {
+    if (err instanceof ToolAntwortFehler) throw err;
+    try {
+      uebersetzen(err);
+    } catch (bekannt) {
+      if (bekannt instanceof ToolAntwortFehler) throw bekannt;
+    }
+    console.error(`[geld-werkzeug] ${name} fehlgeschlagen:`, err);
+    const schreibend = (GELD_SCHREIB_WERKZEUGE as readonly string[]).includes(name);
+    throw fehler("UNERWARTET", schreibend ? UNERWARTET_BUCHEN_TEXT : UNERWARTET_LESEN_TEXT);
+  }
+}
+
+async function geldWerkzeugAusfuehren(ctx: GeldKontext, name: GeldWerkzeug, args: Args): Promise<unknown> {
   switch (name) {
     case "crm_geld_uebersicht":
       return geldUebersicht(ctx);

@@ -83,3 +83,18 @@ export async function ausgabeDubletten(
     );
   return rows.map((r) => r.id);
 }
+
+/**
+ * Sperre für die Dubletten-Prüfung von Umbuchung und Ausgabe über die
+ * Claude-Werkzeuge: Beratungssperre je Workspace, Art und Geldort, bis zum Ende
+ * der Transaktion. Nur diese Werkzeuge nehmen sie, darum kein Warten im Kreis
+ * mit den Wegen der Oberfläche (eine Zeilensperre am Geldort könnte gegen den
+ * Belegnummer-Zähler einer gleichzeitigen Ausgabe verklemmen). Zwei gleiche
+ * Aufrufe laufen so nacheinander, und der zweite findet die Buchung des ersten.
+ * Auszahlungen nutzen statt dessen die Zuordnungssperre je Person und Firma.
+ */
+export async function dublettenSperren(tx: DbExecutor, ws: string, art: "umbuchung" | "ausgabe", geldortIds: (string | null)[]): Promise<void> {
+  for (const id of [...new Set(geldortIds.filter((x): x is string => !!x))].sort()) {
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`dublette:${art}:${ws}:${id}`}, 0))`);
+  }
+}

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { eindeutig, nameNorm } from "./geld-aufloesen";
+import { eindeutig, nameNorm, personAusListe } from "./geld-aufloesen";
 import { ToolAntwortFehler } from "./tool-antwort-fehler";
 
 const orte = [
@@ -71,5 +71,37 @@ describe("eindeutig", () => {
     expect(f.message).toBe("„Tresor“ gibt es nicht (Geldort). Wähl aus der Liste.");
     expect((f.treffer as unknown[]).length).toBe(3);
     expect(fehler(() => person("  ")).code).toBe("FEHLT");
+  });
+});
+
+describe("eindeutig: genauer Treffer gewinnt nicht still", () => {
+  it("„Mehmet“ ist mehrdeutig, wenn es auch „Mehmet Kaya“ gibt", () => {
+    const liste = [
+      { id: "a", name: "Mehmet" },
+      { id: "b", name: "Mehmet Kaya" },
+    ];
+    const f = fehler(() => eindeutig(liste, "Mehmet", "Person"));
+    expect(f.code).toBe("MEHRDEUTIG");
+    expect(eindeutig(liste, "a", "Person").id).toBe("a");
+    expect(eindeutig(liste, "Mehmet K", "Person").id).toBe("b");
+  });
+});
+
+describe("personAusListe: nur aktive per Name", () => {
+  const personen = [
+    { id: "p1", name: "Mehmet", aktiv: false },
+    { id: "p2", name: "Mehmet Kaya", aktiv: true },
+    { id: "p3", name: "Ali", aktiv: false },
+  ];
+  it("ein ausgeschiedener Namensvetter stört nicht, die aktive Person wird genommen", () => {
+    expect(personAusListe(personen, "Mehmet").id).toBe("p2");
+  });
+  it("Inaktive nur per ID oder mit auchInaktive", () => {
+    const f = fehler(() => personAusListe(personen, "Ali"));
+    expect(f.code).toBe("UNBEKANNT");
+    expect(String(f.message)).toContain("auchInaktive");
+    expect(personAusListe(personen, "p3").id).toBe("p3");
+    expect(personAusListe(personen, "Ali", { auchInaktive: true }).id).toBe("p3");
+    expect(fehler(() => personAusListe(personen, "Mehmet", { auchInaktive: true })).code).toBe("MEHRDEUTIG");
   });
 });

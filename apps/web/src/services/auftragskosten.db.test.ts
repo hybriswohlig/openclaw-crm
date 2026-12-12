@@ -99,6 +99,7 @@ describe.skipIf(!url)("Personalkosten auf Postgres", { timeout: 20_000 }, () => 
 
   afterAll(async () => {
     if (sql) {
+      await sql`delete from ledger_zuordnungen where workspace_id in (${ws}, ${fremdWs})`;
       await sql`delete from employee_ledger where workspace_id in (${ws}, ${fremdWs})`;
       await sql`delete from workspaces where id in (${ws}, ${fremdWs})`;
       await sql.end({ timeout: 5 });

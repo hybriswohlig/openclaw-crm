@@ -1477,7 +1477,9 @@ export function registerCrmTools(server: McpServer, req?: Request, zugriff: Geld
     .boolean()
     .optional()
     .describe("Standard true: Vorschau, schreibt nichts. Erst dryRun: false bucht wirklich.");
-  const PERSON = "Person per ID oder Name (bei mehreren Treffern kommt eine Liste zurück, dann die ID nehmen)";
+  const PERSON =
+    "Person per ID oder Name; per Name nur aktive (Ausgeschiedene per ID oder mit auchInaktive: true). Passt der Name auf mehrere, auch „Mehmet“ neben „Mehmet Kaya“, kommt eine Liste zurück: dann die ID nehmen";
+  const auchInaktive = z.boolean().optional().describe("true: auch ausgeschiedene Personen per Name finden.");
   const GELDORT = "Geldort per ID oder eindeutigem Namen, etwa „Barkasse Kottke“ (Liste in crm_geld_uebersicht)";
   const FIRMA = "Firma per ID oder eindeutigem Namen";
 
@@ -1488,7 +1490,7 @@ export function registerCrmTools(server: McpServer, req?: Request, zugriff: Geld
   );
   geldTool(
     "crm_geld_bewegungen",
-    "Bewegungen lesen: Kundenzahlungen (einnahme), Ausgaben, Auszahlungen an Mitarbeiter und Umbuchungen, neueste zuerst, Beträge in Cent. Filter optional: firma und geldort (ID oder Name), art (einnahme, ausgabe, auszahlung, umbuchung), von und bis (JJJJ-MM-TT), person (ID oder Name). limit Standard 50, höchstens 500; anzahl nennt alle Treffer. Der Übertrag des Altsaldos und seine Korrekturen sind keine Bewegung.",
+    "Bewegungen lesen: Kundenzahlungen (einnahme), Ausgaben, Auszahlungen an Mitarbeiter und Umbuchungen, neueste zuerst, Beträge in Cent. Filter optional: firma und geldort (ID oder Name), art (einnahme, ausgabe, auszahlung, umbuchung), von und bis (JJJJ-MM-TT), person (ID oder Name, per Name nur aktive). limit Standard 50, höchstens 500; anzahl nennt alle Treffer. Der Übertrag des Altsaldos und seine Korrekturen sind keine Bewegung.",
     {
       firma: z.string().optional(),
       geldort: z.string().optional(),
@@ -1496,13 +1498,14 @@ export function registerCrmTools(server: McpServer, req?: Request, zugriff: Geld
       von: z.string().optional(),
       bis: z.string().optional(),
       person: z.string().optional(),
+      auchInaktive,
       limit: z.number().optional(),
     }
   );
   geldTool(
     "crm_mitarbeiter_konto",
     `Mitarbeiterkonto einer Person (${PERSON}): Saldo je Firma und gesamt (plus heißt, die Firma schuldet der Person), offene Forderungen je Firma (Lohn, Spritgeld, Auslage, Altsaldo, älteste zuerst) und die Buchungen, neueste zuerst, mit Rechenbasis (Stunden und Sätze oder Pauschale) und bei Auszahlungen der Zuordnung auf die Forderungen. Beträge in Cent. Die IDs der Buchungen brauchst du für crm_konto_buchung_korrigieren. limit Standard 100.`,
-    { person: z.string(), limit: z.number().optional() }
+    { person: z.string(), auchInaktive, limit: z.number().optional() }
   );
   geldTool(
     "crm_auftrag_kosten",
@@ -1523,12 +1526,13 @@ export function registerCrmTools(server: McpServer, req?: Request, zugriff: Geld
       notiz: z.string().optional(),
       altauftragBestaetigt: z.boolean().optional(),
       trotzVorhandenerZeiten: z.boolean().optional(),
+      auchInaktive,
       dryRun,
     }
   );
   geldTool(
     "crm_lohn_buchen",
-    `Lohn einer Person an einem Auftrag nachbuchen oder korrigieren (auftrag = Deal-ID, person: ${PERSON}, muss im bestätigten Team sein). stunden {arbeitMinuten, fahrtMinuten, satzArbeitCents?, satzFahrtCents?} (Sätze fehlen: die der Person) oder pauschaleCents (ganze Cent). Gibt es noch keinen Lohn, wird mit dieser Basis gebucht; gibt es einen, wird er per Gegenbuchung korrigiert (notiz = Grund). nachbuchen: true ohne Basis rechnet aus Stempel oder Plan. istGefahren setzt „ist gefahren“; steht der Lohn schon, bucht der Lauf des Auftrags dann das Spritgeld (er gilt dem ganzen Auftrag, angelegt zeigt alles). Altauftrag (Auftragsdatum vor dem Start, Lohn vielleicht schon alt bezahlt): nur mit altauftragBestaetigt: true. dryRun Standard true.`,
+    `Lohn einer Person an einem Auftrag nachbuchen oder korrigieren (auftrag = Deal-ID, person: ${PERSON}, muss im bestätigten Team sein). stunden {arbeitMinuten, fahrtMinuten, satzArbeitCents?, satzFahrtCents?} (Sätze fehlen: die der Person) oder pauschaleCents (ganze Cent; Grenzen: Pauschale 1 bis 2000 Euro, Minuten 0 bis 1440, Sätze 1 bis 200 Euro je Stunde). Gibt es schon Lohn, wird er per Gegenbuchung korrigiert (notiz = Grund). Gibt es noch keinen, wird nur gebucht, wenn der Auftrag durchgeführt oder bezahlt ist, sonst nur mit nachbuchen: true (dann mit Warnung); nachbuchen: true ohne Basis rechnet aus Stempel oder Plan. istGefahren allein setzt nur den Schalter wie in der Akte; steht der Lohn schon, bucht der Lauf des Auftrags dann das Spritgeld (er gilt dem ganzen Auftrag, Warnung und angelegt zeigen alles). Altauftrag (Auftragsdatum vor dem Start, Lohn vielleicht schon alt bezahlt): nur mit altauftragBestaetigt: true. dryRun Standard true.`,
     {
       auftrag: z.string(),
       person: z.string(),
@@ -1545,6 +1549,7 @@ export function registerCrmTools(server: McpServer, req?: Request, zugriff: Geld
       nachbuchen: z.boolean().optional(),
       altauftragBestaetigt: z.boolean().optional(),
       notiz: z.string().optional(),
+      auchInaktive,
       dryRun,
     }
   );
@@ -1562,6 +1567,7 @@ export function registerCrmTools(server: McpServer, req?: Request, zugriff: Geld
       empfaenger: z.string().optional(),
       teile: z.array(z.object({ person: z.string(), betragCents: z.number() })).optional(),
       trotzDublette: z.boolean().optional(),
+      auchInaktive,
       dryRun,
     }
   );

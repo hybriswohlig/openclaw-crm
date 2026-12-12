@@ -43,7 +43,9 @@ describe.skipIf(!url)("Geld-Werkzeuge mit echten Diensten", { timeout: 30_000 },
   const [firmaK, firmaC] = [randomUUID(), randomUUID()];
   const [barK, bankK] = [randomUUID(), randomUUID()];
   const dealJonas = randomUUID();
-  const [mehmet, yusuf, imad] = [randomUUID(), randomUUID(), randomUUID()];
+  const [mehmet, yusuf, imad, kai] = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+  const fremdWs = randomUUID();
+  const [dealAlt, fremdDealObj, fremdDeal, fremdZeile] = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
   let lohnMehmet = "";
   let altsaldoYusuf = "";
 
@@ -95,7 +97,8 @@ describe.skipIf(!url)("Geld-Werkzeuge mit echten Diensten", { timeout: 30_000 },
       await sql`delete from expenses where workspace_id = ${ws}`;
       await sql`delete from beleg_number_counters where workspace_id = ${ws}`;
       await sql`delete from geldorte where workspace_id = ${ws}`;
-      await sql`delete from workspaces where id = ${ws}`;
+      await sql`delete from employee_ledger where workspace_id = ${fremdWs}`;
+      await sql`delete from workspaces where id in (${ws}, ${fremdWs})`;
       await sql.end({ timeout: 5 });
     }
     await h.client?.end({ timeout: 5 });
@@ -149,7 +152,11 @@ describe.skipIf(!url)("Geld-Werkzeuge mit echten Diensten", { timeout: 30_000 },
     const bestandVorher = ((await w.geldWerkzeug(ctx, "crm_geld_uebersicht", {})) as Record<string, any>).firmen[0].summeCents;
 
     const r = (await w.geldWerkzeug(ctx, "crm_konto_buchung_korrigieren", { buchungId: altsaldoYusuf, aktion: "stornieren", notiz: "war längst bezahlt", dryRun: false })) as Record<string, any>;
-    expect(r).toMatchObject({ art: "altsaldo", vorher: { saldoCents: 18000, offenCents: 18000 }, danach: { saldoCents: 0, offenCents: 0 } });
+    expect(r).toMatchObject({
+      art: "altsaldo",
+      firma: { id: firmaK, name: "Kottke-Umzüge" },
+      personen: [{ id: yusuf, name: "Yusuf", aktiv: true, vorher: { saldoCents: 18000, offenCents: 18000 }, danach: { saldoCents: 0, offenCents: 0 } }],
+    });
     expect(((await w.geldWerkzeug(ctx, "crm_mitarbeiter_konto", { person: "Yusuf" })) as Record<string, any>).gesamtCents).toBe(0);
     const bew = (await w.geldWerkzeug(ctx, "crm_geld_bewegungen", { person: "Yusuf" })) as Record<string, any>;
     expect(bew.anzahl).toBe(0);
@@ -183,5 +190,100 @@ describe.skipIf(!url)("Geld-Werkzeuge mit echten Diensten", { timeout: 30_000 },
     const [ort] = await sql`select startbestand_cents from geldorte where id = ${bankK}`;
     expect(ort.startbestand_cents).toBe(0);
     expect((await fehlerVon(w.geldWerkzeug({ ...ctx, workspaceRole: "member" }, "crm_geldort_startbestand", { geldort: "Bankkonto FINOM", startbestandCents: 1 }))).code).toBe("NUR_ADMIN");
+  });
+
+  it("„ist gefahren“ bei gebuchtem Lohn: Lauf bucht Spritgeld und auch für andere, mit Warnung", async () => {
+    await sql`insert into employees (id, workspace_id, name, hourly_rate, rate_work_cents, rate_drive_cents) values (${kai}, ${ws}, 'Kai', '20.00', 2000, 1500)`;
+    await sql`insert into deal_employees (id, deal_record_id, employee_id, planned_drive_minutes, planned_work_minutes, confirmed_at, ist_gefahren) values
+      (gen_random_uuid()::text, ${dealJonas}, ${kai}, 0, 120, now(), false)`;
+    const r = (await w.geldWerkzeug(ctx, "crm_lohn_buchen", { auftrag: dealJonas, person: "Imad", istGefahren: true, dryRun: false })) as Record<string, any>;
+    expect(r.aktion).toBe("unverändert");
+    expect(r.lohnDanach.map((z: { quelle: string }) => z.quelle).sort()).toEqual(["lohn", "spritgeld"]);
+    expect(r.warnungen.join(" ")).toContain("auch bei Kai");
+    const [kaiLohn] = await sql`select amount::text as amount from employee_ledger where employee_id = ${kai} and quelle = 'lohn'`;
+    expect(kaiLohn.amount).toBe("40.00");
+  });
+
+  it("Sammelauszahlung über das Werkzeug: je Person eine Zeile, Empfänger notiert", async () => {
+    const r = (await w.geldWerkzeug(ctx, "crm_auszahlung_buchen", {
+      empfaenger: "Imad",
+      geldort: "Bankkonto FINOM",
+      datum: "2026-12-06",
+      teile: [
+        { person: "Imad", betragCents: 11500 },
+        { person: "Kai", betragCents: 4000 },
+      ],
+      dryRun: false,
+    })) as Record<string, any>;
+    expect(r.sammelId).toBeTruthy();
+    expect(r.personen.map((p: { name: string; vorschussCents: number; danach: { offenCents: number } }) => [p.name, p.vorschussCents, p.danach.offenCents])).toEqual([
+      ["Imad", 0, 1500],
+      ["Kai", 0, 0],
+    ]);
+    const zeilen = await sql`select employee_id, erhalten_ueber_employee_id, sammel_id from employee_ledger where sammel_id = ${r.sammelId} order by amount desc`;
+    expect(zeilen.map((z) => [z.employee_id, z.erhalten_ueber_employee_id])).toEqual([
+      [imad, null],
+      [kai, imad],
+    ]);
+  });
+
+  it("Vorschau des Altsaldo-Stornos schreibt nichts", async () => {
+    const u = randomUUID();
+    await sql`insert into employee_ledger (id, workspace_id, employee_id, date, kind, amount, operating_company_id, quelle, description) values
+      (${u}, ${ws}, ${mehmet}, '2026-12-12', 'earning', '30.00', ${firmaC}, 'uebertrag', 'Altsaldo bis 12.12.2026')`;
+    const vorher = await anzahl("employee_ledger");
+    const v = (await w.geldWerkzeug(ctx, "crm_konto_buchung_korrigieren", { buchungId: u, aktion: "stornieren" })) as Record<string, any>;
+    expect(v.vorschau).toBe(true);
+    expect(v.personen[0].danach.saldoCents).toBe(0);
+    expect(await anzahl("employee_ledger")).toBe(vorher);
+    const [z] = await sql`select storniert_von_id from employee_ledger where id = ${u}`;
+    expect(z.storniert_von_id).toBeNull();
+    // Erhöhen geht nicht.
+    expect((await fehlerVon(w.geldWerkzeug(ctx, "crm_konto_buchung_korrigieren", { buchungId: u, aktion: "korrigieren", betragCents: 3100 }))).code).toBe("NUR_VERRINGERN");
+  });
+
+  it("fremde IDs aus einem anderen Workspace: nichts gefunden, nichts gebucht", async () => {
+    await sql`insert into workspaces (id, name, slug) values (${fremdWs}, 'Fremd', ${`t-${fremdWs}`})`;
+    await sql`insert into objects (id, workspace_id, slug, singular_name, plural_name) values (${fremdDealObj}, ${fremdWs}, 'deals', 'Deal', 'Deals')`;
+    await sql`insert into records (id, object_id) values (${fremdDeal}, ${fremdDealObj})`;
+    const fremdPerson = randomUUID();
+    await sql`insert into employees (id, workspace_id, name, hourly_rate) values (${fremdPerson}, ${fremdWs}, 'Fremd', '20.00')`;
+    await sql`insert into employee_ledger (id, workspace_id, employee_id, date, kind, amount, operating_company_id, quelle, description) values
+      (${fremdZeile}, ${fremdWs}, ${fremdPerson}, '2026-12-01', 'earning', '99.00', ${firmaK}, 'lohn', 'Lohn fremd')`;
+    const vorher = await anzahl("employee_ledger");
+    expect((await fehlerVon(w.geldWerkzeug(ctx, "crm_konto_buchung_korrigieren", { buchungId: fremdZeile, aktion: "stornieren", dryRun: false }))).code).toBe("NICHT_GEFUNDEN");
+    expect((await fehlerVon(w.geldWerkzeug(ctx, "crm_auftrag_kosten", { auftrag: fremdDeal }))).code).toBe("AUFTRAG_UNBEKANNT");
+    expect((await fehlerVon(w.geldWerkzeug(ctx, "crm_zeiten_eintragen", { auftrag: fremdDeal, person: "Imad", minuten: 60, dryRun: false }))).code).toBe("AUFTRAG_UNBEKANNT");
+    expect((await fehlerVon(w.geldWerkzeug(ctx, "crm_mitarbeiter_konto", { person: fremdPerson }))).code).toBe("UNBEKANNT");
+    const f = await fehlerVon(
+      w.geldWerkzeug(ctx, "crm_auszahlung_buchen", {
+        person: "Mehmet",
+        betragCents: 1000,
+        geldort: "Barkasse Kottke",
+        zuordnungen: [{ forderungId: fremdZeile, betragCents: 1000 }],
+        dryRun: false,
+      })
+    );
+    expect(f.code).toBe("FORDERUNG_UNBEKANNT");
+    expect(await anzahl("employee_ledger")).toBe(vorher);
+    const [z] = await sql`select storniert_von_id from employee_ledger where id = ${fremdZeile}`;
+    expect(z.storniert_von_id).toBeNull();
+  });
+
+  it("Fehler mitten in dryRun: false rollt alles zurück (Schalter gesetzt, dann Altauftrag)", async () => {
+    await sql`insert into records (id, object_id) values (${dealAlt}, ${dealObj})`;
+    await sql`insert into record_values (id, record_id, attribute_id, text_value, referenced_record_id, date_value) values
+      (${randomUUID()}, ${dealAlt}, ${aName}, 'Umzug Alt', null, null),
+      (${randomUUID()}, ${dealAlt}, ${aFirma}, null, ${firmaK}, null),
+      (${randomUUID()}, ${dealAlt}, ${aDatum}, null, null, '2026-08-01'),
+      (${randomUUID()}, ${dealAlt}, ${aStufe}, ${stDone}, null, null)`;
+    await sql`insert into deal_employees (id, deal_record_id, employee_id, planned_drive_minutes, planned_work_minutes, confirmed_at, ist_gefahren) values
+      (gen_random_uuid()::text, ${dealAlt}, ${imad}, 30, 120, now(), false)`;
+    const vorher = await anzahl("employee_ledger");
+    const f = await fehlerVon(w.geldWerkzeug(ctx, "crm_lohn_buchen", { auftrag: dealAlt, person: "Imad", istGefahren: true, nachbuchen: true, dryRun: false }));
+    expect(f.code).toBe("ALTAUFTRAG");
+    const [de] = await sql`select ist_gefahren from deal_employees where deal_record_id = ${dealAlt} and employee_id = ${imad}`;
+    expect(de.ist_gefahren).toBe(false);
+    expect(await anzahl("employee_ledger")).toBe(vorher);
   });
 });
