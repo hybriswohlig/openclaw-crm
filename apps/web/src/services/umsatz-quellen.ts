@@ -52,7 +52,7 @@ import {
   type Zeitraum,
   type ZeitraumGrenzen,
 } from "@/lib/umsatz-quellen";
-import { personalkostenJeAuftrag } from "@/services/auftragskosten";
+import { ausgabenJeAuftrag, personalkostenJeAuftrag } from "@/services/auftragskosten";
 import { loadNonLeadDealIds } from "@/services/kontaktart";
 import { ladeLeadsRoh } from "@/services/leads-board";
 import { isPosthogConfigured } from "@/services/website-analytics";
@@ -209,21 +209,13 @@ const zuCent = (v: unknown): number => {
 
 /**
  * Ausgaben je Auftrag in Cent, nur dieser Workspace, OHNE Kategorie
- * `advertising`. Bewusste Abweichung von `getProfitSummary` (alle Kategorien):
- * Werbung steht hier nur in der Zeile Werbekosten und nie in Gewinn oder Marge.
+ * `advertising`: direkte Ausgaben plus Anteile geteilter Ausgaben (dieselbe
+ * Stelle wie `getProfitSummary`, services/auftragskosten.ts). Bewusste
+ * Abweichung von `getProfitSummary` (alle Kategorien): Werbung steht hier nur
+ * in der Zeile Werbekosten und nie in Gewinn oder Marge.
  */
-async function ausgabenJeAuftrag(ws: string, ids: readonly string[]): Promise<Map<string, number>> {
-  const aus = new Map<string, number>();
-  if (ids.length === 0) return aus;
-  const res = await db.execute(sql`
-    SELECT e.deal_record_id AS deal_id, sum(e.amount)::text AS summe
-    FROM expenses e
-    WHERE e.workspace_id = ${ws} AND e.deal_record_id IN (${idListe(ids)})
-      AND e.category IS DISTINCT FROM 'advertising'
-    GROUP BY e.deal_record_id
-  `);
-  for (const z of zeilen<{ deal_id: string; summe: unknown }>(res)) aus.set(z.deal_id, zuCent(z.summe));
-  return aus;
+function ausgabenOhneWerbung(ws: string, ids: readonly string[]): Promise<Map<string, number>> {
+  return ausgabenJeAuftrag(ws, [...ids], { ohneKategorien: ["advertising"] });
 }
 
 /**
@@ -360,7 +352,7 @@ async function umsatzQuellenLesen(
   const durchIds = vorstufen.filter((v) => v.stufe?.kategorie === "done_unpaid" || v.stufe?.kategorie === "paid").map((v) => v.roh.id);
   const webIds = vorstufen.filter((v) => brauchtWebHerkunft(v.eingabe)).map((v) => v.roh.id);
   const [ausgaben, personal, web] = await Promise.all([
-    ausgabenJeAuftrag(ws, durchIds),
+    ausgabenOhneWerbung(ws, durchIds),
     personalkostenJeAuftrag(ws, durchIds),
     webHerkunftLaden(ws, webIds),
   ]);

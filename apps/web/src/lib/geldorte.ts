@@ -195,7 +195,8 @@ export type GeldortBuchungCode =
   | "PRIVAT_MIT_GELDORT"
   | "ABGEGEBEN"
   | "STORNIERT"
-  | "KEINE_BARKASSE";
+  | "KEINE_BARKASSE"
+  | "AUSGABE_GESPERRT";
 
 export const GELDORT_BUCHUNG_TEXT: Record<GeldortBuchungCode, string> = {
   UNBEKANNT: "Diesen Geldort gibt es nicht.",
@@ -205,6 +206,8 @@ export const GELDORT_BUCHUNG_TEXT: Record<GeldortBuchungCode, string> = {
   ABGEGEBEN: "Das Bargeld dieser Zahlung ist schon abgegeben. Storniere zuerst die Abgabe.",
   STORNIERT: "Diese Zahlung ist storniert. Der Geldort lässt sich nicht mehr ändern.",
   KEINE_BARKASSE: "Für diese Firma gibt es noch keine Barkasse. Leg sie unter Einstellungen › Geld an.",
+  AUSGABE_GESPERRT:
+    "Diese Ausgabe ist aufgeteilt oder storniert. Betrag, Datum, Geldort und Auftrag änderst du über Stornieren und neu buchen.",
 };
 
 /** Fehler beim Geldort einer Zahlung oder Ausgabe. `ABGEGEBEN`, `STORNIERT` und `KEINE_BARKASSE` sind 409, der Rest 400. */
@@ -215,7 +218,7 @@ export class GeldortBuchungFehler extends Error {
     super(GELDORT_BUCHUNG_TEXT[code]);
     this.name = "GeldortBuchungFehler";
     this.code = code;
-    this.status = code === "ABGEGEBEN" || code === "STORNIERT" || code === "KEINE_BARKASSE" ? 409 : 400;
+    this.status = code === "ABGEGEBEN" || code === "STORNIERT" || code === "KEINE_BARKASSE" || code === "AUSGABE_GESPERRT" ? 409 : 400;
   }
 }
 

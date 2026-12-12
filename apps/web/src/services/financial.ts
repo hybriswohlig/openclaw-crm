@@ -26,7 +26,7 @@ import { euroZuCent } from "@/lib/kosten-aufteilen";
 import { featureStart, geldortFuerBuchung, personGeldort } from "./geldorte";
 import { geldortBestandCents } from "./geld-bewegungen";
 import { umbuchungBuchen, umbuchungStornieren } from "./umbuchung";
-import { personalkostenFilter } from "./auftragskosten";
+import { ausgabenEinesAuftrags, personalkostenFilter } from "./auftragskosten";
 import { aktualisiereWartet } from "./wartet";
 import {
   GeldFehler,
@@ -1114,7 +1114,7 @@ export interface CreateExpenseInput {
  * Geldort und zahlende Firma einer Ausgabe nach Entwurf 3.2. Wirft
  * `GeldortBuchungFehler`. Ohne Geldort bleibt die zahlende Firma wie übergeben.
  */
-async function ausgabeGeldort(
+export async function ausgabeGeldort(
   ex: DbExecutor,
   ws: string,
   e: { geldortId: string | null; bezahltVonEmployeeId: string | null; firmaId: string | null; zahlendeFirmaId: string | null | undefined }
@@ -1125,6 +1125,33 @@ async function ausgabeGeldort(
   const r = zahlendeFirmaMitGeldort({ firmaId: e.firmaId, zahlendeFirmaId: e.zahlendeFirmaId, geldortFirmaId: ort.firmaId });
   if (!r.ok) throw new GeldortBuchungFehler("ZAHLENDE_FIRMA");
   return { zahlendeFirmaId: r.zahlendeFirmaId };
+}
+
+/**
+ * Geteilte (mit Anteilen), stornierte und Storno-Ausgaben ändern sich nur über
+ * Storno und neue Buchung (Lohn P1b): sonst ginge die Summe der Anteile nicht
+ * mehr auf oder Zeile und Gegenzeile höben sich nicht mehr auf. Gesperrt sind
+ * Betrag, Datum, Geldort, Firmen, Auftrag und Löschen; Text, Kategorie, Beleg
+ * und Steuer bleiben frei. Wirft `GeldortBuchungFehler("AUSGABE_GESPERRT")`.
+ */
+async function ausgabeSperrePruefen(
+  tx: DbExecutor,
+  ws: string,
+  id: string,
+  aenderung: "loeschen" | Record<string, unknown>
+): Promise<void> {
+  const SPERRFELDER = ["amount", "date", "geldortId", "operatingCompanyId", "payingOperatingCompanyId", "dealRecordId", "bezahltVonEmployeeId"];
+  if (aenderung !== "loeschen" && !SPERRFELDER.some((f) => aenderung[f] !== undefined)) return;
+  const [row] = await tx
+    .select({
+      stornoVon: expenses.stornoVonExpenseId,
+      storniert: sql<boolean>`exists (select 1 from expenses s where s.storno_von_expense_id = "expenses"."id")`,
+      geteilt: sql<boolean>`exists (select 1 from expense_allocations a where a.expense_id = "expenses"."id")`,
+    })
+    .from(expenses)
+    .where(and(eq(expenses.id, id), eq(expenses.workspaceId, ws)))
+    .limit(1);
+  if (row && (row.stornoVon || row.storniert || row.geteilt)) throw new GeldortBuchungFehler("AUSGABE_GESPERRT");
 }
 
 export async function createExpense(
@@ -1203,6 +1230,7 @@ export async function updateExpense(
 ) {
   // Lesen, prüfen und schreiben in einer Transaktion (Zeile gesperrt).
   return db.transaction(async (tx) => {
+    await ausgabeSperrePruefen(tx, workspaceId, id, input);
     const set: Partial<typeof expenses.$inferInsert> = {
       ...input,
       updatedAt: new Date(),
@@ -1347,11 +1375,14 @@ export async function getLedgerReceipt(
 }
 
 export async function deleteExpense(id: string, workspaceId: string) {
-  const [row] = await db
-    .delete(expenses)
-    .where(and(eq(expenses.id, id), eq(expenses.workspaceId, workspaceId)))
-    .returning({ id: expenses.id });
-  return row ?? null;
+  return db.transaction(async (tx) => {
+    await ausgabeSperrePruefen(tx, workspaceId, id, "loeschen");
+    const [row] = await tx
+      .delete(expenses)
+      .where(and(eq(expenses.id, id), eq(expenses.workspaceId, workspaceId)))
+      .returning({ id: expenses.id });
+    return row ?? null;
+  });
 }
 
 // ─── Company Bookings (deal-less income / expenses) ──────────────────────────
@@ -1642,6 +1673,7 @@ export async function updateCompanyBooking(
   }
 
   return db.transaction(async (tx) => {
+    await ausgabeSperrePruefen(tx, workspaceId, id, { ...patch });
     const set: Partial<typeof expenses.$inferInsert> = { updatedAt: new Date() };
     if (patch.date !== undefined) set.date = patch.date;
     if (patch.amount !== undefined) set.amount = patch.amount;
@@ -1794,17 +1826,20 @@ export async function deleteCompanyBooking(
       return row ?? null;
     });
   }
-  const [row] = await db
-    .delete(expenses)
-    .where(
-      and(
-        eq(expenses.id, id),
-        eq(expenses.workspaceId, workspaceId),
-        isNull(expenses.dealRecordId)
+  return db.transaction(async (tx) => {
+    await ausgabeSperrePruefen(tx, workspaceId, id, "loeschen");
+    const [row] = await tx
+      .delete(expenses)
+      .where(
+        and(
+          eq(expenses.id, id),
+          eq(expenses.workspaceId, workspaceId),
+          isNull(expenses.dealRecordId)
+        )
       )
-    )
-    .returning({ id: expenses.id });
-  return row ?? null;
+      .returning({ id: expenses.id });
+    return row ?? null;
+  });
 }
 
 export interface CompanyBookingListRow {
@@ -2416,19 +2451,8 @@ export async function getProfitSummary(dealRecordId: string) {
       )
     );
 
-  const [expensesTotal] = await db
-    .select({ total: sum(expenses.amount) })
-    .from(expenses)
-    .where(eq(expenses.dealRecordId, dealRecordId));
-
-  const expensesByCategory = await db
-    .select({
-      category: expenses.category,
-      total: sum(expenses.amount),
-    })
-    .from(expenses)
-    .where(eq(expenses.dealRecordId, dealRecordId))
-    .groupBy(expenses.category);
+  // Direkte Ausgaben plus Anteile geteilter Ausgaben (services/auftragskosten.ts).
+  const ausgaben = await ausgabenEinesAuftrags(dealRecordId);
 
   const [employeeCostsTotal] = await db
     .select({ total: sum(employeeLedger.amount) })
@@ -2458,7 +2482,7 @@ export async function getProfitSummary(dealRecordId: string) {
     .groupBy(employees.name);
 
   const revenue = Number(paymentsTotal.total ?? 0);
-  const totalExpenses = Number(expensesTotal.total ?? 0);
+  const totalExpenses = ausgaben.gesamtCents / 100;
   const totalEmployeeCosts = Number(employeeCostsTotal.total ?? 0);
   const totalCosts = totalExpenses + totalEmployeeCosts;
   const profit = revenue - totalCosts;
@@ -2469,7 +2493,7 @@ export async function getProfitSummary(dealRecordId: string) {
       expenses: {
         total: totalExpenses,
         byCategory: Object.fromEntries(
-          expensesByCategory.map((r) => [r.category, Number(r.total ?? 0)])
+          [...ausgaben.jeKategorie].map(([kategorie, cents]) => [kategorie, cents / 100])
         ),
       },
       employees: {

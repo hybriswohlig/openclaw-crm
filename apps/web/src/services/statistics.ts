@@ -16,12 +16,13 @@ import { offenAus } from "@/lib/geld";
 import { objects, attributes, statuses, selectOptions } from "@/db/schema/objects";
 import { records, recordValues } from "@/db/schema/records";
 import { payments, expenses } from "@/db/schema/financial";
+import { ausgabenAufAuftraege } from "@/lib/ausgabe-anteile";
 import { employeeLedger } from "@/db/schema/employee-ledger";
 import { tasks } from "@/db/schema/tasks";
 import { inboxConversations, channelAccounts, inboxContacts } from "@/db/schema/inbox";
 import { bucketNonLeadsByMonth, isLeadKunde, type NonLeadMonthBucket } from "@/lib/kontaktart";
 import { loadNonLeadDealIds } from "@/services/kontaktart";
-import { personalkostenFilter } from "@/services/auftragskosten";
+import { anteileZu, personalkostenFilter } from "@/services/auftragskosten";
 
 // ─── Period helpers ──────────────────────────────────────────────────────────
 
@@ -1051,15 +1052,32 @@ export async function getCompanyComparison(
     .from(payments)
     .where(and(eq(payments.workspaceId, workspaceId), gte(payments.date, sixMonthsAgoIso)));
 
-  const expenseRows = await db
+  const expenseRohRows = await db
     .select({
+      id: expenses.id,
       dealId: expenses.dealRecordId,
       amount: expenses.amount,
       payingOc: expenses.payingOperatingCompanyId,
+      firmaOc: expenses.operatingCompanyId,
       date: expenses.date,
     })
     .from(expenses)
     .where(and(eq(expenses.workspaceId, workspaceId), gte(expenses.date, sixMonthsAgoIso)));
+  // Geteilte Ausgaben (P1b) zählen je Anteil an ihrem Auftrag, wie die Marge im
+  // Auftrag (services/auftragskosten.ts). Bezahlt hat die Firma der Ausgabe, darum
+  // ist sie beim Anteil die zahlende Firma (Quersubvention, wenn der Auftrag einer
+  // anderen Firma gehört). Ohne Anteile bleibt alles wie bisher.
+  const geteilt = expenseRohRows.filter((e) => e.dealId === null);
+  const anteile = await anteileZu(workspaceId, geteilt.map((e) => e.id));
+  const expenseRows = ausgabenAufAuftraege(
+    expenseRohRows.map((e) => ({ ...e, betragCents: Math.round(Number(e.amount) * 100) })),
+    anteile,
+  ).map((z) => ({
+    dealId: z.dealId,
+    amount: z.betragCents / 100,
+    payingOc: z.anteil ? z.payingOc ?? z.firmaOc : z.payingOc,
+    date: z.date,
+  }));
 
   const empRows = await db
     .select({

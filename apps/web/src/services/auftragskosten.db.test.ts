@@ -81,7 +81,7 @@ describe.skipIf(!url)("Personalkosten auf Postgres", { timeout: 20_000 }, () => 
       zeile({ employee: bea, kind: "reimbursement", amount: "45.00", deal: deal1, quelle: "auslage", expenseId: ausgabe }),
       zeile({ employee: bea, kind: "reimbursement", amount: "20.00", deal: deal1 }),
       zeile({ employee: ali, kind: "payment", amount: "100.00", deal: deal1, quelle: "auszahlung" }),
-      // Auftrag 2: Sachbezug zählt, Auszahlung nicht.
+      // Auftrag 2: Sachbezug zählt nicht (keine Kosten, P1b), Auszahlung nicht.
       zeile({ employee: bea, kind: "in_kind", amount: "30.00", deal: deal2 }),
       zeile({ employee: bea, kind: "earning", amount: "50.00", deal: deal2 }),
       zeile({ employee: bea, kind: "payment", amount: "80.00", deal: deal2 }),
@@ -109,7 +109,7 @@ describe.skipIf(!url)("Personalkosten auf Postgres", { timeout: 20_000 }, () => 
     expect(kosten).toEqual(
       new Map([
         [deal1, 12000],
-        [deal2, 8000],
+        [deal2, 5000],
         [dealLeer, 0],
       ])
     );
@@ -133,15 +133,15 @@ describe.skipIf(!url)("Personalkosten auf Postgres", { timeout: 20_000 }, () => 
     ]);
     expect(s.costs.expenses.total).toBe(45);
     const s2 = await getProfitSummary(deal2);
-    expect(s2.costs.employees.total).toBe(80);
+    expect(s2.costs.employees.total).toBe(50);
   });
 
   it("Statistik: Übertrag mit Gegenzeile bringt keine Kosten, Auslage mit Ausgabe nur einmal", async () => {
     const { getCompanyComparison } = await import("./statistics");
     const zeilen = await getCompanyComparison(ws, "30d");
     const k = zeilen.find((z) => z.companyId === firmaK);
-    // Auftrag 1: 100 Lohn + 20 Alt-Erstattung; Auftrag 2: 30 Sachbezug + 50 Lohn; Übertrag +120 −120 = 0.
-    expect(k?.employeeCosts).toBeCloseTo(200, 6);
+    // Auftrag 1: 100 Lohn + 20 Alt-Erstattung; Auftrag 2: 50 Lohn (Sachbezug 30 zählt nicht); Übertrag +120 −120 = 0.
+    expect(k?.employeeCosts).toBeCloseTo(170, 6);
     expect(k?.expenses).toBeCloseTo(45, 6);
   });
 });

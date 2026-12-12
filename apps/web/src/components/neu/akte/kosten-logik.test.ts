@@ -580,7 +580,7 @@ describe("Auftrag ohne Firma", () => {
 describe("kostenAbweichungHinweis", () => {
   it("nur wenn Lohn plus Ausgaben nicht die Kosten im Fuß ergeben", () => {
     expect(kostenAbweichungHinweis(12000, 3000, 15000)).toBeNull();
-    expect(kostenAbweichungHinweis(12000, 3000, 17500)).toBe("enthält auch Sachbezüge und Erstattungen aus der alten Erfassung");
+    expect(kostenAbweichungHinweis(12000, 3000, 17500)).toBe("enthält auch Erstattungen aus der alten Erfassung");
     expect(kostenAbweichungHinweis(0, 0, 0)).toBeNull();
   });
 });

@@ -131,7 +131,15 @@ export async function DELETE(
   if (isReadOnlyApiKey(ctx)) return forbidden("Nur-Lese-Schlüssel darf Ausgaben nicht löschen.");
   const { recordId, expenseId } = await params;
   if (!(await dealImWorkspace(ctx.workspaceId, recordId))) return dealNichtGefunden();
-  const row = await deleteExpense(expenseId, ctx.workspaceId);
+  let row;
+  try {
+    row = await deleteExpense(expenseId, ctx.workspaceId);
+  } catch (err) {
+    // Geteilte oder stornierte Ausgabe: nur über Storno (409).
+    const antwort = geldortFehlerAntwort(err);
+    if (antwort) return antwort;
+    throw err;
+  }
   if (!row) return notFound("Expense not found");
   return success({ deleted: true });
 }

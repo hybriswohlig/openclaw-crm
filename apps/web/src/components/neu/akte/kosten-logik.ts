@@ -61,7 +61,7 @@ export const GEFAHREN_ALTAUFTRAG_TEXT = "Gespeichert. Spritgeld wird bei alten A
 export const KEINE_FIRMA_HINWEIS = "Auftrag hat keine Firma. Bitte zuerst die Firma am Auftrag eintragen.";
 
 /** Unterzeile unter „Kosten“ im Fuß, wenn Lohn plus Ausgaben nicht die Kosten ergeben. */
-export const KOSTEN_ALT_HINWEIS = "enthält auch Sachbezüge und Erstattungen aus der alten Erfassung";
+export const KOSTEN_ALT_HINWEIS = "enthält auch Erstattungen aus der alten Erfassung";
 
 /** Klick auf „Lohn jetzt buchen“, „Lohn buchen“ oder „Erneut buchen“: erst fragen (alter Auftrag, noch nicht bestätigt) oder senden. */
 export function buchenWeg(altauftrag: boolean, bestaetigt: boolean): "frage" | "senden" {
