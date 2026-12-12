@@ -22,6 +22,7 @@ import { vorschussAnwenden, zuordnungenSperren } from "./auszahlung";
 import { resolveDealOperatingCompany } from "./financial";
 import { auftragsDatum, auftragsDatumSql, lohnZeilenDatum } from "./auftrags-datum";
 import { featureStart, startPruefen } from "./geldorte";
+import { mitTransaktion } from "./probelauf";
 import { ladeDealKopf } from "./kalkulations-ansicht-db";
 
 export interface LohnZeile {
@@ -132,6 +133,21 @@ function rechnen(p: TeamLohnZeile, stempelMin: number | null) {
     planArbeitMin: p.plannedWorkMinutes,
     stempelMin,
   });
+}
+
+/** Vom Büro vorgegebene Rechenbasis: Stunden immer `herkunft: manuell`, Betrag über 0, sonst KEIN_SATZ. */
+function festeBasis(vorgabe: LohnBasis): ReturnType<typeof lohnRechnen> {
+  const basis = manuelleBasis(vorgabe);
+  const betragCents = basis.art === "stunden" ? stundenBetragCents(basis) : basis.betragCents;
+  if (!Number.isInteger(betragCents) || betragCents <= 0) return { ok: false, grund: "KEIN_SATZ" };
+  return { ok: true, betragCents, basis, pruefen: null };
+}
+
+/** Rechenbasis einer Eingabe des Büros: Stunden immer mit `herkunft: manuell`. */
+function manuelleBasis(b: LohnBasis): LohnBasis {
+  return b.art === "stunden"
+    ? { art: "stunden", arbeitMin: b.arbeitMin, fahrtMin: b.fahrtMin, satzArbeitCents: b.satzArbeitCents, satzFahrtCents: b.satzFahrtCents, herkunft: "manuell" }
+    : { art: "pauschale", betragCents: b.betragCents };
 }
 
 /** Stempel je Person an einem Auftrag. */
@@ -257,13 +273,14 @@ export async function istAltauftrag(ws: string, dealId: string, ex: DbExecutor =
 }
 
 /** Was beide Buchungswege je Auftrag brauchen: Name, Firma, Datum, Spritgeld, Stempel. */
-async function auftragKontext(ws: string, dealId: string, ids: string[]) {
+async function auftragKontext(ws: string, dealId: string, ids: string[], ex: DbExecutor = db) {
   const [kopf, firmaId, termin, stempel] = await Promise.all([
     ladeDealKopf(ws, dealId),
     resolveDealOperatingCompany(ws, dealId),
     // Datum der Lohn- und Spritgeldzeilen: Termin oder Erledigt-Tag wie im Kalender, sonst der Buchungstag.
     lohnZeilenDatum(ws, dealId).catch(() => null),
-    stempelJePerson(ws, dealId, ids),
+    // Stempel in der Transaktion des Aufrufers: so zählen dort gerade eingetragene Zeiten mit.
+    stempelJePerson(ws, dealId, ids, ex),
   ]);
   return {
     dealName: dealNameAus(kopf.name),
@@ -353,13 +370,15 @@ async function spritgeldEinfuegen(tx: DbExecutor, ws: string, dealId: string, em
  * (`KEINE_FIRMA`). `gebuchtFuer`: wer in diesem Lauf wirklich eine Zeile bekam.
  * Vor dem Start der neuen Logik (`featureStart` null) wirft der Lauf
  * `LohnNichtEingerichtet`, ohne etwas zu buchen. Auf einem Altauftrag
- * (`istAltauftrag`) ohne `bestaetigt` wirft er `LohnAltauftrag`.
+ * (`istAltauftrag`) ohne `bestaetigt` wirft er `LohnAltauftrag`. Mit `ex`
+ * läuft der Lauf in der Transaktion des Aufrufers (Team und Stempel inklusive).
  */
 export async function lohnFuerAuftragBuchen(
   ws: string,
   dealId: string,
   _userId: string | null,
-  opts: { bestaetigt?: boolean } = {}
+  opts: { bestaetigt?: boolean } = {},
+  ex?: DbExecutor
 ): Promise<LohnLauf> {
   const uebersprungen: LohnPruefung[] = [];
   const gebuchtFuer: LohnGebuchtFuer[] = [];
@@ -368,15 +387,15 @@ export async function lohnFuerAuftragBuchen(
   await startPruefen(ws);
   // Altauftrag nur mit Bestätigung (der Hook bestätigt nie): `LohnAltauftrag`.
   if (!opts.bestaetigt && (await istAltauftrag(ws, dealId))) throw new LohnAltauftrag();
-  const team = await teamLohnLesen(ws, dealId);
+  const team = await teamLohnLesen(ws, dealId, ex);
   if (team.length === 0) return { gebucht: 0, uebersprungen, gebuchtFuer };
 
   const ids = team.map((p) => p.employeeId);
-  const k = await auftragKontext(ws, dealId, ids);
+  const k = await auftragKontext(ws, dealId, ids, ex);
   const { dealName } = k;
 
   let gebucht = 0;
-  await db.transaction(async (tx) => {
+  await mitTransaktion(ex, async (tx) => {
     // Vor jedem Schreiben alle Personen sperren, sortiert wie die Sammelauszahlung. Sonst
     // nähme der Lauf die Sperren erst beim Einfügen in Teamreihenfolge (Verklemmung mit
     // Sammelauszahlung oder Korrektur, und der ganze Lauf fiele aus).
@@ -478,24 +497,28 @@ export async function lohnFuerAuftragBuchen(
  * Start wirft er `LohnNichtEingerichtet`, auf einem Altauftrag ohne
  * `bestaetigt` `LohnAltauftrag`.
  * `spritgeld`: true, wenn dieser Aufruf Spritgeld gebucht hat.
+ * `basis` (P3): statt aus Stempel oder Plan zu rechnen, genau diese
+ * Rechenbasis buchen (Stunden immer `herkunft: manuell`); alle anderen Regeln
+ * bleiben. Mit `ex` läuft alles in der Transaktion des Aufrufers.
  */
 export async function lohnErneutBuchen(
   ws: string,
   dealId: string,
   employeeId: string,
   _userId: string | null,
-  opts: { bestaetigt?: boolean } = {}
+  opts: { bestaetigt?: boolean; basis?: LohnBasis } = {},
+  ex?: DbExecutor
 ): Promise<{ gebucht: boolean; spritgeld: boolean; grund?: "KEINE_ZEITEN" | "KEIN_SATZ" | "SCHON_GEBUCHT" | "NICHT_IM_TEAM" | "ALTBUCHUNG" | "KEINE_FIRMA" }> {
   if (!(await auftragImWorkspace(ws, dealId))) return { gebucht: false, spritgeld: false, grund: "NICHT_IM_TEAM" };
   await startPruefen(ws);
   if (!opts.bestaetigt && (await istAltauftrag(ws, dealId))) throw new LohnAltauftrag();
-  const p = (await teamLohnLesen(ws, dealId)).find((t) => t.employeeId === employeeId);
+  const p = (await teamLohnLesen(ws, dealId, ex)).find((t) => t.employeeId === employeeId);
   if (!p) return { gebucht: false, spritgeld: false, grund: "NICHT_IM_TEAM" };
 
-  const k = await auftragKontext(ws, dealId, [employeeId]);
-  const r = rechnen(p, k.stempel.get(employeeId) ?? null);
+  const k = await auftragKontext(ws, dealId, [employeeId], ex);
+  const r = opts.basis ? festeBasis(opts.basis) : rechnen(p, k.stempel.get(employeeId) ?? null);
 
-  return db.transaction(async (tx) => {
+  return mitTransaktion(ex, async (tx) => {
     // Sperre vor jedem Schreiben, wie im normalen Lauf.
     if (k.firmaId) await zuordnungenSperren(tx, ws, [employeeId], k.firmaId);
     const [aktiv] = await tx
@@ -562,20 +585,31 @@ export async function lohnGeprueft(ws: string, ledgerId: string): Promise<boolea
   return rows.length > 0;
 }
 
+/** Herkünfte, die Lohnkorrektur und Lohnstorno zurückbuchen. */
+const LOHN_QUELLEN: ReadonlySet<string> = new Set(["lohn", "spritgeld"]);
+/** Herkunft des Altsaldos (Übertrag beim Start, `lib/geld-uebertrag.ts`). */
+const ALTSALDO_QUELLEN: ReadonlySet<string> = new Set(["uebertrag"]);
+
 /**
- * Gegenzeile zur aktiven Lohn- oder Spritgeldzeile, alte Zeile als storniert
- * markieren, bei `neu` eine Ersatzzeile anlegen und die Zuordnungen der alten
- * Zeile umhängen (älteste Auszahlung zuerst), soweit der neue Betrag reicht.
- * Den Rest kürzen bzw. entfernen: die Auszahlung behält dann einen
- * unzugeordneten Rest (Vorschuss), den `vorschussAnwenden` am Ende mit anderen
- * offenen Forderungen verrechnet. Einzige Stelle, die Zuordnungen umhängt oder
- * löscht (neue legt services/auszahlung.ts an). Läuft in der Transaktion des Aufrufers.
+ * Gegenzeile zur aktiven Zeile (Lohn, Spritgeld oder Altsaldo, je nach
+ * `erlaubt`), alte Zeile als storniert markieren, bei `neu` eine Ersatzzeile
+ * anlegen und die Zuordnungen der alten Zeile umhängen (älteste zuerst),
+ * soweit der neue Betrag reicht. Den Rest kürzen bzw. entfernen: die
+ * Auszahlung behält dann einen unzugeordneten Rest (Vorschuss), den
+ * `vorschussAnwenden` am Ende mit anderen offenen Forderungen verrechnet.
+ * Eine Forderung (earning) hängt ihre Zuordnungen auf der Forderungsseite um,
+ * eine Altsaldo-Zahlung (payment `uebertrag`) auf der Auszahlungsseite.
+ * Einzige Stelle, die Zuordnungen umhängt oder löscht (neue legt
+ * services/auszahlung.ts an, das Storno einer Auszahlung löscht ihre eigenen).
+ * `notiz` steht an der Gegenzeile (Grund). Läuft in der Transaktion des Aufrufers.
  */
 async function gegenbuchen(
   tx: DbExecutor,
   ws: string,
   ledgerId: string,
-  neu: { betragCents: number; basis: LohnBasis } | null
+  neu: { betragCents: number; basis: LohnBasis | null } | null,
+  erlaubt: ReadonlySet<string> = LOHN_QUELLEN,
+  notiz: string | null = null
 ): Promise<string | null> {
   // Erst Person und Firma lesen und die Zuordnungssperre nehmen, dann die Zeile sperren:
   // gleiche Reihenfolge wie bei Auszahlungen, so ordnet keine gleichzeitige Auszahlung
@@ -597,9 +631,9 @@ async function gegenbuchen(
   // Die Sperre gilt der Person und Firma von vorhin. Hat sich eins davon inzwischen geändert,
   // abbrechen (die Transaktion rollt zurück), statt unter der falschen Sperre weiterzubuchen.
   if (alt.employeeId !== kopf.employeeId || alt.operatingCompanyId !== kopf.firmaId) throw new LohnFehler("GEAENDERT");
-  if (alt.quelle !== "lohn" && alt.quelle !== "spritgeld") throw new LohnFehler("NICHT_KORRIGIERBAR");
+  if (!alt.quelle || !erlaubt.has(alt.quelle)) throw new LohnFehler("NICHT_KORRIGIERBAR");
   if (alt.storniertVonId) throw new LohnFehler("SCHON_STORNIERT");
-  if (neu && alt.quelle === "spritgeld" && neu.basis.art !== "pauschale") throw new LohnFehler("NICHT_KORRIGIERBAR");
+  if (neu && alt.quelle === "spritgeld" && neu.basis?.art !== "pauschale") throw new LohnFehler("NICHT_KORRIGIERBAR");
 
   const gemeinsam = {
     workspaceId: ws,
@@ -622,6 +656,7 @@ async function gegenbuchen(
       date: alt.date,
       amount: centZuDezimal(-zuCent(alt.amount)),
       description: `${neu ? "Korrektur" : "Storno"}: ${alt.description ?? ""}`.trim(),
+      notes: notiz?.trim() || null,
       quelle: "korrektur",
       ersetztId: alt.id,
     })
@@ -650,11 +685,16 @@ async function gegenbuchen(
     neuId = ersatz.id;
   }
 
+  // Forderung: Zuordnungen, die auf sie zeigen (älteste Auszahlung zuerst). Altsaldo-Zahlung:
+  // Zuordnungen, die von ihr ausgehen (älteste Forderung zuerst).
+  const zahlung = alt.kind === "payment";
+  const eigeneSeite = zahlung ? ledgerZuordnungen.auszahlungId : ledgerZuordnungen.forderungId;
+  const andereSeite = zahlung ? ledgerZuordnungen.forderungId : ledgerZuordnungen.auszahlungId;
   const zuordnungen = await tx
     .select({ id: ledgerZuordnungen.id, betragCents: ledgerZuordnungen.betragCents })
     .from(ledgerZuordnungen)
-    .innerJoin(employeeLedger, eq(employeeLedger.id, ledgerZuordnungen.auszahlungId))
-    .where(and(eq(ledgerZuordnungen.forderungId, alt.id), eq(ledgerZuordnungen.workspaceId, ws)))
+    .innerJoin(employeeLedger, eq(employeeLedger.id, andereSeite))
+    .where(and(eq(eigeneSeite, alt.id), eq(ledgerZuordnungen.workspaceId, ws)))
     .orderBy(asc(employeeLedger.date), asc(ledgerZuordnungen.createdAt), asc(ledgerZuordnungen.id));
   let rest = neu ? neu.betragCents : 0;
   for (const z of zuordnungen) {
@@ -662,7 +702,7 @@ async function gegenbuchen(
     if (neuId && betrag > 0) {
       await tx
         .update(ledgerZuordnungen)
-        .set({ forderungId: neuId, betragCents: betrag })
+        .set({ ...(zahlung ? { auszahlungId: neuId } : { forderungId: neuId }), betragCents: betrag })
         .where(and(eq(ledgerZuordnungen.id, z.id), eq(ledgerZuordnungen.workspaceId, ws)));
       rest -= betrag;
     } else {
@@ -676,38 +716,68 @@ async function gegenbuchen(
   return neuId;
 }
 
-/** Neue Rechenbasis für eine aktive Lohn- oder Spritgeldzeile (Stunden immer `herkunft: manuell`). */
+/**
+ * Neue Rechenbasis für eine aktive Lohn- oder Spritgeldzeile (Stunden immer
+ * `herkunft: manuell`). `notiz` steht an der Gegenzeile. Mit `ex` in der
+ * Transaktion des Aufrufers.
+ */
 export async function lohnKorrigieren(
   ws: string,
   ledgerId: string,
   neu: { basis: LohnBasis },
-  _userId: string | null
+  _userId: string | null,
+  opts: { notiz?: string | null } = {},
+  ex?: DbExecutor
 ): Promise<{ neuId: string }> {
-  const basis: LohnBasis =
-    neu.basis.art === "stunden"
-      ? {
-          art: "stunden",
-          arbeitMin: neu.basis.arbeitMin,
-          fahrtMin: neu.basis.fahrtMin,
-          satzArbeitCents: neu.basis.satzArbeitCents,
-          satzFahrtCents: neu.basis.satzFahrtCents,
-          herkunft: "manuell",
-        }
-      : { art: "pauschale", betragCents: neu.basis.betragCents };
+  const basis = manuelleBasis(neu.basis);
   const betragCents = basis.art === "stunden" ? stundenBetragCents(basis) : basis.betragCents;
   if (!Number.isInteger(betragCents) || betragCents <= 0) throw new LohnFehler("BETRAG_UNGUELTIG");
-  const neuId = await db.transaction((tx) => gegenbuchen(tx, ws, ledgerId, { betragCents, basis }));
+  const neuId = await mitTransaktion(ex, (tx) => gegenbuchen(tx, ws, ledgerId, { betragCents, basis }, LOHN_QUELLEN, opts.notiz ?? null));
   return { neuId: neuId! };
 }
 
 /** Wie Korrektur ohne Ersatzzeile; alle Zuordnungen der Zeile fallen weg. */
-export async function lohnStornieren(ws: string, ledgerId: string, _userId: string | null): Promise<void> {
-  await db.transaction((tx) => gegenbuchen(tx, ws, ledgerId, null));
+export async function lohnStornieren(
+  ws: string,
+  ledgerId: string,
+  _userId: string | null,
+  opts: { notiz?: string | null } = {},
+  ex?: DbExecutor
+): Promise<void> {
+  await mitTransaktion(ex, (tx) => gegenbuchen(tx, ws, ledgerId, null, LOHN_QUELLEN, opts.notiz ?? null));
 }
 
-/** Aktive Lohn- und Spritgeldzeilen eines Auftrags mit offenem Rest und Zahlungen. */
-export async function ladeLohnZeilen(ws: string, dealId: string): Promise<LohnZeile[]> {
-  const rows = await db
+/**
+ * Altsaldo (Zeile `quelle` uebertrag, „Altsaldo bis …“) ganz oder teilweise
+ * zurücknehmen, etwa weil die Person längst bezahlt war. Gegenzeile mit
+ * negativem Betrag (`korrektur`, `ersetzt_id` auf den Übertrag), bei
+ * `neuBetragCents` eine Ersatzzeile (`uebertrag`) mit diesem Betrag, sonst
+ * Storno. Kein Geldort: es geht kein Geld weg, und die Bewegungen zählen die
+ * Gegenzeile nicht (`auszahlungBewegtGeld`: Gegenzeile eines Übertrags).
+ * Zuordnungen wandern wie bei der Lohnkorrektur mit, soweit der neue Betrag
+ * reicht. Die Gegenbuchung des Starts (`korrektur` ohne `ersetzt_id`) bleibt
+ * unberührt. Fehler: `LohnFehler` (NICHT_GEFUNDEN, NICHT_KORRIGIERBAR,
+ * SCHON_STORNIERT, BETRAG_UNGUELTIG, GEAENDERT).
+ */
+export async function altsaldoKorrigieren(
+  ws: string,
+  ledgerId: string,
+  neuBetragCents: number | null,
+  _userId: string | null,
+  opts: { notiz?: string | null } = {},
+  ex?: DbExecutor
+): Promise<{ neuId: string | null }> {
+  if (neuBetragCents !== null && (!Number.isInteger(neuBetragCents) || neuBetragCents <= 0 || neuBetragCents > 1_000_000_000)) {
+    throw new LohnFehler("BETRAG_UNGUELTIG");
+  }
+  const neu = neuBetragCents === null ? null : { betragCents: neuBetragCents, basis: null };
+  const neuId = await mitTransaktion(ex, (tx) => gegenbuchen(tx, ws, ledgerId, neu, ALTSALDO_QUELLEN, opts.notiz ?? null));
+  return { neuId };
+}
+
+/** Aktive Lohn- und Spritgeldzeilen eines Auftrags mit offenem Rest und Zahlungen (mit `ex` in dessen Transaktion). */
+export async function ladeLohnZeilen(ws: string, dealId: string, ex: DbExecutor = db): Promise<LohnZeile[]> {
+  const rows = await ex
     .select({
       id: employeeLedger.id,
       employeeId: employeeLedger.employeeId,
@@ -730,7 +800,7 @@ export async function ladeLohnZeilen(ws: string, dealId: string): Promise<LohnZe
     .orderBy(asc(employees.name), asc(employeeLedger.quelle), asc(employeeLedger.id));
   if (rows.length === 0) return [];
 
-  const zuo = await db
+  const zuo = await ex
     .select({
       forderungId: ledgerZuordnungen.forderungId,
       betragCents: ledgerZuordnungen.betragCents,
