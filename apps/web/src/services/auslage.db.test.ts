@@ -24,7 +24,7 @@ vi.mock("./activity-events", () => ({ emitEvent: async () => {} }));
 import { auslageAusPortal } from "./auslage";
 import { auszahlungBuchen, offeneForderungen } from "./auszahlung";
 import { ausgabenJeAuftrag, personalkostenJeAuftrag } from "./auftragskosten";
-import { getProfitSummary } from "./financial";
+import { deleteExpense, getProfitSummary, updateExpense } from "./financial";
 import { kontoBuchungStornieren } from "./konto-storno";
 
 afterAll(async () => {
@@ -185,5 +185,54 @@ describe.skipIf(!url)("Auslage aus dem Portal auf Postgres", { timeout: 60_000 }
     expect(await saldoCents(p)).toBe(-3000);
     expect(aus.vorschussCents).toBe(0);
     expect(await fehlerCode(kontoBuchungStornieren(ws, r.ledgerId!, "u1"))).toBe("SCHON_STORNIERT");
+  });
+
+  it("W1: die Ausgabe einer Auslage lässt sich über die alten Wege nicht ändern oder löschen, nur Text, Kategorie und Beleg", async () => {
+    const p = await neuePerson();
+    const r = await auslageAusPortal(ws, { employeeId: p, dealId: deal, betragCents: 4000, kategorie: "fuel", beschreibung: "Tanken", jobMediaId: null, datum: "2026-12-14" });
+    const id = r.expense.id;
+    const text = async (q: Promise<unknown>) => {
+      try {
+        await q;
+      } catch (err) {
+        return `${(err as { code?: string }).code}: ${(err as Error).message}`;
+      }
+      return "kein Fehler";
+    };
+    const gesperrt = "AUSGABE_GESPERRT: Diese Ausgabe gehört zu einer Auslage im Mitarbeiterkonto. Storniere sie dort.";
+    expect(await text(updateExpense(id, ws, { amount: "30.00" }))).toBe(gesperrt);
+    expect(await text(updateExpense(id, ws, { date: "2026-12-01" }))).toBe(gesperrt);
+    expect(await text(updateExpense(id, ws, { bezahltVonEmployeeId: null, geldortId: bank }))).toBe(gesperrt);
+    expect(await text(updateExpense(id, ws, { dealRecordId: deal2 } as never))).toBe(gesperrt);
+    expect(await text(deleteExpense(id, ws))).toBe(gesperrt);
+    // Frei: Text und Kategorie; gleiche Werte sind keine Änderung.
+    expect(await updateExpense(id, ws, { description: "Tanken Shell", amount: "40", category: "toll" })).toMatchObject({ description: "Tanken Shell" });
+    const [a] = await sql`select amount::text, geldort_id, bezahlt_von_employee_id from expenses where id = ${id}`;
+    expect(a).toMatchObject({ amount: "40.00", geldort_id: null, bezahlt_von_employee_id: p });
+  });
+
+  it("W1: Konto-Storno, wenn die Ausgabe fehlt oder schon storniert ist: nur die Gutschrift geht zurück", async () => {
+    for (const fall of ["fehlt", "storniert"] as const) {
+      const p = await neuePerson();
+      const ausgabe = randomUUID();
+      await sql`insert into expenses (id, workspace_id, date, amount, category, deal_record_id, bezahlt_von_employee_id) values (${ausgabe}, ${ws}, '2026-12-01', '12.00', 'fuel', ${deal}, ${p})`;
+      const id = randomUUID();
+      await sql`insert into employee_ledger (id, workspace_id, employee_id, date, kind, amount, operating_company_id, deal_record_id, quelle, expense_id)
+        values (${id}, ${ws}, ${p}, '2026-12-01', 'reimbursement', '12.00', ${firma}, ${deal}, 'auslage', ${ausgabe})`;
+      let gegenAusgabe: string | null = null;
+      if (fall === "fehlt") await sql`delete from expenses where id = ${ausgabe}`;
+      else {
+        gegenAusgabe = randomUUID();
+        await sql`insert into expenses (id, workspace_id, date, amount, category, deal_record_id, bezahlt_von_employee_id, storno_von_expense_id)
+          values (${gegenAusgabe}, ${ws}, '2026-12-01', '-12.00', 'fuel', ${deal}, ${p}, ${ausgabe})`;
+      }
+      const vorher = (await sql`select count(*)::int as n from expenses where workspace_id = ${ws}`)[0].n;
+      const s = await kontoBuchungStornieren(ws, id, "u1");
+      expect(s.art).toBe("erstattung");
+      const [gegen] = await sql`select amount::text, expense_id from employee_ledger where id = ${s.gegenId}`;
+      expect(gegen).toMatchObject({ amount: "-12.00", expense_id: null });
+      expect((await sql`select count(*)::int as n from expenses where workspace_id = ${ws}`)[0].n).toBe(vorher);
+      expect(await saldoCents(p)).toBe(0);
+    }
   });
 });

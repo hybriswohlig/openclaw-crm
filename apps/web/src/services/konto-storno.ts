@@ -21,9 +21,9 @@
  * kann für `sachbezug` und `auslage` hierher verzweigen. Lohn am Auftrag und
  * Auszahlungen haben ihre eigenen Wege (Akte, `auszahlungStornieren`).
  */
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { db } from "@/db";
-import { employeeLedger, ledgerZuordnungen } from "@/db/schema";
+import { employeeLedger, expenses, ledgerZuordnungen } from "@/db/schema";
 import { centZuDezimal } from "@/lib/kosten-aufteilen";
 import { kontoZeileStornierbar } from "@/lib/mitarbeiter-konto";
 import { vorschussAnwenden, zuordnungSperren } from "./auszahlung";
@@ -119,10 +119,23 @@ export async function kontoBuchungStornieren(
     if (alt.storniertVonId) throw new KontoStornoFehler("SCHON_STORNIERT");
     const grund = opt.grund?.trim() || null;
     // Auslage mit Beleg: erst die Ausgabe zurück (sperrt ihre Zeile), dann die Gutschrift.
-    const gegenAusgabe =
-      alt.quelle === "auslage" && alt.expenseId
-        ? await ausgabeStornieren(ws, alt.expenseId, userId, { grund, auslageMitKonto: true }, tx)
-        : null;
+    // Fehlt die Ausgabe (Altdaten) oder ist sie schon storniert, geht nur die Gutschrift zurück.
+    let gegenAusgabe: { id: string } | null = null;
+    if (alt.quelle === "auslage" && alt.expenseId) {
+      const [ausgabe] = await tx
+        .select({
+          id: expenses.id,
+          stornoVon: expenses.stornoVonExpenseId,
+          storniert: sql<boolean>`exists (select 1 from expenses s where s.storno_von_expense_id = ${alt.expenseId} and s.workspace_id = ${ws})`,
+        })
+        .from(expenses)
+        .where(and(eq(expenses.id, alt.expenseId), eq(expenses.workspaceId, ws)))
+        .for("update")
+        .limit(1);
+      if (ausgabe && !ausgabe.stornoVon && !ausgabe.storniert) {
+        gegenAusgabe = await ausgabeStornieren(ws, alt.expenseId, userId, { grund, auslageMitKonto: true }, tx);
+      }
+    }
     const [gegen] = await tx
       .insert(employeeLedger)
       .values({
