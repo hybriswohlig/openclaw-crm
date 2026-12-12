@@ -40,7 +40,8 @@ import {
   type RechnungZeile,
 } from "@/lib/geld";
 import { parseRechnungEingabe } from "@/lib/commercial-document-request";
-import { angabenFehlenText, dokArtAus, fehlendeVpsAngaben } from "@/lib/dokument-angaben";
+import { angabenFehlenText, adresseFolgtEinsetzen, dokArtAus, fehlendeVpsAngaben, kvRouteOffen } from "@/lib/dokument-angaben";
+import { ADRESSE_RISIKO_TEXT } from "@/lib/kalkulation-p15";
 
 /** Dokumentart des Skills → Typ in `deal_documents` (wie `store-as-document`). */
 const DOKUMENT_TYP: Record<string, string> = {
@@ -175,10 +176,35 @@ export async function POST(req: NextRequest) {
       } catch (err) {
         console.warn("[tools/run] Kundenanschrift aus dem Lead nicht geladen:", err);
       }
+      const art = dokArtAus(params.document_type);
       const fehlt = fehlendeVpsAngaben(params);
-      if (fehlt.length > 0) {
+      const offen = art === "KV" ? kvRouteOffen(params) : { beladen: false, entladen: false };
+      const nurAdresse = fehlt.every((f) => f === "auszug") && (fehlt.includes("auszug") || offen.beladen || offen.entladen);
+      const allow = params.allowMissingAddress === true;
+      const reason = typeof params.reason === "string" ? params.reason.trim() : "";
+      delete params.allowMissingAddress;
+      delete params.reason;
+      if (art === "KV" && nurAdresse) {
+        if (!allow || reason.length < 3) {
+          return NextResponse.json({ error: ADRESSE_RISIKO_TEXT, code: "ADRESSE_FEHLT" }, { status: 409 });
+        }
+        params = adresseFolgtEinsetzen(params);
+        const details =
+          params.document_details && typeof params.document_details === "object"
+            ? (params.document_details as Record<string, unknown>)
+            : {};
+        params.document_details = {
+          ...details,
+          adresseRisiko: {
+            userId: ctx.userId,
+            quelle: ctx.authMethod === "api_key" ? "agent" : "mensch",
+            zeit: new Date().toISOString(),
+            grund: reason,
+          },
+        };
+      } else if (fehlt.length > 0) {
         return NextResponse.json(
-          { error: angabenFehlenText(dokArtAus(params.document_type), fehlt), code: "ANGABEN_FEHLEN", fehlend: fehlt },
+          { error: angabenFehlenText(art, fehlt), code: "ANGABEN_FEHLEN", fehlend: fehlt },
           { status: 400 }
         );
       }

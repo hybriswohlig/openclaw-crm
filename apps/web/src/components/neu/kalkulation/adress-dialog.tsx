@@ -8,6 +8,7 @@ import { GlassButton } from "@/components/glassyui/glass-button";
 import { GlassDialog, GlassDialogContent, GlassDialogDescription, GlassDialogTitle } from "@/components/glassyui/glass-dialog";
 import { apiAufruf, jsonAufruf } from "@/components/neu/akte/api";
 import type { AdressInfo } from "@/lib/kalkulation-annahmen";
+import { ORT_STRECKE_TEXT } from "@/lib/kalkulation-p15";
 import type { KalkKontext } from "./kalk-seite";
 
 type Seite = "beladen" | "entladen";
@@ -33,7 +34,7 @@ export function AdressZeile({
         <span>
           <b>{info.text}</b>
           {info.quelle === "chat" ? " · aus dem Chat, unbestätigt" : info.gesetzt ? ` · in der Kalkulation gesetzt von ${info.gesetzt.von}, ${info.amText ?? ""}` : ""}
-          {!info.genau ? " · ohne Straße, Fahrzeiten ungefähr" : ""}
+          {!info.genau ? " · Ort, keine genaue Adresse" : ""}
         </span>
       )}
       {info.quelle === "chat" ? (
@@ -144,6 +145,7 @@ export function OhneAdresseDialog({
   onAbbrechen: () => void;
   onBestaetigen: () => void;
 }) {
+  const nurOrt = meldung === ORT_STRECKE_TEXT;
   const was = fehlt.ausChat
     ? "Die Adresse ist aus dem Chat übernommen, nicht bestätigt"
     : fehlt.beladen && fehlt.entladen
@@ -154,14 +156,16 @@ export function OhneAdresseDialog({
   return (
     <GlassDialog open onOpenChange={(offen) => !offen && !laeuft && onAbbrechen()}>
       <GlassDialogContent container={portalZiel} closeLabel="Schließen">
-        <GlassDialogTitle className="akte-dialog-titel">{fehlt.ausChat ? "Adresse aus dem Chat, unbestätigt" : "Preis ohne echte Fahrzeiten"}</GlassDialogTitle>
-        <GlassDialogDescription className="akte-dialog-text">{was}. {meldung}</GlassDialogDescription>
+        <GlassDialogTitle className="akte-dialog-titel">
+          {nurOrt ? "Nur Orte bekannt" : fehlt.ausChat ? "Adresse aus dem Chat, unbestätigt" : "Adressen fehlen"}
+        </GlassDialogTitle>
+        <GlassDialogDescription className="akte-dialog-text">{fehlt.ausChat ? `${was}. ${meldung}` : meldung}</GlassDialogDescription>
         <div className="akte-dialog-knoepfe">
           <GlassButton type="button" variant="ghost" onClick={onAbbrechen} disabled={laeuft}>
             Abbrechen
           </GlassButton>
           <GlassButton type="button" onClick={onBestaetigen} disabled={laeuft}>
-            {laeuft ? "Sperrt …" : "Trotzdem sperren"}
+            {laeuft ? "Sperrt …" : nurOrt ? "Erstellen" : fehlt.ausChat ? "Trotzdem sperren" : "Trotzdem erstellen (eigenes Risiko)"}
           </GlassButton>
         </div>
       </GlassDialogContent>

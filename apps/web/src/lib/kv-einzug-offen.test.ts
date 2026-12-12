@@ -60,13 +60,13 @@ describe("Einzug ohne Straße und „Einzug noch offen“ (Inhaber 10.11.)", () 
     expect(teileAusOrt(EINZUG_OFFEN_WERT)).toBeNull();
   });
 
-  it("Eingabe: Einzug nur mit Ort gültig, falsche PLZ nicht; Kundenanschrift braucht weiter die PLZ", () => {
+  it("Eingabe: Auszug und Einzug nur mit Ort gültig, falsche PLZ nicht", () => {
     expect(pruefeKundeEingabe({ einzug: { strasse: "", plz: "", ort: "Böblingen" } }).einzug).toEqual({ strasse: "", plz: "", ort: "Böblingen" });
+    expect(pruefeKundeEingabe({ auszug: { strasse: "", plz: "", ort: "Böblingen" } }).auszug).toEqual({ strasse: "", plz: "", ort: "Böblingen" });
     expect(() => pruefeKundeEingabe({ einzug: { strasse: "", plz: "7103", ort: "Böblingen" } })).toThrow(KundeFehler);
     // Entscheidung 10.11.: PLZ und/oder Ort, eins reicht; keins von beiden nicht.
     expect(pruefeKundeEingabe({ einzug: { strasse: "", plz: "71032", ort: "" } }).einzug).toEqual({ strasse: "", plz: "71032", ort: "" });
     expect(() => pruefeKundeEingabe({ einzug: { strasse: "Bahnhofstr. 5", plz: "", ort: "" } })).toThrow(/PLZ oder Ort/);
-    expect(() => pruefeKundeEingabe({ auszug: { strasse: "", plz: "", ort: "Böblingen" } })).toThrow(/PLZ/);
     expect(pruefeKundeEingabe({ einzugOffen: true }).einzugOffen).toBe(true);
     expect(() => pruefeKundeEingabe({ einzugOffen: true, einzug: { strasse: "", plz: "71032", ort: "Böblingen" } })).toThrow(/entweder/);
   });

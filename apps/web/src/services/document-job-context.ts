@@ -277,16 +277,33 @@ export async function attachDocumentJobContext(
   }
   // Zusatz „mit Entrümpelung“ wie die Leistungsart nur beim KV und vor der Annahme speichern.
   // Beim KV ist die Leistung bewusst gewählt: danach überstimmt kein Textvorschlag sie mehr.
+  const risiko = clientDetails.adresseRisiko;
+  const risikoOk =
+    !!risiko &&
+    (risiko.quelle === "mensch" || risiko.quelle === "agent") &&
+    typeof risiko.zeit === "string" &&
+    typeof risiko.grund === "string" &&
+    risiko.grund.trim().length >= 3 &&
+    (risiko.userId === null || typeof risiko.userId === "string");
   if (
     quotation &&
     !opts.nurLesen &&
     next.document_type === "KV" &&
     !accepted &&
-    ((storedDetails.mitEntruempelung === true) !== mitEntruempelung || storedDetails.leistungBestaetigt !== true)
+    ((storedDetails.mitEntruempelung === true) !== mitEntruempelung ||
+      storedDetails.leistungBestaetigt !== true ||
+      (risikoOk && storedDetails.adresseRisiko?.zeit !== risiko.zeit))
   ) {
     await db
       .update(quotations)
-      .set({ documentDetails: { ...storedDetails, mitEntruempelung, leistungBestaetigt: true } })
+      .set({
+        documentDetails: {
+          ...storedDetails,
+          mitEntruempelung,
+          leistungBestaetigt: true,
+          ...(risikoOk ? { adresseRisiko: { ...risiko, grund: risiko.grund.trim() } } : {}),
+        },
+      })
       .where(eq(quotations.id, quotation.id));
   }
 

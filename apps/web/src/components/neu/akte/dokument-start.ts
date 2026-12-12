@@ -14,6 +14,8 @@ export type DokumentStart =
   | { art: "firma_fehlt" }
   | { art: "preis_fehlt" }
   | { art: "angaben"; pruefung: Vorpruefung }
+  /** Nur KV: Belade- oder Entladeadresse fehlt, Name und Datum sind da. Bestätigung statt Formular. */
+  | { art: "adresse_risiko"; pruefung: Vorpruefung; deal: DealData }
   | { art: "bereit"; deal: DealData };
 
 export function dokumentStart(
@@ -26,6 +28,13 @@ export function dokumentStart(
   if (pruefung.firmaFehlt) return { art: "firma_fehlt" };
   if (pruefung.preisFehlt) return { art: "preis_fehlt" };
   const deal = ctx ? buildDealDataForDocs(dealId, ctx) : null;
+  const adressFelder = pruefung.felder.filter((f) => (f.feld === "auszug" || f.feld === "einzug") && f.fehlt);
+  const andereFehlen = pruefung.felder.some((f) => f.fehlt && f.feld !== "auszug" && f.feld !== "einzug");
+  const gleicheSeite = adressFelder.some((f) => f.grund);
+  // Gleicher Text auf beiden Seiten bleibt eine echte Angabe, die korrigiert werden muss.
+  if (art === "KV" && deal && adressFelder.length > 0 && !andereFehlen && !gleicheSeite) {
+    return { art: "adresse_risiko", pruefung, deal };
+  }
   // Die Vorlage braucht kunde.adresse (Auszug) und den Namen: ohne beides nie weiter.
   if (!pruefung.bereit) return { art: "angaben", pruefung };
   if (!deal || !deal.kunde.adresse) {

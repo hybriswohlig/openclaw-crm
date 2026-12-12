@@ -36,14 +36,24 @@ describe("pruefeKundeEingabe", () => {
     expect(pruefeKundeEingabe({})).toEqual({});
   });
 
-  it("Adresse ohne Straße ist erlaubt, ohne PLZ oder Ort nicht", () => {
+  it("Adresse ohne Straße ist erlaubt, Ort oder PLZ reicht", () => {
     expect(pruefeKundeEingabe({ einzug: { strasse: "", plz: "71032", ort: "Böblingen" } }).einzug).toEqual({
       strasse: "",
       plz: "71032",
       ort: "Böblingen",
     });
+    expect(pruefeKundeEingabe({ auszug: { strasse: "", plz: "", ort: "Unterreichenbach" } }).auszug).toEqual({
+      strasse: "",
+      plz: "",
+      ort: "Unterreichenbach",
+    });
+    expect(pruefeKundeEingabe({ auszug: { strasse: "", plz: "75389", ort: "" } }).auszug).toEqual({
+      strasse: "",
+      plz: "75389",
+      ort: "",
+    });
     expect(() => pruefeKundeEingabe({ auszug: { strasse: "Hauptstr. 1", plz: "7221", ort: "Wildberg" } })).toThrow(KundeFehler);
-    expect(() => pruefeKundeEingabe({ auszug: { strasse: "Hauptstr. 1", plz: "72218", ort: "" } })).toThrow("Ort");
+    expect(() => pruefeKundeEingabe({ auszug: { strasse: "", plz: "", ort: "" } })).toThrow("PLZ oder Ort");
   });
 
   it("Plan-15-Regel: Telefon-, Kundennummer, IBAN und Signatur sind keine Straße", () => {
@@ -71,6 +81,7 @@ describe("Umwandlung", () => {
     // Plan 15: „72218 Wildberg“ ohne Komma landete ganz in line1.
     expect(teileAusOrt({ line1: "72218 Wildberg" })).toEqual({ strasse: "", plz: "72218", ort: "Wildberg" });
     expect(teileAusOrt("Hauptstr. 1, 72218 Wildberg")).toEqual({ strasse: "Hauptstr. 1", plz: "72218", ort: "Wildberg" });
+    expect(teileAusOrt("Unterreichenbach")).toEqual({ strasse: "", plz: "", ort: "Unterreichenbach" });
     expect(teileAusOrt({ line1: "" })).toBeNull();
     expect(teileAusOrt(null)).toBeNull();
   });

@@ -9,6 +9,17 @@ export const dynamic = "force-dynamic";
 export async function POST(req: NextRequest, { params }: KvStandParams) {
   return kvRoute(req, params, async (ctx, deal, wer) => {
     const { standId } = await params;
-    return success(await uebertragen(ctx.workspaceId, deal, standId, wer.userId), 201);
+    const roh = (await req.json().catch(() => ({}))) as { allowMissingAddress?: unknown; reason?: unknown };
+    const grund = roh.allowMissingAddress === true && typeof roh.reason === "string" ? roh.reason.trim() : "";
+    return success(
+      await uebertragen(
+        ctx.workspaceId,
+        deal,
+        standId,
+        wer.userId,
+        ...(grund.length >= 3 ? [{ adresseRisiko: { grund, userId: wer.userId } }] : [])
+      ),
+      201
+    );
   });
 }

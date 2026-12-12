@@ -319,10 +319,16 @@ export function kvBausteine(input: {
   /** Nur diese Hebel werden eigene Posten. Alles andere bleibt im Kern. */
   hebelNur?: HebelArt[];
   /**
-   * `kern_min` (Standard): ein Kern unter der Hälfte wird ein Posten, wie bisher.
+   * `kern_min` (Standard der Funktion): ein Kern unter der Hälfte wird ein Posten, wie bisher.
    * `nie`: nie zusammenklappen, auch wenn der Kern klein oder nicht positiv ist.
+   * `immer`: alles in einen Posten, nur wenn der Aufrufer das ausdrücklich will.
    */
-  zusammenklappen?: "nie" | "kern_min";
+  zusammenklappen?: "nie" | "kern_min" | "immer";
+  /**
+   * Diese Hebel bleiben Leistung der Firma, ihr Betrag steckt im Hauptposten
+   * und sie bekommen keine eigene Zeile.
+   */
+  einrechnen?: readonly HebelArt[];
 }): KvBausteine {
   const { ergebnis: e, anfrage } = input;
   const istKueche = anfrage.auftragsart === "kuechenmontage";
@@ -480,12 +486,28 @@ export function kvBausteine(input: {
   }
   // Kern als Rest in ganzen Cent: so ergeben die gespeicherten Posten genau den Festpreis.
   let kern = (inCent(summe) - hebel.reduce((s, k) => s + inCent(k.posten.unitRate) * k.posten.quantity, 0)) / 100;
+  const einrechnen = new Set(input.einrechnen ?? []);
+  if (einrechnen.size > 0) {
+    let extra = 0;
+    const bleiben: typeof hebel = [];
+    for (const k of hebel) {
+      if (einrechnen.has(k.art)) extra += inCent(k.posten.unitRate) * k.posten.quantity;
+      else bleiben.push(k);
+    }
+    if (extra !== 0) {
+      kern = (inCent(kern) + extra) / 100;
+      hebel = bleiben;
+    }
+  }
   const klappen = input.zusammenklappen ?? "kern_min";
 
   // ── Kernposten ──
   const option = e.fahrzeugoptionen?.find((o) => o.id === e.empfehlungOptionId) ?? null;
-  const team = option?.teamgroesse ?? e.team?.groesse ?? null;
-  const fahrzeugUmzug = option && /lkw/i.test(option.name) ? "LKW" : "Transporter";
+  // Die gerechnete Teamgröße gewinnt. Eine Fahrzeugoption kann die Vorgabe
+  // wiederholen, während der Rechner mit einer anderen Größe (Arbeitstag) rechnet.
+  const team = e.team?.groesse ?? option?.teamgroesse ?? null;
+  // Einsatz fest vorgeben trägt die gewählten Fahrzeuge unter der Id „einsatz“.
+  const fahrzeugUmzug = option?.id === "einsatz" && option.name ? option.name : option && /lkw/i.test(option.name) ? "LKW" : "Transporter";
   const fahrzeug = istEntruempelung ? (option?.name ?? "Fahrzeug") : fahrzeugUmzug;
   const kernText = istKueche
     ? `Montageteam${team ? ` (${team} Monteure)` : ""}, inkl. Anfahrt, Werkzeug und Kleinmaterial${an(anfrage, "kueche_hochtragen") ? ", Tragen zum Einbauort" : ""}`
@@ -493,7 +515,7 @@ export function kvBausteine(input: {
       ? `Räumung & Abtransport (${team ? `Team ${team} Personen` : "Team"} & ${fahrzeug}, inkl. Anfahrt und Tragewege)`
       : `Umzugsteam${team ? ` (${team} Personen)` : ""} & ${fahrzeugUmzug}, inkl. Anfahrt, aller Kilometer, Möbelschutz und Tragewege`;
   let kernPosten: KvPosten = { description: kernText, quantity: 1, unitRate: kern };
-  if (klappen !== "nie" && kern < summe * KERN_MIN_ANTEIL) {
+  if (klappen === "immer" || (klappen === "kern_min" && kern < summe * KERN_MIN_ANTEIL)) {
     // Hebel zu groß im Verhältnis: ein Posten mit allem, damit kein Teil billiger wirkt als der Rest.
     const drin = hebel.map((k) => (k.art === "montage" ? montageTitel : k.art === "halteverbot" ? "Halteverbotszone" : k.art === "einpacken" ? "Einpackservice" : "Küche"));
     kernPosten = { description: `${kernText}${drin.length ? `, ${aufzaehlen(drin)}` : ""}`, quantity: 1, unitRate: summe };

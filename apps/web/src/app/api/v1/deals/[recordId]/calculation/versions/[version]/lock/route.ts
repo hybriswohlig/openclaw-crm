@@ -38,7 +38,12 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ rec
     erwartetPreisHash?: unknown;
     modusWechselBestaetigt?: unknown;
     ohneAdresseBestaetigt?: unknown;
+    allowMissingAddress?: unknown;
+    adresseRisikoGrund?: unknown;
+    reason?: unknown;
     annahmeAufhebenBestaetigt?: unknown;
+    teamAbweichungBestaetigt?: unknown;
+    ortStreckeBestaetigt?: unknown;
   } | null;
   // Plan 16 (Bauteil 4): eine Kundenannahme hebt beim Sperren nur ein Admin auf (wie „Annahme aufheben“).
   const aufheben = body?.annahmeAufhebenBestaetigt === true;
@@ -59,8 +64,15 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ rec
       ...(typeof erwartet === "number" ? { erwartetPreisCent: erwartet } : {}),
       ...(typeof hash === "string" ? { erwartetPreisHash: hash } : {}),
       ...(body?.modusWechselBestaetigt === true ? { modusWechselBestaetigt: true } : {}),
-      // Plan 15 (Bauteil 5): „Preis ohne echte Fahrzeiten“ bestätigt (nur Menschen; ein Agent bekommt 409 ADRESSE_FEHLT).
-      ...(body?.ohneAdresseBestaetigt === true ? { ohneAdresseBestaetigt: true } : {}),
+      // Fehlende Belade- oder Entladeadresse: nur mit Bestätigung und Grund (Mensch und Agent).
+      ...((body?.ohneAdresseBestaetigt === true || body?.allowMissingAddress === true) ? { ohneAdresseBestaetigt: true } : {}),
+      ...(typeof body?.adresseRisikoGrund === "string"
+        ? { adresseRisikoGrund: body.adresseRisikoGrund }
+        : typeof body?.reason === "string"
+          ? { adresseRisikoGrund: body.reason }
+          : {}),
+      ...(body?.teamAbweichungBestaetigt === true ? { teamAbweichungBestaetigt: true } : {}),
+      ...(body?.ortStreckeBestaetigt === true ? { ortStreckeBestaetigt: true } : {}),
       ...(aufheben ? { annahmeAufhebenBestaetigt: true } : {}),
     });
     return success({ version: r.version, quotation: r.quotation, gueltigkeitHinweis: r.gueltigkeitHinweis, annahmeAufgehoben: r.annahmeAufgehoben });

@@ -8,6 +8,7 @@ import { GlassButton } from "@/components/glassyui/glass-button";
 import { GlassDialog, GlassDialogContent, GlassDialogDescription, GlassDialogTitle } from "@/components/glassyui/glass-dialog";
 import { apiAufruf, jsonAufruf } from "@/components/neu/akte/api";
 import type { PaketSchalterAnsicht } from "@/lib/kalkulations-ansicht";
+import { mitAlt } from "@/lib/handy-links";
 import type { KalkKontext } from "./kalk-seite";
 
 type Wert = "standard" | "an" | "aus";
@@ -25,7 +26,17 @@ export function paketHinweis(s: PaketSchalterAnsicht): string | null {
  * Einschalten fragt nach, weil der Kunde danach Paketkarten im Portal sieht.
  * An einer gesperrten Version wirkt es erst ab dem nächsten Entwurf.
  */
-export function PaketeSchalter({ schalter, kontext, portalZiel }: { schalter: PaketSchalterAnsicht; kontext: KalkKontext; portalZiel: HTMLElement | undefined }) {
+export function PaketeSchalter({
+  schalter,
+  kontext,
+  portalZiel,
+  firmaFehlt = false,
+}: {
+  schalter: PaketSchalterAnsicht;
+  kontext: KalkKontext;
+  portalZiel: HTMLElement | undefined;
+  firmaFehlt?: boolean;
+}) {
   const [frage, setFrage] = useState<Wert | null>(null);
   const [laeuft, setLaeuft] = useState(false);
   const aktuell: Wert = schalter.deal ?? "standard";
@@ -63,16 +74,30 @@ export function PaketeSchalter({ schalter, kontext, portalZiel }: { schalter: Pa
           <option value="aus">aus</option>
         </select>
       </label>
-      {!kontext.bearbeitbar ? <p className="kalk-hinweis-klein">Diese Version ist gesperrt: die Änderung wirkt ab dem nächsten Entwurf.</p> : null}
+      {!kontext.bearbeitbar ? (
+        <p className="kalk-hinweis-klein">
+          Diese Version ist gesperrt. Die Änderung gilt ab dem nächsten Entwurf.{" "}
+          <button type="button" className="kalk-kleinknopf" onClick={() => void kontext.neueVersion()}>
+            + Neue Version
+          </button>
+        </p>
+      ) : null}
       {hinweis ? (
         <p className="kalk-hinweis-klein">
           {hinweis} <a href="/settings/customer-portal">Pakete anlegen</a>
         </p>
       ) : null}
       {!schalter.wirksam && !schalter.firma ? (
-        <p className="kalk-hinweis-klein">
-          Pakete (Basis, Komfort, Premium) sind für diese Firma aus. <a href="/app/einstellungen#einst-firmen">Einstellungen, Kundenportal</a>
-        </p>
+        firmaFehlt ? (
+          <p className="kalk-hinweis-klein">
+            Dieser Deal hat keine Betriebsfirma. Tagespreise und Pakete bleiben aus, bis eine Firma gesetzt ist.{" "}
+            <a href={mitAlt(`/objects/deals/${kontext.dealId}`)}>Betriebsfirma setzen</a>
+          </p>
+        ) : (
+          <p className="kalk-hinweis-klein">
+            Pakete (Basis, Komfort, Premium) sind für diese Firma aus. <a href="/app/einstellungen#einst-firmen">Einstellungen, Kundenportal</a>
+          </p>
+        )
       ) : null}
       {frage !== null ? (
         <GlassDialog open onOpenChange={(offen) => !offen && !laeuft && setFrage(null)}>

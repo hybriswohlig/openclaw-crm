@@ -30,6 +30,7 @@ import {
   type ZuschlagKey,
 } from "@/lib/entruempelung-zuschlaege";
 import { kvBausteine, type HebelArt, type KvPosten } from "@/services/rechner/kv-posten";
+import { normalisiereEinsatz, type EinsatzFest } from "@/lib/einsatz-fest";
 import { MARGE_HART_MAX_PROZENT, MARGE_HART_MIN_PROZENT, margeErlaubt } from "@/services/rechner/marge";
 import { zugangAusTitel } from "@/services/rechner/zugang";
 
@@ -110,7 +111,15 @@ export type UebersteuerungsArt =
   // KV-Meldung 10.11.: wer je Möbel abbaut und aufbaut (Schlüssel `moebel`, eine Liste für alle).
   | "montage"
   // Plan 5b (Entscheidung 4): nur `preismodus` geht an den Rechner.
-  | NeueUebersteuerungsArt;
+  | NeueUebersteuerungsArt
+  /** Betrag eines Hebel-Postens in den Hauptposten falten. Der Service bleibt bei der Firma. */
+  | "kv_einrechnen"
+  /** Fester Kundenpreis in Euro. Die Marge ergibt sich daraus und der Preis bleibt stehen. */
+  | "festpreis"
+  /** KV trotz fehlender Belade- oder Entladeadresse, mit Grund. Geht nicht an den Rechner. */
+  | "adresse_risiko"
+  /** Personen, Stunden, Fahrzeuge und Tage. Ersetzt die Annahmen des Rechners, geht nicht an ihn. */
+  | "einsatz";
 
 /** Wert von Paket- und Tagespreis (Euro); ohne Bezeichnung, damit Leser von Posten-Werten weiter passen. */
 export interface PreisWert {
@@ -170,7 +179,7 @@ export interface Uebersteuerung {
   key: string;
   rechnerwert: number | string | boolean | null;
   /** Paket- und Tagespreis: `{ betrag }` in Euro; Darstellung und Preismodus als Text; Position: Korrektur. */
-  wert: number | string | boolean | PostenWert | PreisWert | PositionWert | MontageWert | null;
+  wert: number | string | boolean | PostenWert | PreisWert | PositionWert | MontageWert | EinsatzFest | null;
   /** Plan 15 (Bauteil 13): Migration 0065 hat den Altschlüssel `kartons` (Einpackservice) zu `umzugskartons` umgedeutet. */
   umgedeutet?: "kartons";
   grund: string;
@@ -210,6 +219,10 @@ const ARTEN: readonly UebersteuerungsArt[] = [
   "tagespreis",
   "kv_darstellung",
   "preismodus",
+  "kv_einrechnen",
+  "festpreis",
+  "adresse_risiko",
+  "einsatz",
 ];
 /** Arten aus Plan 5b: nur mit dem Firmen-Schalter, keine außer `preismodus` geht an den Rechner. */
 export const PLAN5_ARTEN: ReadonlySet<UebersteuerungsArt> = new Set(["paketpreis", "tagespreis", "kv_darstellung", "preismodus"]);
@@ -478,7 +491,37 @@ export function pruefeUebersteuerung(e: { art: string; key: string; wert: unknow
       }
       return { art, key, wert: e.wert, grund };
     }
+    case "kv_einrechnen": {
+      if (!istHebelArt(key)) throw new UebersteuerungFehler("Einrechnen: Schlüssel muss montage, halteverbot, einpacken oder kueche sein");
+      if (e.wert !== null && e.wert !== true && e.wert !== false) throw new UebersteuerungFehler("Einrechnen muss wahr oder falsch sein");
+      return { art, key, wert: e.wert, grund };
+    }
+    case "festpreis": {
+      if (key !== "preis") throw new UebersteuerungFehler("Festpreis: Schlüssel muss preis sein");
+      if (e.wert === null) return { art, key, wert: null, grund };
+      const n = zahl(e.wert);
+      if (n === null || n <= 0) throw new UebersteuerungFehler("Festpreis muss größer als 0 sein");
+      return { art, key, wert: Math.round(n * 100) / 100, grund };
+    }
+    case "adresse_risiko": {
+      if (key !== "kv") throw new UebersteuerungFehler("Adresse: Schlüssel muss kv sein");
+      if (e.wert !== null && e.wert !== true) throw new UebersteuerungFehler("Adresse-Risiko muss bestätigt sein");
+      if (e.wert === true && grund.length < 3) throw new UebersteuerungFehler("Grund fehlt");
+      return { art, key, wert: e.wert, grund };
+    }
+    case "einsatz": {
+      if (key !== "fest") throw new UebersteuerungFehler("Einsatz: Schlüssel muss fest sein");
+      if (e.wert === null) return { art, key, wert: null, grund };
+      const n = normalisiereEinsatz(e.wert);
+      if (!n.ok) throw new UebersteuerungFehler(n.meldung);
+      return { art, key, wert: n.wert, grund };
+    }
   }
+}
+
+const HEBEL_ARTEN = ["montage", "halteverbot", "einpacken", "kueche"] as const;
+function istHebelArt(key: string): key is HebelArt {
+  return (HEBEL_ARTEN as readonly string[]).includes(key);
 }
 
 const GROESSEN = new Set(["klein", "mittel", "gross", "sperrig"]);
@@ -687,6 +730,9 @@ export function anfrageMitUebersteuerungen(
       case "tagespreis":
       case "kv_darstellung":
       case "preismodus":
+      case "kv_einrechnen":
+      case "festpreis":
+      case "adresse_risiko":
         break;
     }
   }
@@ -932,6 +978,14 @@ export function rechnerwertFuer(
       return "posten";
     case "preismodus":
       return "fest";
+    case "kv_einrechnen":
+      return false;
+    case "festpreis":
+      return ergebnis?.preis?.festpreis ?? null;
+    case "adresse_risiko":
+      return null;
+    case "einsatz":
+      return ergebnis?.team?.groesse ?? null;
   }
 }
 
@@ -952,9 +1006,24 @@ export function preisModusAus(liste: Uebersteuerung[]): PreisModus {
   return wirksamFuer(liste, "preismodus", "modus")?.wert === "stunden" ? "stunden" : "fest";
 }
 
-/** KV-Darstellung aus der Anpassung `kv_darstellung` (nur Menschen, F13). */
+/** KV-Darstellung aus der Anpassung `kv_darstellung`. Wirkt auch ohne den Firmen-Schalter. */
 export function kvDarstellungAus(liste: Uebersteuerung[]): "posten" | "ein_posten" {
   return wirksamFuer(liste, "kv_darstellung", "kv")?.wert === "ein_posten" ? "ein_posten" : "posten";
+}
+
+/** Fester Kundenpreis in Euro (letzte Nennung, aufgehoben = keiner). Geht nicht an den Rechner. */
+export function festpreisAus(liste: Uebersteuerung[]): number | null {
+  const w = wirksamFuer(liste, "festpreis", "preis")?.wert;
+  return typeof w === "number" && Number.isFinite(w) && w > 0 ? w : null;
+}
+
+/** Hebel, deren Betrag im Hauptposten steckt und die keine eigene Zeile bekommen. */
+export function einrechnenAus(liste: Uebersteuerung[]): HebelArt[] {
+  const aus: HebelArt[] = [];
+  for (const art of HEBEL_ARTEN) {
+    if (wirksamFuer(liste, "kv_einrechnen", art)?.wert === true) aus.push(art);
+  }
+  return aus;
 }
 
 /** Rechnerpreis mit Paketpreis-Anpassung `paketpreis` (Schlüssel = Slug, Wert `{ betrag }`). */
@@ -1194,15 +1263,16 @@ export function hauptPostenAus(
   e: RechnerErgebnis,
   anfrage: RechnerAnfrage,
   festpreisEur: number,
-  einPosten: boolean
+  einPosten: boolean,
+  einrechnen: readonly HebelArt[] = []
 ): KvPosten[] {
-  // `zusammenklappen` kommt mit Task P in `kvBausteine`; bis dahin gilt dort die alte Regel.
   const kv = kvBausteine({
     festpreis: festpreisEur,
     ergebnis: e,
     anfrage,
     festpreisIstEndpreis: true,
-    ...({ zusammenklappen: "nie" } as object),
+    zusammenklappen: "nie",
+    einrechnen,
   });
   if (!einPosten || kv.posten.length <= 1) return kv.posten;
   const [kern, ...hebel] = kv.posten;

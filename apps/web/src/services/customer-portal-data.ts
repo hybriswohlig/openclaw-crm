@@ -46,6 +46,7 @@ import { activityEvents } from "@/db/schema/activity";
 import { dealDocuments, payments, dealNumbers } from "@/db/schema/financial";
 import { aktiveRechnung, stornierteRechnungsDokumente } from "./rechnungen";
 import { offenAus } from "@/lib/geld";
+import { anzahlungReferenz, rechnungReferenz } from "@/lib/zahlungsreferenz";
 import { dealEmployees, employees } from "@/db/schema/employees";
 import { workspaceMembers } from "@/db/schema/workspace";
 import { objects, attributes, selectOptions } from "@/db/schema/objects";
@@ -592,14 +593,14 @@ export async function loadContextByToken(
     payment = buildPaymentInstructions({
       method: quotationMethod,
       amountCents: offen.restCent,
-      reference: `Rechnung ${dealNumber}`,
+      reference: rechnungReferenz(dealNumber),
       branding,
     });
   } else if (features.payments && stage === 1 && kva?.depositRequiredCents && kva.depositRequiredCents > 0) {
     payment = buildPaymentInstructions({
       method: quotationMethod,
       amountCents: Math.max(0, kva.depositRequiredCents - paymentsReceivedCents),
-      reference: `Anzahlung ${dealNumber}`,
+      reference: anzahlungReferenz(dealNumber),
       branding,
     });
   }

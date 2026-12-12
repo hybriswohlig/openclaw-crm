@@ -5,6 +5,7 @@
  * Termin-Dialog“. Ohne React, ohne Server-Importe. Keine Gedankenstriche.
  */
 import { PLAN5_FEHLER_TEXT, type KernBefund, type PreisModus } from "@/lib/angebot-wahl";
+import { ADRESSE_RISIKO_TEXT } from "@/lib/kalkulation-p15";
 import { euroText } from "@/lib/anzeige";
 import type { KalkulationsAnsicht, PaketAnsicht, StundenAnsicht } from "@/lib/kalkulations-ansicht";
 import { PAKET_HEBEL_LABEL } from "@/lib/paket-hebel";
@@ -105,18 +106,22 @@ export function kernHinweis(kern: KernBefund | null, darstellung: KalkulationsAn
       knopf: "Wieder einzeln zeigen",
     };
   }
-  if (!kern) return null;
-  if (kern.art === "negativ") return { ton: "rose", text: PLAN5_FEHLER_TEXT.KERN_NEGATIV, aktion: null, knopf: null };
-  if (kern.art === "klein") {
+  if (kern?.art === "negativ") return { ton: "rose", text: PLAN5_FEHLER_TEXT.KERN_NEGATIV, aktion: null, knopf: null };
+  if (kern?.art === "klein") {
     const prozent = Math.round(kern.anteil * 100);
     return {
       ton: "gold",
-      text: `Der erste Posten macht nur ${prozent} % des Preises aus. Die Posten bleiben trotzdem einzeln; zu einem Posten fasst sie nur ein Mensch mit Grund zusammen.`,
+      text: `Der erste Posten macht nur ${prozent} % des Preises aus. Die Posten bleiben einzeln, bis sie jemand mit Grund zusammenfasst.`,
       aktion: "ein_posten",
-      knopf: "Als ein Posten zeigen",
+      knopf: "Alles als einen Posten zeigen",
     };
   }
-  return null;
+  return {
+    ton: "blau",
+    text: "Der KV zeigt jeden Posten einzeln.",
+    aktion: "ein_posten",
+    knopf: "Alles als einen Posten zeigen",
+  };
 }
 
 /** „7,5 h“ */
@@ -163,10 +168,16 @@ export interface SperrKoerper {
   erwartetPreisCent?: number;
   erwartetPreisHash?: string;
   modusWechselBestaetigt?: true;
-  /** Plan 15: „Preis ohne echte Fahrzeiten“ bestätigt */
+  /** Fehlende Belade- oder Entladeadresse bestätigt. */
   ohneAdresseBestaetigt?: true;
+  /** Grund dieser Bestätigung, gespeichert an Version und KV. */
+  adresseRisikoGrund?: string;
   /** Plan 16: Annahme des alten Angebots aufheben (Admin, nach Rückfrage) */
   annahmeAufhebenBestaetigt?: true;
+  /** Team-Vorgabe und gerechnete Größe weichen ab. */
+  teamAbweichungBestaetigt?: true;
+  /** Ort oder PLZ bekannt, Straße nicht. Ein Klick. */
+  ortStreckeBestaetigt?: true;
 }
 
 /**
@@ -177,14 +188,19 @@ export interface SperrKoerper {
  */
 export function sperrKoerper(
   ansicht: Pick<KalkulationsAnsicht, "kv" | "preis" | "preisHash">,
-  opts: { modusWechselBestaetigt?: boolean; ohneAdresseBestaetigt?: boolean; annahmeAufhebenBestaetigt?: boolean } = {}
+  opts: { modusWechselBestaetigt?: boolean; ohneAdresseBestaetigt?: boolean; annahmeAufhebenBestaetigt?: boolean; teamAbweichungBestaetigt?: boolean; ortStreckeBestaetigt?: boolean } = {}
 ): SperrKoerper {
   const koerper: SperrKoerper = { bestaetigtSpanne: ansicht.kv?.obergrenze ?? false };
   if (ansicht.preisHash) koerper.erwartetPreisHash = ansicht.preisHash;
   else koerper.erwartetPreisCent = ansicht.kv?.summeCent ?? ansicht.preis.gerundetCent ?? 0;
   if (opts.modusWechselBestaetigt) koerper.modusWechselBestaetigt = true;
-  if (opts.ohneAdresseBestaetigt) koerper.ohneAdresseBestaetigt = true;
+  if (opts.ohneAdresseBestaetigt) {
+    koerper.ohneAdresseBestaetigt = true;
+    koerper.adresseRisikoGrund = ADRESSE_RISIKO_TEXT;
+  }
+  if (opts.ortStreckeBestaetigt) koerper.ortStreckeBestaetigt = true;
   if (opts.annahmeAufhebenBestaetigt) koerper.annahmeAufhebenBestaetigt = true;
+  if (opts.teamAbweichungBestaetigt) koerper.teamAbweichungBestaetigt = true;
   return koerper;
 }
 
@@ -196,6 +212,8 @@ export type SperrAusgang =
   | { art: "moduswechsel"; meldung: string }
   /** Plan 15: Belade- oder Entladeadresse fehlt: nachfragen, dann mit `ohneAdresseBestaetigt`. */
   | { art: "adresse_fehlt"; meldung: string }
+  /** Team-Vorgabe und gerechnete Größe weichen ab. */
+  | { art: "team_abweichung"; meldung: string }
   /** Plan 16: Kunde hat angenommen; die Änderung braucht die Rückfrage „Annahme aufheben“. */
   | { art: "angenommen"; meldung: string }
   | { art: "fehler"; meldung: string };
@@ -205,7 +223,8 @@ export function sperrAusgang(antwort: ApiAntwort<unknown>): SperrAusgang {
   if (antwort.ok) return { art: "ok" };
   if (antwort.status === 409 && antwort.code === "PREIS_GEAENDERT") return { art: "preis_geaendert", meldung: antwort.message };
   if (antwort.status === 409 && antwort.code === "MODUSWECHSEL") return { art: "moduswechsel", meldung: antwort.message };
-  if (antwort.status === 409 && antwort.code === "ADRESSE_FEHLT") return { art: "adresse_fehlt", meldung: antwort.message };
+  if (antwort.status === 409 && (antwort.code === "ADRESSE_FEHLT" || antwort.code === "ORT_STRECKE")) return { art: "adresse_fehlt", meldung: antwort.message };
+  if (antwort.status === 409 && antwort.code === "TEAM_ABWEICHUNG") return { art: "team_abweichung", meldung: antwort.message };
   if (antwort.status === 409 && antwort.code === "KVA_ACCEPTED") return { art: "angenommen", meldung: antwort.message };
   return { art: "fehler", meldung: antwort.message };
 }
@@ -213,13 +232,21 @@ export function sperrAusgang(antwort: ApiAntwort<unknown>): SperrAusgang {
 /** Zustand des Knopfs „Tagespreise im Termin-Dialog“ (Entscheidung 5b-15). */
 export function tagespreiseKnopf(
   schalter: KalkulationsAnsicht["schalter"],
-  version: Pick<KalkulationsAnsicht["version"], "preisModus">
-): { aktiv: boolean; hinweis: string | null } {
-  if (!schalter.tagespreise) {
-    return { aktiv: false, hinweis: "Tagespreise sind für diese Firma aus. Einschalten unter Einstellungen, Kundenportal." };
+  version: Pick<KalkulationsAnsicht["version"], "preisModus">,
+  opts?: { firmaFehlt?: boolean }
+): { aktiv: boolean; hinweis: string | null; firmaFehlt: boolean } {
+  if (!schalter.tagespreise && opts?.firmaFehlt) {
+    return {
+      aktiv: false,
+      firmaFehlt: true,
+      hinweis: "Dieser Deal hat keine Betriebsfirma. Tagespreise und Pakete bleiben aus, bis eine Firma gesetzt ist.",
+    };
   }
-  if (version.preisModus === "stunden") return { aktiv: false, hinweis: "Beim Stunden-KV gibt es keine Tagespreise." };
-  return { aktiv: true, hinweis: null };
+  if (!schalter.tagespreise) {
+    return { aktiv: false, firmaFehlt: false, hinweis: "Tagespreise sind für diese Firma aus. Einschalten unter Einstellungen, Kundenportal." };
+  }
+  if (version.preisModus === "stunden") return { aktiv: false, firmaFehlt: false, hinweis: "Beim Stunden-KV gibt es keine Tagespreise." };
+  return { aktiv: true, firmaFehlt: false, hinweis: null };
 }
 
 /** Preismodus als Wort. */

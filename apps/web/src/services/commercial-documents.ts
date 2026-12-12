@@ -30,7 +30,10 @@ import {
   quotationPackageOptions,
 } from "@/db/schema/customer-portal";
 import { dealCalculationVersions } from "@/db/schema/deal-calculation-versions";
+import { quotations } from "@/db/schema/quotations";
 import { parseDokumentEmpfaenger, vertretenDurchZeile } from "@/lib/dokument-empfaenger";
+import { ADRESSE_FOLGT, ADRESSE_RISIKO_TEXT } from "@/lib/kalkulation-p15";
+import { kvDruckAdresse } from "@/lib/ortsstrecke";
 import {
   standardWahl,
   wahlPreis,
@@ -123,6 +126,14 @@ function addressLine(value: unknown): string | undefined {
   const formatted = formatLocation(value);
   if (!formatted || formatted === "—") return undefined;
   return formatted;
+}
+
+/** KV: fehlende Belade- oder Entladeadresse als „Adresse folgt“, nie als erfundene Straße. */
+function kvAdresse(kind: DocKind, adresse: string | undefined, noetig: boolean): string | undefined {
+  const druck = kvDruckAdresse(adresse);
+  if (druck && druck !== ADRESSE_FOLGT) return druck;
+  if (kind === "KV" && noetig) return ADRESSE_FOLGT;
+  return undefined;
 }
 
 function isoDay(value: unknown): string | undefined {
@@ -735,8 +746,12 @@ async function ladeModellMitVersion(input: {
         customerCompany,
         customerEmail: email ?? undefined,
         customerAddress,
-        fromAddress: addressLine(deal.values.move_from_address),
-        toAddress: addressLine(deal.values.move_to_address),
+        fromAddress: kvAdresse(kind, addressLine(deal.values.move_from_address), true),
+        toAddress: kvAdresse(
+          kind,
+          addressLine(deal.values.move_to_address),
+          quotation.serviceType !== "clearance" && quotation.serviceType !== "kitchen_installation"
+        ),
         serviceDate: isoDay(deal.values.move_date),
         documentDate: berlinToday(input.now),
         givenName: nameAufDokument ? nameAufDokument.split(/\s+/)[0] : customer.vorname,
@@ -877,6 +892,9 @@ export async function storeCommercialDocument(input: {
   kind: DocKind;
   copy?: DocumentCopy;
   notifyCustomer?: boolean;
+  /** KV: fehlende Belade- oder Entladeadresse nur mit diesem Flag und einem Grund. */
+  allowMissingAddress?: boolean;
+  adresseRisikoGrund?: string | null;
   /** Kept when present. Otherwise an RE is due on the invoice day. */
   dueDate?: string | null;
   updatedBy?: string | null;
@@ -938,6 +956,9 @@ async function storeKvCrm(input: {
   now?: Date;
   pruefeVersion?: (calculationVersionId: string | null) => void | Promise<void>;
   kvEditor?: KvEditorHaken;
+  durchAgent?: boolean;
+  allowMissingAddress?: boolean;
+  adresseRisikoGrund?: string | null;
 }) {
   const haken: KvEditorHaken = input.kvEditor ?? kvEditorHaken;
   const { quelle } = await haken.kvEditorBeimNeuenKv(input.workspaceId, input.dealRecordId);
@@ -953,6 +974,24 @@ async function storeKvCrm(input: {
     },
   });
   if (input.pruefeVersion) await input.pruefeVersion(rendered.calculationVersionId);
+  const routeOffen =
+    rendered.model.fromAddress === ADRESSE_FOLGT ||
+    (rendered.model.serviceKind !== "clearance" &&
+      rendered.model.serviceKind !== "kitchen" &&
+      rendered.model.toAddress === ADRESSE_FOLGT);
+  const risikoGrund = typeof input.adresseRisikoGrund === "string" ? input.adresseRisikoGrund.trim() : "";
+  if (input.durchAgent && routeOffen && (input.allowMissingAddress !== true || risikoGrund.length < 3)) {
+    throw new CommercialDocumentError(ADRESSE_RISIKO_TEXT, 409, "ADRESSE_FEHLT");
+  }
+  const adresseRisiko =
+    routeOffen && input.allowMissingAddress === true && risikoGrund.length >= 3
+      ? {
+          userId: input.updatedBy ?? null,
+          quelle: input.durchAgent ? ("agent" as const) : ("mensch" as const),
+          zeit: (input.now ?? new Date()).toISOString(),
+          grund: risikoGrund,
+        }
+      : null;
 
   const fileName = `${rendered.model.fileStem}-${crypto.randomUUID().slice(0, 8)}.pdf`;
   const fileContent = Buffer.from(rendered.pdf).toString("base64");
@@ -965,6 +1004,19 @@ async function storeKvCrm(input: {
     }
     const push = await pushDazwischen(tx, input.workspaceId, input.dealRecordId, quelle?.id ?? null);
     if (push) throw new CommercialDocumentError(kvVerworfenPushText(push.nummer), 409, "AKTUELL_GEAENDERT");
+    if (adresseRisiko) {
+      const [angebot] = await tx
+        .select({ id: quotations.id, documentDetails: quotations.documentDetails })
+        .from(quotations)
+        .where(eq(quotations.dealRecordId, input.dealRecordId))
+        .limit(1);
+      if (angebot) {
+        await tx
+          .update(quotations)
+          .set({ documentDetails: { ...(angebot.documentDetails ?? {}), adresseRisiko } })
+          .where(eq(quotations.id, angebot.id));
+      }
+    }
     const doc = await createDealDocument(
       {
         workspaceId: input.workspaceId,
