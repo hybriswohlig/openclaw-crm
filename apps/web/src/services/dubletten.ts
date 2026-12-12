@@ -61,12 +61,28 @@ export async function umbuchungDubletten(
   return rows.map((r) => r.id);
 }
 
-/** Gleiche Ausgabe (Firma, Betrag, Datum, Geldort, Kategorie, Auftrag oder keiner): ids der Treffer. */
+/**
+ * Gleiche Ausgabe (Firma, Betrag, Datum, Geldort, Kategorie, Auftrag oder
+ * keiner, dieselbe Aufteilung auf Aufträge oder keine): ids der Treffer.
+ * Stornierte Ausgaben und Storno-Zeilen (P1b, `storno_von_expense_id`) zählen
+ * nicht. `anteilDealIds`: Aufträge einer geteilten Ausgabe; leer oder fehlend
+ * heißt ohne Aufteilung.
+ */
 export async function ausgabeDubletten(
   ws: string,
-  e: { firmaId: string | null; betragCents: number; datum: string; geldortId: string; kategorie: string; dealId: string | null },
+  e: {
+    firmaId: string | null;
+    betragCents: number;
+    datum: string;
+    geldortId: string;
+    kategorie: string;
+    dealId: string | null;
+    anteilDealIds?: readonly string[] | null;
+  },
   ex: DbExecutor = db
 ): Promise<string[]> {
+  const anteile = [...new Set(e.anteilDealIds ?? [])].sort();
+  const liste = anteile.length > 0 ? sql`ARRAY[${sql.join(anteile.map((id) => sql`${id}::text`), sql`, `)}]::text[]` : sql`'{}'::text[]`;
   const rows = await ex
     .select({ id: expenses.id })
     .from(expenses)
@@ -78,7 +94,39 @@ export async function ausgabeDubletten(
         eq(expenses.geldortId, e.geldortId),
         eq(expenses.category, e.kategorie as typeof expenses.$inferSelect.category),
         sql`${expenses.dealRecordId} IS NOT DISTINCT FROM ${e.dealId}`,
-        sql`${expenses.operatingCompanyId} IS NOT DISTINCT FROM ${e.firmaId}`
+        sql`${expenses.operatingCompanyId} IS NOT DISTINCT FROM ${e.firmaId}`,
+        isNull(expenses.stornoVonExpenseId),
+        sql`NOT EXISTS (SELECT 1 FROM expenses s WHERE s.storno_von_expense_id = ${expenses.id})`,
+        sql`coalesce((SELECT array_agg(a.deal_record_id::text ORDER BY a.deal_record_id::text) FROM expense_allocations a WHERE a.expense_id = ${expenses.id}), '{}'::text[]) = ${liste}`
+      )
+    );
+  return rows.map((r) => r.id);
+}
+
+/**
+ * Gleiche freie Kontobuchung (P1b: Lohn ohne Auftrag, Sachbezug, Erstattung)
+ * derselben Person am selben Tag: Firma, Art, Herkunft, Betrag und Auftrag
+ * (oder keiner), nicht storniert. ids der Treffer.
+ */
+export async function kontoDubletten(
+  ws: string,
+  e: { employeeId: string; firmaId: string; kind: "earning" | "in_kind" | "reimbursement"; quelle: "lohn" | "sachbezug" | "auslage"; betragCents: number; datum: string; dealId: string | null },
+  ex: DbExecutor = db
+): Promise<string[]> {
+  const rows = await ex
+    .select({ id: employeeLedger.id })
+    .from(employeeLedger)
+    .where(
+      and(
+        eq(employeeLedger.workspaceId, ws),
+        eq(employeeLedger.employeeId, e.employeeId),
+        eq(employeeLedger.operatingCompanyId, e.firmaId),
+        eq(employeeLedger.kind, e.kind),
+        eq(employeeLedger.quelle, e.quelle),
+        isNull(employeeLedger.storniertVonId),
+        eq(employeeLedger.date, e.datum),
+        eq(employeeLedger.amount, centZuDezimal(e.betragCents)),
+        sql`${employeeLedger.dealRecordId} IS NOT DISTINCT FROM ${e.dealId}`
       )
     );
   return rows.map((r) => r.id);
@@ -91,7 +139,8 @@ export async function ausgabeDubletten(
  * mit den Wegen der Oberfläche (eine Zeilensperre am Geldort könnte gegen den
  * Belegnummer-Zähler einer gleichzeitigen Ausgabe verklemmen). Zwei gleiche
  * Aufrufe laufen so nacheinander, und der zweite findet die Buchung des ersten.
- * Auszahlungen nutzen statt dessen die Zuordnungssperre je Person und Firma.
+ * Auszahlungen und freie Kontobuchungen nutzen statt dessen die
+ * Zuordnungssperre je Person und Firma.
  */
 export async function dublettenSperren(tx: DbExecutor, ws: string, art: "umbuchung" | "ausgabe", geldortIds: (string | null)[]): Promise<void> {
   for (const id of [...new Set(geldortIds.filter((x): x is string => !!x))].sort()) {

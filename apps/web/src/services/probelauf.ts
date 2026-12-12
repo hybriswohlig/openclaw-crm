@@ -78,7 +78,9 @@ export interface GeschriebeneZeilen {
   mitarbeiterkonto: GeschriebeneKontoZeile[];
   zuordnungen: GeschriebeneZuordnung[];
   umbuchungen: { id: string; neu: boolean; datum: string; betragCents: number; vonGeldortId: string | null; nachGeldortId: string | null; art: string; notiz: string | null; storniertVonId: string | null }[];
-  ausgaben: { id: string; neu: boolean; datum: string; betragCents: number; kategorie: string; dealId: string | null; firmaId: string | null; zahlendeFirmaId: string | null; geldortId: string | null; beschreibung: string | null; belegnummer: string | null }[];
+  ausgaben: { id: string; neu: boolean; datum: string; betragCents: number; kategorie: string; dealId: string | null; firmaId: string | null; zahlendeFirmaId: string | null; geldortId: string | null; beschreibung: string | null; belegnummer: string | null; stornoVonId: string | null }[];
+  /** Anteile geteilter Ausgaben (P1b, `expense_allocations`). */
+  anteile: { id: string; neu: boolean; ausgabeId: string; dealId: string; betragCents: number }[];
   zeiten: { id: string; neu: boolean; dealId: string | null; employeeId: string; datum: string; startAt: string; endAt: string | null; pauseMinuten: number }[];
   geldorte: { id: string; neu: boolean; name: string; startbestandCents: number; startDatum: string; aktiv: boolean }[];
   team: { dealId: string; employeeId: string; istGefahren: boolean; lohnartOverride: string | null; pauschaleOverrideCents: number | null }[];
@@ -98,7 +100,7 @@ const cent = (betrag: string): number => Math.round(Number(betrag) * 100);
  * Forderungen.
  */
 export async function geschriebeneZeilen(tx: DbExecutor, ws: string): Promise<GeschriebeneZeilen> {
-  const [konto, zuo, umb, ausg, zeit, orte, team] = await Promise.all([
+  const [konto, zuo, umb, ausg, ant, zeit, orte, team] = await Promise.all([
     tx.execute(sql`
       SELECT l.id, ${NEU("l")}, l.employee_id, e.name AS employee_name, l.date::text AS datum, l.kind::text AS kind, l.quelle,
         l.amount::text AS amount, l.operating_company_id, l.deal_record_id, l.geldort_id, l.description, l.notes,
@@ -114,8 +116,11 @@ export async function geschriebeneZeilen(tx: DbExecutor, ws: string): Promise<Ge
       FROM geld_umbuchungen u WHERE u.workspace_id = ${ws} AND ${EIGENE("u")} ORDER BY u.created_at, u.id`),
     tx.execute(sql`
       SELECT x.id, ${NEU("x")}, x.date::text AS datum, x.amount::text AS amount, x.category::text AS kategorie, x.deal_record_id,
-        x.operating_company_id, x.paying_operating_company_id, x.geldort_id, x.description, x.receipt_number
+        x.operating_company_id, x.paying_operating_company_id, x.geldort_id, x.description, x.receipt_number, x.storno_von_expense_id
       FROM expenses x WHERE x.workspace_id = ${ws} AND ${EIGENE("x")} ORDER BY x.created_at, x.id`),
+    tx.execute(sql`
+      SELECT a.id, ${NEU("a")}, a.expense_id, a.deal_record_id, a.betrag_cents
+      FROM expense_allocations a WHERE a.workspace_id = ${ws} AND ${EIGENE("a")} ORDER BY a.created_at, a.id`),
     tx.execute(sql`
       SELECT t.id, ${NEU("t")}, t.deal_record_id, t.employee_id, t.date::text AS datum, t.start_at, t.end_at, t.break_minutes
       FROM employee_time_entries t WHERE t.workspace_id = ${ws} AND ${EIGENE("t")} ORDER BY t.created_at, t.id`),
@@ -178,6 +183,14 @@ export async function geschriebeneZeilen(tx: DbExecutor, ws: string): Promise<Ge
       geldortId: (r.geldort_id as string | null) ?? null,
       beschreibung: (r.description as string | null) ?? null,
       belegnummer: (r.receipt_number as string | null) ?? null,
+      stornoVonId: (r.storno_von_expense_id as string | null) ?? null,
+    })),
+    anteile: zeilen<Record<string, unknown>>(ant).map((r) => ({
+      id: String(r.id),
+      neu: r.neu === true,
+      ausgabeId: String(r.expense_id),
+      dealId: String(r.deal_record_id),
+      betragCents: Number(r.betrag_cents),
     })),
     zeiten: zeilen<Record<string, unknown>>(zeit).map((r) => ({
       id: String(r.id),

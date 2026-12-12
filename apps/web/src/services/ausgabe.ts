@@ -107,6 +107,8 @@ export interface AusgabeGebucht {
   id: string;
   belegnummer: string | null;
   anteile: Anteil[];
+  /** Wirksame steuerliche Behandlung (Angabe oder Standard der Kategorie, Bußgeld immer „nicht“). */
+  steuer: ExpenseTaxTreatment;
 }
 
 function istDatum(s: unknown): s is string {
@@ -219,7 +221,7 @@ export async function ausgabeBuchen(ws: string, e: AusgabeBuchenEingabe, _userId
       );
       await gegenprobeEinerAusgabe(tx, ws, zeile.id);
     }
-    return { id: zeile.id, belegnummer, anteile };
+    return { id: zeile.id, belegnummer, anteile, steuer };
   };
   return ex ? lauf(ex) : db.transaction((tx) => lauf(tx));
 }
@@ -442,6 +444,14 @@ export async function ausgabeLesen(ws: string, id: string): Promise<AusgabeAnsic
   const rows = await db.select().from(expenses).where(and(eq(expenses.id, id), eq(expenses.workspaceId, ws))).limit(1);
   const [a] = await ansichten(ws, rows);
   return a ?? null;
+}
+
+/** Mehrere Ausgaben mit Anteilen und Auftragsnamen (etwa für die Bewegungen der Claude-Werkzeuge), nur dieser Workspace. */
+export async function ausgabenLesen(ws: string, ids: readonly string[]): Promise<Map<string, AusgabeAnsicht>> {
+  const einzig = [...new Set(ids)];
+  if (einzig.length === 0) return new Map();
+  const rows = await db.select().from(expenses).where(and(eq(expenses.workspaceId, ws), inArray(expenses.id, einzig)));
+  return new Map((await ansichten(ws, rows)).map((a) => [a.id, a]));
 }
 
 export interface AuftragsAusgabeZeile {
