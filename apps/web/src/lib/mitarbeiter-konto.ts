@@ -44,6 +44,8 @@ export interface KontoZeile {
   freiStornierbar?: boolean;
   /** Rechenbasis einer Lohnzeile (Stunden und Satz oder Pauschale), sonst null (P1b, für die Abrechnung). */
   basis?: LohnBasis | null;
+  /** Auslage mit Beleg aus dem Portal: das Storno nimmt die Ausgabe am Auftrag mit zurück (Lohn P2). */
+  mitAusgabe?: boolean;
 }
 
 export interface KontoSaldo {
@@ -178,6 +180,7 @@ export function kontoZeileAus(r: KontoRoh): KontoZeile {
     storniert,
     gegenzeile: quelle === "korrektur" || gespeichertCents < 0,
     basis: r.basis ?? null,
+    mitAusgabe: quelle === "auslage" && !!r.hatAusgabe,
     freiStornierbar: kontoZeileStornierbar({
       quelle: r.quelle,
       kind: r.kind,

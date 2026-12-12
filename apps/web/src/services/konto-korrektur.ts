@@ -8,11 +8,12 @@
  *   kleineren Betrag; es fließt kein Geld aus einem Geldort.
  * - Auszahlung, Vorschuss: nur `auszahlungStornieren` (eine falsche Auszahlung
  *   wird storniert und neu gebucht).
- * - Sachbezug, Erstattung (Auslage ohne Ausgabe) und Lohn ohne Auftrag
- *   stornieren: `kontoBuchungStornieren` (P1b, `konto-storno.ts`). Sachbezug
- *   und Erstattung lassen sich nur stornieren; Lohn ohne Auftrag korrigiert
- *   `lohnKorrigieren` wie jeden Lohn.
- * - Alles andere (Gegenzeilen, Altzeilen ohne Herkunft, Auslage mit Ausgabe): abgelehnt.
+ * - Sachbezug, Erstattung (auch die Auslage mit Beleg aus dem Portal, deren
+ *   Ausgabe am Auftrag dabei mit storniert wird, Lohn P2) und Lohn ohne
+ *   Auftrag stornieren: `kontoBuchungStornieren` (P1b, `konto-storno.ts`).
+ *   Sachbezug und Erstattung lassen sich nur stornieren; Lohn ohne Auftrag
+ *   korrigiert `lohnKorrigieren` wie jeden Lohn.
+ * - Alles andere (Gegenzeilen, Altzeilen ohne Herkunft): abgelehnt.
  */
 import { and, eq } from "drizzle-orm";
 import { db } from "@/db";

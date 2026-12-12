@@ -18,8 +18,8 @@ import type { KontoZeile } from "@/lib/mitarbeiter-konto";
 import { kontoStornoText } from "./konto-buchen-logik";
 
 /**
- * Rückfrage „Stornieren“ für Sachbezug, Erstattung und Lohn ohne Auftrag im
- * Konto (Fixwelle 1), wie die Storno-Rückfragen von P1a: optionaler Grund,
+ * Rückfrage „Stornieren“ für Sachbezug, Erstattung (Auslage mit Beleg samt
+ * Ausgabe, Lohn P2) und Lohn ohne Auftrag im Konto (Fixwelle 1), wie die Storno-Rückfragen von P1a: optionaler Grund,
  * Sperre gegen Doppelklick, 404 und 409 als Toast mit Neuladen, andere Fehler
  * bleiben im Dialog.
  */

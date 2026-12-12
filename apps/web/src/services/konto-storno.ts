@@ -1,7 +1,7 @@
 /**
  * Storno der freien Buchungen im Mitarbeiterkonto (Lohn P1b, Fixwelle 1):
- * Sachbezug, Erstattung (Auslage ohne Ausgabe) und Lohn ohne Auftrag. Immer
- * als Gegenbuchung, nie löschen.
+ * Sachbezug, Erstattung (mit oder ohne Ausgabe, Lohn P2) und Lohn ohne
+ * Auftrag. Immer als Gegenbuchung, nie löschen.
  *
  * - Sachbezug (`in_kind`, `quelle` sachbezug) begleicht Forderungen wie eine
  *   Auszahlung: Gegenzeile, seine Zuordnungen fallen weg, die Forderungen

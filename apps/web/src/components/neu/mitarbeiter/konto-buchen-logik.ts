@@ -34,9 +34,13 @@ export function stundenZuMinuten(eingabe: string): number | null {
 }
 
 /** Rückfrage vor dem Storno einer freien Kontobuchung (Fixwelle 1). */
-export function kontoStornoText(z: { text: string; betragCents: number; datum: string }, euro: (cent: number) => string): string {
+export function kontoStornoText(
+  z: { text: string; betragCents: number; datum: string; mitAusgabe?: boolean },
+  euro: (cent: number) => string,
+): string {
   const [j, m, d] = z.datum.slice(0, 10).split("-");
-  return `${z.text} über ${euro(Math.abs(z.betragCents))} vom ${d}.${m}.${j} wird mit einer Gegenbuchung zurückgenommen. Beide Zeilen bleiben im Konto sichtbar, Zuordnungen zu Auszahlungen werden neu verteilt.`;
+  const ausgabe = z.mitAusgabe ? " Die Ausgabe am Auftrag wird mit zurückgenommen." : "";
+  return `${z.text} über ${euro(Math.abs(z.betragCents))} vom ${d}.${m}.${j} wird mit einer Gegenbuchung zurückgenommen.${ausgabe} Beide Zeilen bleiben im Konto sichtbar, Zuordnungen zu Auszahlungen werden neu verteilt.`;
 }
 
 /** „7,5 h × 20,00 € = 150,00 €“ beim Lohn nach Stunden (Fixwelle 1, K8); null bei leeren oder ungültigen Stunden. */
