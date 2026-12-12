@@ -12,6 +12,7 @@
  * anlegen würden. Vor dem Start der Lohnabrechnung (`featureStart` null)
  * lehnen sie ab. Beträge immer in ganzen Cent.
  */
+import { KEIN_GELD_ZUGRIFF_TEXT, NUR_LESEN_GELD_TEXT } from "@/lib/api-key-scopes";
 import { berlinDateString } from "@/lib/berlin-date";
 import { ANTEIL_FEHLER_TEXT, anteileGleichmaessig, type Anteil } from "@/lib/ausgabe-anteile";
 import { EXPENSE_CATEGORIES, type ExpenseTaxTreatment } from "@/lib/expense-categories";
@@ -106,9 +107,8 @@ export interface GeldZugriff {
   readOnly: boolean;
 }
 
-export const KEIN_GELD_ZUGRIFF_TEXT =
-  "Dieser API-Schlüssel darf Lohn und Geld nicht sehen. Dafür braucht es einen eigenen Schlüssel mit „Lohn und Geld“ (Einstellungen › API-Schlüssel).";
-export const NUR_LESEN_TEXT = "Dieser API-Schlüssel darf Lohn und Geld nur lesen, nicht buchen.";
+export { KEIN_GELD_ZUGRIFF_TEXT };
+export const NUR_LESEN_TEXT = NUR_LESEN_GELD_TEXT;
 
 /** Darf ein Werkzeug angeboten werden? Lesende mit Scope, schreibende nur mit Scope und Schreibrecht. */
 export function geldWerkzeugErlaubt(name: GeldWerkzeug, z: GeldZugriff): boolean {

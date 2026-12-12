@@ -7,7 +7,10 @@ import { eq, and, isNull } from "drizzle-orm";
 import { createHash } from "crypto";
 import {
   API_KEY_GELD_SCOPE,
+  KEIN_GELD_ZUGRIFF_TEXT,
+  NUR_LESEN_GELD_TEXT,
   hasApiKeyScope,
+  isGeldApiPath,
   isReadOnlyApiKeyScopes,
   isSafeHttpMethod,
 } from "@/lib/api-key-scopes";
@@ -196,6 +199,19 @@ async function getApiKeyAuthContext(
 
   const readOnly = isReadOnlyApiKeyScopes(key.scopes);
   const method = (req.method || "GET").toUpperCase();
+  const geld = hasApiKeyScope(key.scopes, API_KEY_GELD_SCOPE);
+  // Lohn und Geld (Abschlussreview W2): unter /api/v1/geld nur mit Scope „geld“,
+  // Nur-Lese-Schlüssel dort nur lesend. Die Route gibt die Ablehnung über `unauthorized(req)` weiter.
+  if (isGeldApiPath(req.nextUrl?.pathname ?? "")) {
+    if (!geld) {
+      rememberApiKeyScopeDenial(req, forbidden(KEIN_GELD_ZUGRIFF_TEXT));
+      return null;
+    }
+    if (readOnly && !isSafeHttpMethod(method)) {
+      rememberApiKeyScopeDenial(req, forbidden(NUR_LESEN_GELD_TEXT));
+      return null;
+    }
+  }
   // /api/mcp is POST for every tool, including reads. Mutating tools are
   // rejected in the MCP dispatcher; blocking the route would also block reads.
   if (readOnly && !isSafeHttpMethod(method) && !isMcpEndpoint(req)) {
@@ -246,7 +262,7 @@ async function getApiKeyAuthContext(
     authMethod: "api_key",
     apiKeyAccess: readOnly ? "read" : "full",
     apiKeyId: key.id,
-    apiKeyGeld: hasApiKeyScope(key.scopes, API_KEY_GELD_SCOPE),
+    apiKeyGeld: geld,
   };
 }
 

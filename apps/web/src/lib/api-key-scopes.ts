@@ -50,6 +50,21 @@ export const API_KEY_READ_SCOPES = ["read"] as const;
  */
 export const API_KEY_GELD_SCOPE = "geld";
 
+/** Ablehnung ohne Scope „geld“ (MCP-Werkzeuge und Routen unter /api/v1/geld). */
+export const KEIN_GELD_ZUGRIFF_TEXT =
+  "Dieser API-Schlüssel darf Lohn und Geld nicht sehen. Dafür braucht es einen eigenen Schlüssel mit „Lohn und Geld“ (Einstellungen › API-Schlüssel).";
+/** Ablehnung für Nur-Lese-Schlüssel mit Scope „geld“, wenn sie buchen wollen. */
+export const NUR_LESEN_GELD_TEXT = "Dieser API-Schlüssel darf Lohn und Geld nur lesen, nicht buchen.";
+
+/**
+ * Pfade, die nur Schlüssel mit Scope „geld“ erreichen (Abschlussreview W2):
+ * alles unter /api/v1/geld. Die alten Ausgabe- und Firmenbuchungs-Routen
+ * bewusst nicht (bestehende Agenten könnten sie nutzen).
+ */
+export function isGeldApiPath(pathname: string): boolean {
+  return pathname === "/api/v1/geld" || pathname.startsWith("/api/v1/geld/");
+}
+
 const SAFE_HTTP_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 
 export function isSafeHttpMethod(method: string | null | undefined): boolean {
