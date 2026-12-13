@@ -42,6 +42,160 @@ function methoden(text: string): string[] {
 const DATEIEN = routeDateien(V1);
 const PFADE = new Map(DATEIEN.map((d) => [pfadVonDatei(d), d]));
 
+/** Dateien, die API-Schlüssel annehmen (alle anderen haben eine eigene Anmeldung). */
+const API_SCHLUESSEL_MOEGLICH = /getAuthContext\(|einsatzVorlauf\(|menschMitDeal\(|kvRoute\(|schreibRoute\(/;
+/** Ein Handler, der jeden API-Schlüssel abweist. */
+const NUR_MENSCHEN =
+  /authMethod\s*===\s*"api_key"|authMethod\s*!==\s*"cookie"|einsatzVorlauf\(|menschMitDeal\(|kvRoute\(|nurMenschVerwaltetSchluessel\(/;
+/** Geld-, Lohn- und Kontotabellen sowie Lohnspalten. */
+const GELD_TABELLEN = [
+  "payments", "expenses", "expenseAllocations", "employeeTransactions", "privateTransactions", "geldorte",
+  "geldUmbuchungen", "ledgerZuordnungen", "lohnEinstellungen", "geldImportZeilen", "ausgabeVorlagen",
+  "ausgabeVorlagenUebersprungen", "employeeLedger", "employeeTimeEntries",
+];
+const SRC = path.join(__dirname, "..");
+
+function aufloesen(von: string, spec: string): string | null {
+  let basis: string;
+  if (spec.startsWith("@/")) basis = path.join(SRC, spec.slice(2));
+  else if (spec.startsWith(".")) basis = path.resolve(path.dirname(von), spec);
+  else return null;
+  for (const k of [basis + ".ts", basis + ".tsx", path.join(basis, "index.ts")]) {
+    try {
+      if (statSync(k).isFile()) return k;
+    } catch {
+      // weiter
+    }
+  }
+  return null;
+}
+
+/** Lokale Importe (ohne `import type`). */
+function importe(datei: string): string[] {
+  const text = readFileSync(datei, "utf8");
+  const out: string[] = [];
+  for (const m of text.matchAll(/import\s+(?!type\b)[^;]*?from\s+"([^"]+)"/g)) {
+    const ziel = aufloesen(datei, m[1]);
+    if (ziel) out.push(ziel);
+  }
+  for (const m of text.matchAll(/import\(\s*"([^"]+)"\s*\)/g)) {
+    const ziel = aufloesen(datei, m[1]);
+    if (ziel) out.push(ziel);
+  }
+  return out;
+}
+
+const TABELLEN = GELD_TABELLEN.join("|");
+/** Schreibt in eine Geld-, Lohn- oder Kontotabelle. */
+const SCHREIBT_GELD = new RegExp(`\\.(insert|update|delete)\\(\\s*(${TABELLEN})\\s*\\)`);
+/** Liest Zeilen je Person (Konto, Privates, Zeiten). */
+const LIEST_JE_PERSON = /\.from\(\s*(employeeLedger|privateTransactions|employeeTimeEntries|employeeTransactions|ledgerZuordnungen)\s*\)/;
+/** Schreibt Personen oder Team und kennt dabei Lohnspalten (Sätze, Lohnart, Pauschale, Override, Minuten). */
+const SCHREIBT_PERSON = /\.(insert|update)\(\s*(employees|dealEmployees)\s*\)/;
+const LOHN_FELDER_IM_TEXT =
+  /\b(rateWorkCents|rateDriveCents|pauschaleCents|lohnartOverride|pauschaleOverrideCents|istGefahren|plannedWorkMinutes|plannedDriveMinutes)\b/;
+
+/** Fasst die Datei selbst Geld, Lohn oder Konto an (schreibend, oder lesend je Person)? */
+function fasstGeldAn(datei: string): boolean {
+  const text = readFileSync(datei, "utf8");
+  if (SCHREIBT_GELD.test(text) || LIEST_JE_PERSON.test(text)) return true;
+  return SCHREIBT_PERSON.test(text) && LOHN_FELDER_IM_TEXT.test(text);
+}
+
+const RELEVANZ = new Map<string, boolean>();
+/**
+ * Route selbst und die Dienste, die sie importiert (eine Ebene tief, ohne die
+ * Datenbank-Schicht). Zwei Ebenen treffen über Sammeldienste fast jede Route;
+ * die bekannten tieferen Wege stehen in `TIEFE_GELDWEGE`.
+ */
+function geldRelevant(route: string): boolean {
+  const cached = RELEVANZ.get(route);
+  if (cached !== undefined) return cached;
+  const ohneSchema = (d: string) => !d.includes(`${path.sep}db${path.sep}`);
+  const ergebnis = [route, ...importe(route).filter(ohneSchema)].some(fasstGeldAn);
+  RELEVANZ.set(route, ergebnis);
+  return ergebnis;
+}
+
+/**
+ * Wege, die erst tiefer als eine Ebene Geld oder Lohn bewegen und die der
+ * Wächter darum ausdrücklich prüft (Methode und Pfadmuster).
+ */
+const TIEFE_GELDWEGE = [
+  // Stufe „Durchgeführt“: updateRecord → nachStatuswechsel → markiereDurchgefuehrt → lohnFuerAuftragBuchen.
+  "PATCH /api/v1/objects/[id]/records/[id]",
+];
+
+/** Lokale Hilfsfunktionen der Datei, die jeden API-Schlüssel abweisen (z. B. `vorlauf` in payments/[id]). */
+function menschenHelfer(text: string): string[] {
+  const namen: string[] = [];
+  const defs = [...text.matchAll(/(?:^|\n)(?:async\s+)?function\s+([A-Za-z_]\w*)\s*\(/g)];
+  defs.forEach((m, i) => {
+    const rumpf = text.slice(m.index, i + 1 < defs.length ? defs[i + 1].index : text.length);
+    if (NUR_MENSCHEN.test(rumpf)) namen.push(m[1]);
+  });
+  return namen;
+}
+
+function nurMenschen(rumpf: string, helfer: string[]): boolean {
+  return NUR_MENSCHEN.test(rumpf) || helfer.some((n) => new RegExp(`\\b${n}\\(`).test(rumpf));
+}
+
+/** Exportierte Handler mit ihrem Rumpf (bis zum nächsten Export). */
+function handler(text: string): { methode: string; rumpf: string }[] {
+  const reExport = /export\s*\{([^}]*)\}/.exec(text);
+  if (reExport) {
+    const methoden = [...reExport[1].matchAll(/as\s+(GET|POST|PUT|PATCH|DELETE)\b/g)].map((m) => m[1]);
+    if (methoden.length) return methoden.map((methode) => ({ methode, rumpf: text }));
+  }
+  const treffer = [...text.matchAll(/export\s+(?:async\s+)?function\s+(GET|POST|PUT|PATCH|DELETE)\b|export\s+const\s+(GET|POST|PUT|PATCH|DELETE)\s*=/g)];
+  return treffer.map((m, i) => ({
+    methode: m[1] ?? m[2],
+    rumpf: text.slice(m.index, i + 1 < treffer.length ? treffer[i + 1].index : text.length),
+  }));
+}
+
+function beispielPfad(muster: string): string {
+  return muster.replace(/\[id\]/g, "x1");
+}
+
+/**
+ * Bewusst frei mit Begründung (Methode und Pfadmuster). Jeder Eintrag muss
+ * gebraucht werden, sonst schlägt der Wächter an.
+ */
+const AUSNAHMEN: Record<string, string> = {
+  "GET /api/v1/company-settings/[id]": "Firmeneinstellungen lesen; importiert rechnungen nur für das Stoppen von Erinnerungen.",
+  "GET /api/v1/deals/[id]/deal-number": "Auftragsnummer lesen.",
+  "GET /api/v1/deals/[id]/documents": "Dokumente eines Auftrags auflisten; rechnungen nur für das Hochladen (POST).",
+  "GET /api/v1/deals/[id]/invoices/vorschlag": "Rechnungsvorschlag (Forderung), liest Zeiten nur als Summe für die Rechnung.",
+  "GET /api/v1/deals/[id]/employees": "Teamplanung lesen (Name, Rolle); Stundensatz bewusst offen (C6).",
+  "POST /api/v1/deals/[id]/employees":
+    "Teamplanung: Zuweisung ohne Bestätigung; Lohn zählt nur das bestätigte Team aus der Einsatzplanung (nur Menschen).",
+  "PATCH /api/v1/deals/[id]/employees/[id]": "Teamplanung: nur die Rolle (Helfer oder Leitung), kein Lohnfeld.",
+  "DELETE /api/v1/deals/[id]/employees/[id]":
+    "Teamplanung: wer fährt mit. Entfernt auch eine bestätigte Person (dann kein Lohn beim Abschluss), siehe Bericht.",
+  "GET /api/v1/deals/[id]/expenses": "Allgemeiner Finanz-Leseweg (Ausgaben am Auftrag).",
+  "GET /api/v1/deals/[id]/payments": "Allgemeiner Finanz-Leseweg (crm_list_deal_payments).",
+  "GET /api/v1/deals/[id]/profit": "Gewinn je Auftrag; Kosten je Person ohne Scope weggelassen (W2).",
+  "GET /api/v1/employees": "Liste für Teamplanung (crm_list_employees); Saldo ohne Scope weggelassen, Stundensatz offen (C6).",
+  "POST /api/v1/employees": "Anlegen braucht einen Satz (Pflichtfeld), bleibt deshalb frei; Antwort ohne Lohnfelder (W3).",
+  "PATCH /api/v1/employees/[id]": "Stammdaten frei; Lohnsätze, Lohnart und Pauschale ohne Scope 403 in der Route (W3).",
+  "DELETE /api/v1/employees/[id]": "Deaktivieren, kein Lohnfeld.",
+  "GET /api/v1/financial/bookings": "Allgemeiner Finanz-Leseweg (crm_list_financial_bookings).",
+  "GET /api/v1/financial/companies/[id]/details": "Firmendetails; Lohn je Person, Kontozeilen und Privates ohne Scope weggelassen (W2).",
+  "GET /api/v1/financial/overview": "Übersicht; Lohn je Person und Privates ohne Scope weggelassen (W2).",
+  "GET /api/v1/financial/receipt": "Belege für Einnahmen und Ausgaben frei; type=ledger über die Query-Regel gesperrt (W1).",
+  "GET /api/v1/objects/[id]/records": "Datensätze lesen; financial nur für Auftragsnummern.",
+  "POST /api/v1/objects/[id]/records": "Datensatz anlegen; financial nur für die Auftragsnummer.",
+  "PATCH /api/v1/objects/[id]/records/[id]":
+    "Stufe „Durchgeführt“ bucht Lohn aus Sätzen, Zeiten und bestätigtem Team; diese Eingaben sind ohne Scope gesperrt (Geschäftsablauf, siehe Bericht).",
+  "GET /api/v1/statistics/company-comparison": "Summen je Firma, keine Person.",
+  "GET /api/v1/statistics/operations": "Summen, keine Person.",
+  "GET /api/v1/statistics/overview": "Summen, keine Person.",
+  "GET /api/v1/statistics/pipeline": "Summen, keine Person.",
+  "GET /api/v1/statistics/team": "Vertriebsteam (CRM-Nutzer), keine Mitarbeiterkonten.",
+};
+
 describe("geldScopeNoetig: Pfad plus Methode", () => {
   it("Schreiben an den alten Ausgabe-, Buchungs-, Konto- und Privat-Routen braucht den Scope", () => {
     for (const [pfad, method] of [
@@ -173,23 +327,48 @@ describe("ALTE_GELD_ROUTEN gegen die route.ts-Dateien", () => {
     }
   });
 
-  it("jede Route, die Ausgaben, Buchungen, Konto, Lohn oder Privates anfasst, ist gesperrt oder nur für Menschen", () => {
-    const GELD_DIENSTE =
-      /\b(createExpense|updateExpense|deleteExpense|createCompanyBooking|updateCompanyBooking|deleteCompanyBooking|createEmployeeLedgerEntry|updateEmployeeLedgerEntry|deleteEmployeeLedgerEntry|listDealEmployeeLedger|createPrivateTransaction|updatePrivateTransaction|deletePrivateTransaction|listPrivateTransactions|getEmployeeLiabilities|getEmployeeDetailExtras|ladeLohnZeilen|lohnFuerAuftragBuchen|createPayment|updatePayment|deletePayment|employeeLedger|privateTransactions)\b/;
-    const gefunden: string[] = [];
-    for (const datei of DATEIEN) {
+  it("Wächter (Fixwelle W5): jede Route, die Geld, Lohn oder Konto anfasst, ist je Methode gesperrt, nur für Menschen oder begründet frei", () => {
+    const offen: string[] = [];
+    const gebraucht = new Set<string>();
+    for (const datei of routeDateien(API)) {
       const pfad = pfadVonDatei(datei);
-      if (pfad.startsWith("/api/v1/geld/") || pfad.startsWith("/api/v1/portal/")) continue;
       const text = readFileSync(datei, "utf8");
-      if (!GELD_DIENSTE.test(text)) continue;
-      gefunden.push(pfad);
-      const gesperrt = ALTE_GELD_ROUTEN.some((r) => r.pfad === pfad);
-      const nurMenschen = /authMethod\s*===\s*"api_key"|authMethod\s*!==\s*"cookie"|menschMitDeal|einsatzVorlauf/.test(text);
-      expect(gesperrt || nurMenschen, `${pfad}: in ALTE_GELD_ROUTEN aufnehmen oder nur für Menschen`).toBe(true);
+      if (!API_SCHLUESSEL_MOEGLICH.test(text)) continue; // eigene Anmeldung (Portal, Crew, Cron, Webhooks, öffentlich)
+      const tief = handler(text).some(({ methode }) => TIEFE_GELDWEGE.includes(`${methode} ${pfad}`));
+      if (!tief && !geldRelevant(datei)) continue;
+      const helfer = menschenHelfer(text);
+      for (const { methode, rumpf } of handler(text)) {
+        const schluessel = `${methode} ${pfad}`;
+        if (!geldRelevant(datei) && !TIEFE_GELDWEGE.includes(schluessel)) continue;
+        if (geldScopeNoetig(beispielPfad(pfad), methode)) continue;
+        if (nurMenschen(rumpf, helfer)) continue;
+        if (schluessel in AUSNAHMEN) {
+          gebraucht.add(schluessel);
+          continue;
+        }
+        offen.push(schluessel);
+      }
     }
-    // Die Suche findet wirklich etwas (sonst prüft der Test nichts).
-    expect(gefunden).toContain("/api/v1/financial/bookings");
-    expect(gefunden).toContain("/api/v1/deals/[id]/payments");
+    expect(offen, "in ALTE_GELD_ROUTEN aufnehmen, nur für Menschen machen oder in AUSNAHMEN begründen").toEqual([]);
+    // Keine verwaisten Ausnahmen.
+    expect(Object.keys(AUSNAHMEN).filter((k) => !gebraucht.has(k))).toEqual([]);
+  });
+
+  it("Wächter findet bekannte Fälle (sonst prüft er nichts)", () => {
+    const pfadDatei = (rel: string) => path.join(API, rel, "route.ts");
+    expect(geldRelevant(pfadDatei("v1/financial/bookings"))).toBe(true);
+    expect(geldRelevant(pfadDatei("v1/financial/receipt"))).toBe(true);
+    expect(geldRelevant(pfadDatei("v1/deals/[recordId]/payments"))).toBe(true);
+    expect(geldRelevant(pfadDatei("v1/employees/[employeeId]"))).toBe(true);
+    expect(geldRelevant(pfadDatei("v1/deals/[recordId]/employees"))).toBe(true);
+    // Lohn beim Stufenwechsel liegt tiefer: dafür steht der Weg in TIEFE_GELDWEGE.
+    expect(TIEFE_GELDWEGE).toContain("PATCH /api/v1/objects/[id]/records/[id]");
+    // Lokale Hilfsfunktion `vorlauf` weist Schlüssel ab und zählt für PUT/DELETE.
+    expect(menschenHelfer(readFileSync(pfadDatei("v1/deals/[recordId]/payments/[paymentId]"), "utf8"))).toContain("vorlauf");
+    expect(geldRelevant(pfadDatei("v1/calendar/events"))).toBe(false);
+    // „nur Menschen“ gilt je Methode: in employees/route.ts weist nur GET (Saldo) Schlüssel teilweise ab, POST nicht.
+    const mitarbeiter = handler(readFileSync(pfadDatei("v1/employees"), "utf8"));
+    expect(mitarbeiter.find((h) => h.methode === "POST")?.rumpf).not.toMatch(NUR_MENSCHEN);
   });
 });
 
