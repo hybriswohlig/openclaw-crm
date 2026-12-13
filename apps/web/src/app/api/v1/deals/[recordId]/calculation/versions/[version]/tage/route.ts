@@ -1,3 +1,4 @@
+import { istMensch } from "@/lib/ist-mensch";
 import { NextRequest, NextResponse } from "next/server";
 import type { AuthContext } from "@/lib/api-utils";
 import { badRequest, forbidden, getAuthContext, isReadOnlyApiKey, success, unauthorized } from "@/lib/api-utils";
@@ -171,7 +172,7 @@ export async function PUT(req: NextRequest, p: Params): Promise<NextResponse> {
   const v = await vorlauf(req, p);
   if (v.antwort) return v.antwort;
   // F19: Tagespreise nur durch Menschen.
-  if (v.ctx.authMethod === "api_key") return forbidden(PLAN5_FEHLER_TEXT.TAGESPREIS_NUR_MENSCH);
+  if (!istMensch(v.ctx)) return forbidden(PLAN5_FEHLER_TEXT.TAGESPREIS_NUR_MENSCH);
 
   const eingabe = tageAnbietenAus(await req.json().catch(() => null));
   if (typeof eingabe === "string") return badRequest(eingabe);

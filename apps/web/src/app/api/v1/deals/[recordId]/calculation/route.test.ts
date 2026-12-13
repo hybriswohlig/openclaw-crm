@@ -41,7 +41,7 @@ import { VersionsFehler } from "@/services/kalkulation-versionen";
 import { UebersteuerungFehler } from "@/lib/kalkulation-versionen";
 import { AngebotAngenommenError } from "@/services/kva-annahme";
 
-const CTX = { userId: "usr_1", workspaceId: "ws_1", workspaceRole: "admin" as const };
+const CTX = { userId: "usr_1", workspaceId: "ws_1", workspaceRole: "admin" as const, authMethod: "cookie" as const };
 const params = Promise.resolve({ recordId: "deal_1" });
 const req = (body?: unknown) =>
   new NextRequest("http://localhost/api/v1/deals/deal_1/calculation", {

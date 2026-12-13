@@ -208,6 +208,20 @@ describe("PUT /calculation/versions/[version]/tage (Tage anbieten)", () => {
     expect(mocks.tageSetzen).not.toHaveBeenCalled();
   });
 
+  it("Cookie-Sitzung über MCP (ueberMcp) wird abgewiesen: 403 wie ein Schlüssel", async () => {
+    mocks.getAuthContext.mockResolvedValue({ ...CTX, ueberMcp: true });
+    const res = await PUT(anfrage("PUT", TAGE), p());
+    expect(res.status).toBe(403);
+    expect((await res.json()).error.message).toBe("Tagespreise legt nur ein Mensch im Termin-Dialog fest.");
+    expect(mocks.tageSetzen).not.toHaveBeenCalled();
+  });
+
+  it("Cookie-Sitzung ohne ueberMcp geht weiter durch", async () => {
+    const res = await PUT(anfrage("PUT", TAGE), p());
+    expect(res.status).toBe(200);
+    expect(mocks.tageSetzen).toHaveBeenCalledWith("ws_1", "deal_1", 2, { userId: "usr_1", quelle: "mensch" }, expect.anything());
+  });
+
   it("Deal aus fremdem Workspace → 404, nichts gespeichert", async () => {
     mocks.dealImWorkspace.mockResolvedValue(false);
     expect((await PUT(anfrage("PUT", TAGE), p())).status).toBe(404);

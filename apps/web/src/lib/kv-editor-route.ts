@@ -3,6 +3,7 @@
  * Auth, nur Menschen, Deal im Workspace, Aufrufer mit Admin-Rolle, zod-Eingaben und Fehler als
  * `{ error: { code, message, daten? } }` über `KvEditorFehlerKlasse`.
  */
+import { istMensch } from "@/lib/ist-mensch";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { getAuthContext, unauthorized, type AuthContext } from "@/lib/api-utils";
@@ -36,7 +37,7 @@ export async function kvRoute(
 ): Promise<NextResponse> {
   const ctx = await getAuthContext(req);
   if (!ctx) return unauthorized(req);
-  if (ctx.authMethod === "api_key") return fehlerAntwort(new KvEditorFehlerKlasse("NUR_MENSCH"));
+  if (!istMensch(ctx)) return fehlerAntwort(new KvEditorFehlerKlasse("NUR_MENSCH"));
   const { recordId } = await params;
   if (!(await dealImWorkspace(ctx.workspaceId, recordId))) return fehlerAntwort(new KvEditorFehlerKlasse("KEIN_KV", "Deal nicht gefunden."));
   try {

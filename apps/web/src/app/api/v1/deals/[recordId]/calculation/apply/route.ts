@@ -1,3 +1,4 @@
+import { istMensch } from "@/lib/ist-mensch";
 import { NextRequest } from "next/server";
 import { annahmeSperrAntwort } from "@/services/kva-annahme";
 import { getAuthContext, unauthorized, badRequest, success } from "@/lib/api-utils";
@@ -39,7 +40,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ rec
   // Ein Client-Preis wird nie gelesen. Nicht-numerische Marge (z. B. "25") wird über NaN abgelehnt.
   const margeProzent = typeof body.margeProzent === "number" ? body.margeProzent : body.margeProzent == null ? null : Number.NaN;
   // API-Schlüssel = Agenten; Sitzung = Mensch.
-  const autor: Autor = { userId: ctx.userId, quelle: ctx.authMethod === "api_key" ? "agent" : "mensch" };
+  const autor: Autor = { userId: ctx.userId, quelle: istMensch(ctx) ? "mensch" : "agent" };
 
   // Vor jeder Nebenwirkung (kein Entwurf, keine Meldung an den Rechner).
   if (await hatPaketoptionen(recordId)) {

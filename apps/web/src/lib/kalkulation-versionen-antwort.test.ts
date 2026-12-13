@@ -15,8 +15,12 @@ const CTX = { userId: "usr_1", workspaceId: "ws_1", workspaceRole: "member" as c
 describe("autorAus", () => {
   it("Sitzung → mensch, API-Schlüssel → agent", () => {
     expect(autorAus({ ...CTX, authMethod: "cookie" })).toEqual({ userId: "usr_1", quelle: "mensch" });
-    expect(autorAus(CTX)).toEqual({ userId: "usr_1", quelle: "mensch" });
     expect(autorAus({ ...CTX, authMethod: "api_key" })).toEqual({ userId: "usr_1", quelle: "agent" });
+  });
+
+  it("Cookie-Sitzung über MCP (ueberMcp) → agent; ohne Anmeldeart ebenfalls agent (getAuthContext setzt sie immer)", () => {
+    expect(autorAus({ ...CTX, authMethod: "cookie", ueberMcp: true })).toEqual({ userId: "usr_1", quelle: "agent" });
+    expect(autorAus(CTX)).toEqual({ userId: "usr_1", quelle: "agent" });
   });
 });
 

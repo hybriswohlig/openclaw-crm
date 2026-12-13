@@ -1,3 +1,4 @@
+import { istMensch } from "@/lib/ist-mensch";
 import { NextRequest } from "next/server";
 import { badRequest, forbidden, getAuthContext, unauthorized, success } from "@/lib/api-utils";
 import {
@@ -42,7 +43,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ rec
   } | null;
   // Plan 16 (Bauteil 4): eine Kundenannahme hebt beim Sperren nur ein Admin auf (wie „Annahme aufheben“).
   const aufheben = body?.annahmeAufhebenBestaetigt === true;
-  if (aufheben && (ctx.workspaceRole !== "admin" || ctx.authMethod === "api_key")) {
+  if (aufheben && (ctx.workspaceRole !== "admin" || !istMensch(ctx))) {
     return forbidden("Nur Admins können ein angenommenes Angebot ändern.");
   }
   const erwartet = body && "erwartetPreisCent" in body ? body.erwartetPreisCent : undefined;

@@ -51,4 +51,15 @@ describe("Pakete anbieten je Deal (Plan 15, Bauteil 15)", () => {
     expect((await PUT(req({ wert: "an" }), p)).status).toBe(403);
     expect(mocks.setzen).not.toHaveBeenCalled();
   });
+  it("Cookie-Sitzung über MCP (ueberMcp) wird abgewiesen: 403 wie ein Schlüssel", async () => {
+    mocks.getAuthContext.mockResolvedValue({ ...CTX, ueberMcp: true });
+    const res = await PUT(req({ wert: "an" }), p);
+    expect(res.status).toBe(403);
+    expect((await res.json()).error.message).toBe("Pakete schaltet nur ein Mensch.");
+    expect(mocks.setzen).not.toHaveBeenCalled();
+  });
+  it("Cookie-Sitzung ohne ueberMcp geht weiter durch", async () => {
+    expect((await PUT(req({ wert: "an" }), p)).status).not.toBe(403);
+    expect(mocks.setzen).toHaveBeenCalledWith("deal_1", "an");
+  });
 });

@@ -1,3 +1,4 @@
+import { istMensch } from "@/lib/ist-mensch";
 import { NextRequest, NextResponse } from "next/server";
 import { annahmeSperrAntwort } from "@/services/kva-annahme";
 import {
@@ -102,7 +103,7 @@ export async function PUT(
   if (!jsonOk) return badRequest("Invalid JSON body");
   // Plan 16 (Bauteil 6): von außen (Bot, API-Schlüssel) nie am verschickten Angebot vorbei schreiben.
   // Gezählt ist der Aufruf schon; Änderungen schlagen Bots über crm_propose_offer_change vor.
-  if (ctx.authMethod === "api_key") {
+  if (!istMensch(ctx)) {
     const { istVerschickt } = await import("@/services/kalkulation-versionen-speicher");
     if (await istVerschickt(ctx.workspaceId, recordId)) {
       return NextResponse.json(

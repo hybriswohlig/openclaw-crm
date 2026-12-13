@@ -1,3 +1,4 @@
+import { istMensch } from "@/lib/ist-mensch";
 import { NextRequest } from "next/server";
 import { badRequest, forbidden, getAuthContext, success, unauthorized } from "@/lib/api-utils";
 import { dealImWorkspace, dealNichtGefunden } from "@/lib/kalkulation-versionen-antwort";
@@ -22,7 +23,7 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ reco
 export async function PUT(req: NextRequest, { params }: { params: Promise<{ recordId: string }> }) {
   const ctx = await getAuthContext(req);
   if (!ctx) return unauthorized(req);
-  if (ctx.authMethod === "api_key") return forbidden("Pakete schaltet nur ein Mensch.");
+  if (!istMensch(ctx)) return forbidden("Pakete schaltet nur ein Mensch.");
   const { recordId } = await params;
   if (!(await dealImWorkspace(ctx.workspaceId, recordId))) return dealNichtGefunden();
   const body = (await req.json().catch(() => null)) as { wert?: unknown } | null;

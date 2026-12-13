@@ -235,4 +235,24 @@ describe("PUT /quotation: verschicktes Angebot (Plan 16)", () => {
     expect(res.status).toBe(200);
     expect(mocks.upsertQuotation).toHaveBeenCalledTimes(1);
   });
+
+  it("Cookie-Sitzung über MCP (ueberMcp) wird abgewiesen: 409 ANGEBOT_VERSCHICKT wie ein Schlüssel, nichts geschrieben", async () => {
+    mocks.getAuthContext.mockResolvedValue({ ...SITZUNG, ueberMcp: true });
+    mocks.istVerschickt.mockResolvedValue(true);
+    const res = await PUT(put(BODY, { "x-crm-mcp-tool": "crm_api" }), p());
+    expect(res.status).toBe(409);
+    const body = await res.json();
+    expect(body.error.code).toBe("ANGEBOT_VERSCHICKT");
+    expect(body.error.message).toBe(
+      "Das Angebot ist schon verschickt. Änderungen bitte über crm_propose_offer_change vorschlagen; ein Mensch übernimmt und sperrt die neue Version."
+    );
+    expect(mocks.upsertQuotation).not.toHaveBeenCalled();
+  });
+
+  it("Cookie-Sitzung ohne ueberMcp geht weiter durch, auch am verschickten Angebot", async () => {
+    mocks.istVerschickt.mockResolvedValue(true);
+    const res = await PUT(put(BODY), p());
+    expect(res.status).toBe(200);
+    expect(mocks.upsertQuotation).toHaveBeenCalledTimes(1);
+  });
 });

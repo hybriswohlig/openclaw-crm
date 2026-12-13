@@ -82,6 +82,30 @@ describe("POST /calculation/versions/[version]/lock", () => {
     expect(mocks.sperren.mock.calls[1][4]).toEqual({ bestaetigtSpanne: false });
   });
 
+  it("Annahme aufheben: API-Schlüssel (auch Admin) 403, nichts gesperrt", async () => {
+    mocks.getAuthContext.mockResolvedValue({ ...CTX, authMethod: "api_key", apiKeyAccess: "full" });
+    const res = await POST(req({ annahmeAufhebenBestaetigt: true }), p());
+    expect(res.status).toBe(403);
+    expect((await res.json()).error.message).toBe("Nur Admins können ein angenommenes Angebot ändern.");
+    expect(mocks.sperren).not.toHaveBeenCalled();
+  });
+
+  it("Cookie-Sitzung über MCP (ueberMcp) wird abgewiesen: Annahme aufheben 403 wie ein Schlüssel", async () => {
+    mocks.getAuthContext.mockResolvedValue({ ...CTX, ueberMcp: true });
+    const res = await POST(req({ annahmeAufhebenBestaetigt: true }), p());
+    expect(res.status).toBe(403);
+    expect((await res.json()).error.message).toBe("Nur Admins können ein angenommenes Angebot ändern.");
+    expect(mocks.sperren).not.toHaveBeenCalled();
+  });
+
+  it("Cookie-Sitzung ohne ueberMcp geht weiter durch: Admin hebt die Annahme beim Sperren auf", async () => {
+    const res = await POST(req({ annahmeAufhebenBestaetigt: true }), p());
+    expect(res.status).toBe(200);
+    expect(mocks.sperren).toHaveBeenCalledWith(
+      "ws_1", "deal_1", 2, { userId: "usr_1", quelle: "mensch" }, expect.objectContaining({ annahmeAufhebenBestaetigt: true })
+    );
+  });
+
   it("erwartetPreisCent wird durchgereicht; fehlt es, bleibt es weg (alte Karte, MCP)", async () => {
     await POST(req({ erwartetPreisCent: 248000 }), p());
     expect(mocks.sperren).toHaveBeenLastCalledWith("ws_1", "deal_1", 2, { userId: "usr_1", quelle: "mensch" }, {

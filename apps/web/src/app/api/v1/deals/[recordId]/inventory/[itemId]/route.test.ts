@@ -57,7 +57,7 @@ beforeEach(() => {
     workspaceId: "ws_kottke",
     workspaceRole: "admin",
     permissions: {},
-    authMethod: "session",
+    authMethod: "cookie",
   });
   mocks.returning.mockResolvedValue([{ id: "item-1", dismantlingOwner: "company" }]);
   mocks.istVerschickt.mockResolvedValue(false);
@@ -127,7 +127,7 @@ describe("Plan 16: verschicktes Angebot", () => {
   it("Bot ohne verschicktes Angebot und Mensch am verschickten schreiben wie bisher", async () => {
     mocks.getAuthContext.mockResolvedValue(schluessel);
     expect((await patch({ quantity: 2 })).status).toBe(200);
-    mocks.getAuthContext.mockResolvedValue({ userId: "usr_dario", workspaceId: "ws_kottke", workspaceRole: "admin", permissions: {}, authMethod: "session" });
+    mocks.getAuthContext.mockResolvedValue({ userId: "usr_dario", workspaceId: "ws_kottke", workspaceRole: "admin", permissions: {}, authMethod: "cookie" });
     mocks.istVerschickt.mockResolvedValue(true);
     expect((await patch({ quantity: 3 })).status).toBe(200);
   });

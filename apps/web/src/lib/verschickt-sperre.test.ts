@@ -20,4 +20,14 @@ describe("verschicktFuerSchluessel (Plan 16, Review I4)", () => {
     mocks.istVerschickt.mockResolvedValue(false);
     expect(await verschicktFuerSchluessel({ authMethod: "api_key", workspaceId: "ws" }, "deal")).toBeNull();
   });
+  it("Cookie-Sitzung über MCP (ueberMcp) wird am verschickten Angebot abgewiesen wie ein Schlüssel", async () => {
+    mocks.istVerschickt.mockResolvedValue(true);
+    const r = await verschicktFuerSchluessel({ authMethod: "cookie", ueberMcp: true, workspaceId: "ws" }, "deal");
+    expect(r?.status).toBe(409);
+    expect((await r!.json()).error.code).toBe("AENDERUNG_NUR_MENSCH");
+  });
+  it("Cookie-Sitzung ohne ueberMcp geht weiter durch, auch am verschickten Angebot", async () => {
+    mocks.istVerschickt.mockResolvedValue(true);
+    expect(await verschicktFuerSchluessel({ authMethod: "cookie", workspaceId: "ws" }, "deal")).toBeNull();
+  });
 });

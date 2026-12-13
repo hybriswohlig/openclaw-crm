@@ -68,7 +68,7 @@ import { POST as APPLY } from "./route";
 import { centSumme, entwurfHolenOderAnlegen, sperren, uebersteuern } from "@/services/kalkulation-versionen";
 import { AngebotAngenommenError } from "@/services/kva-annahme";
 
-const CTX = { userId: "usr_1", workspaceId: "ws_1", workspaceRole: "admin" as const };
+const CTX = { userId: "usr_1", workspaceId: "ws_1", workspaceRole: "admin" as const, authMethod: "cookie" as const };
 const params = Promise.resolve({ recordId: "deal_1" });
 const req = (body: unknown) =>
   new NextRequest("http://localhost/api/v1/deals/deal_1/calculation/apply", {
@@ -156,6 +156,24 @@ describe("POST /calculation/apply über Versionen", () => {
     expect(res.status).toBe(400);
     expect((await res.json()).error.message).toMatch(/Stunden-KV/);
     expect(mocks.speicher.sperrenUndAngebot).not.toHaveBeenCalled();
+  });
+
+  it("Cookie-Sitzung über MCP (ueberMcp) wird abgewiesen: Autor agent, 400 (STUNDEN) mit demselben Text wie ein Schlüssel", async () => {
+    mocks.getAuthContext.mockResolvedValue({ ...CTX, authMethod: "api_key" });
+    const schluessel = await APPLY(req({}), { params });
+    const schluesselText = (await schluessel.json()).error.message;
+    mocks.getAuthContext.mockResolvedValue({ ...CTX, ueberMcp: true });
+    const res = await APPLY(req({}), { params });
+    expect(res.status).toBe(400);
+    expect((await res.json()).error.message).toBe(schluesselText);
+    expect(mocks.speicher.sperrenUndAngebot).not.toHaveBeenCalled();
+  });
+
+  it("Cookie-Sitzung ohne ueberMcp geht weiter durch: Autor mensch, Stunden-KV wird gesperrt", async () => {
+    const res = await APPLY(req({}), { params });
+    expect(res.status).toBe(200);
+    expect(mocks.speicher.sperrenUndAngebot).toHaveBeenCalledTimes(1);
+    expect(mocks.zeilen[0]).toMatchObject({ status: "gesperrt", lockedBy: "usr_1" });
   });
 
   it("mit Margenwahl: Marge geht an den Rechner, Meldung regel marge; danach ohne Margenwahl gilt wieder der Vorschlag wie auf der Karte", async () => {

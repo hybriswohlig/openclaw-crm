@@ -4,6 +4,7 @@
  * nicht mit Sitzung: Header `x-crm-mcp-tool` → 403) und Fehlerantworten mit
  * Code aus dem Vertrag.
  */
+import { istMensch } from "@/lib/ist-mensch";
 import { NextResponse, type NextRequest } from "next/server";
 import { getAuthContext, unauthorized, type AuthContext } from "@/lib/api-utils";
 import { MCP_WERKZEUG_HEADER } from "@/lib/dunkel-abschaltung";
@@ -14,7 +15,7 @@ export type EinsatzVorlauf = { antwort: NextResponse; ctx?: undefined } | { antw
 export async function einsatzVorlauf(req: NextRequest): Promise<EinsatzVorlauf> {
   const ctx = await getAuthContext(req);
   if (!ctx) return { antwort: unauthorized(req) };
-  if (ctx.authMethod === "api_key") return { antwort: einsatzFehler("NUR_MENSCH", 403) };
+  if (!istMensch(ctx)) return { antwort: einsatzFehler("NUR_MENSCH", 403) };
   // Bürodaten (Konto, Salden, Wohnorte) nie über das MCP-Werkzeug, auch nicht mit Sitzungs-Cookie.
   if (req.headers.get(MCP_WERKZEUG_HEADER)) return { antwort: einsatzFehler("NUR_MENSCH", 403) };
   return { antwort: null, ctx };

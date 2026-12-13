@@ -4,6 +4,7 @@
  * als Antwort, Versionsnummer aus dem Pfad, Listenform ohne Schnappschüsse und
  * die Prüfung, dass der Deal zum Workspace gehört (in SQL, vor allem anderen).
  */
+import { istMensch } from "@/lib/ist-mensch";
 import { NextResponse } from "next/server";
 import { and, eq, isNull } from "drizzle-orm";
 import { db } from "@/db";
@@ -16,7 +17,7 @@ import { annahmeSperrAntwort } from "@/services/kva-annahme";
 
 /** API-Schlüssel = Agent, Sitzung = Mensch. */
 export function autorAus(ctx: AuthContext): Autor {
-  return { userId: ctx.userId, quelle: ctx.authMethod === "api_key" ? "agent" : "mensch" };
+  return { userId: ctx.userId, quelle: istMensch(ctx) ? "mensch" : "agent" };
 }
 
 /**
