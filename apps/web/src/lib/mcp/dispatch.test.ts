@@ -1777,3 +1777,41 @@ describe("PUT /quotation zählen und sperren (Plan 14)", () => {
     expect(calls).toHaveLength(0);
   });
 });
+
+describe("crm_api gibt die Ablehnung „Lohn und Geld“ verständlich weiter (Sperre W2)", () => {
+  function ablehnendClient(message: string, status = 403) {
+    const { client } = fakeClient();
+    (client.request as unknown as ReturnType<typeof vi.fn>).mockRejectedValue(
+      new CrmApiError(status, "FORBIDDEN", message, { error: { code: "FORBIDDEN", message } })
+    );
+    return client;
+  }
+
+  it("ohne Scope: deutscher Text plus Hinweis auf crm_ausgabe_buchen mit Vorschau", async () => {
+    const text =
+      "Dieser API-Schlüssel darf Lohn und Geld nicht sehen. Dafür braucht es einen eigenen Schlüssel mit „Lohn und Geld“ (Einstellungen › API-Schlüssel).";
+    const res = await handleTool(ablehnendClient(text), "crm_api", {
+      path: "/api/v1/financial/bookings",
+      method: "POST",
+      body: { amount: 10 },
+    });
+    expect(res.isError).toBe(true);
+    const block = textBlock(res.content);
+    expect(block.status).toBe(403);
+    expect(String(block.message)).toContain(text);
+    expect(String(block.message)).toContain("crm_ausgabe_buchen");
+    expect(String(block.message)).toContain("Vorschau");
+  });
+
+  it("Nur-Lese-Schlüssel mit Scope: vorhandener Text, auch mit Hinweis", async () => {
+    const text = "Dieser API-Schlüssel darf Lohn und Geld nur lesen, nicht buchen.";
+    const block = textBlock((await handleTool(ablehnendClient(text), "crm_api", { path: "/api/v1/deals/d1/expenses", method: "POST" })).content);
+    expect(String(block.message)).toContain(text);
+    expect(String(block.message)).toContain("crm_ausgabe_buchen");
+  });
+
+  it("andere 403 bleiben, wie sie sind", async () => {
+    const block = textBlock((await handleTool(ablehnendClient("Admin access required"), "crm_api", { path: "/api/v1/workspace", method: "PATCH" })).content);
+    expect(block.message).toBe("Admin access required");
+  });
+});

@@ -26,6 +26,7 @@ import {
 import { dealBlocksInRepoCrmRenderer } from "@/lib/kottke-crm-renderer-deal";
 import { MCP_WERKZEUG_HEADER, QUOTATION_GESPERRT } from "@/lib/dunkel-abschaltung";
 import { ToolAntwortFehler } from "./tool-antwort-fehler";
+import { KEIN_GELD_ZUGRIFF_TEXT, NUR_LESEN_GELD_TEXT } from "@/lib/api-key-scopes";
 import { geldWerkzeug, geldZugriffFehler, istGeldWerkzeug, type GeldWerkzeug } from "./geld-werkzeuge";
 
 type Args = Record<string, unknown>;
@@ -1509,18 +1510,40 @@ async function dispatch(client: CrmClient, name: string, args: Args): Promise<un
       if (isBridgeOnlyPath(path)) {
         throw new Error("This path is reserved for the WhatsApp bridge");
       }
-      return client.request(path, {
-        method: str(args.method || "GET").toUpperCase(),
-        query: asQuery(args.query),
-        body: asBody(args.body),
-        // Plan 14: PUT /quotation erkennt crm_api als eigene Quelle.
-        headers: { [MCP_WERKZEUG_HEADER]: "crm_api" },
-      });
+      try {
+        return await client.request(path, {
+          method: str(args.method || "GET").toUpperCase(),
+          query: asQuery(args.query),
+          body: asBody(args.body),
+          // Plan 14: PUT /quotation erkennt crm_api als eigene Quelle.
+          headers: { [MCP_WERKZEUG_HEADER]: "crm_api" },
+        });
+      } catch (err) {
+        throw mitGeldHinweis(err);
+      }
     }
 
     default:
       throw new Error(`Unknown tool: ${name}`);
   }
+}
+
+/**
+ * Sperre W2: lehnt der Server einen Geld-Pfad wegen des Scopes ab, sagt
+ * `crm_api` dazu, welche Werkzeuge mit Vorschau es für Ausgaben gibt.
+ */
+export const GELD_WERKZEUG_HINWEIS =
+  "Ausgaben bucht ein Schlüssel mit „Lohn und Geld“ besser über crm_ausgabe_buchen (mit Vorschau und Dublettenwarnung, erst dryRun: false bucht), stornieren über crm_ausgabe_stornieren, Mitarbeiterkonto über crm_konto_buchen.";
+
+function mitGeldHinweis(err: unknown): unknown {
+  if (
+    err instanceof CrmApiError &&
+    err.status === 403 &&
+    (err.message === KEIN_GELD_ZUGRIFF_TEXT || err.message === NUR_LESEN_GELD_TEXT)
+  ) {
+    return new CrmApiError(err.status, err.code, `${err.message} ${GELD_WERKZEUG_HINWEIS}`, err.body);
+  }
+  return err;
 }
 
 /** Quotation-Antwort: serviceType "clearance_move" statt move + Zusatz. */

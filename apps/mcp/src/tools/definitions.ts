@@ -850,7 +850,7 @@ export const TOOLS: ToolDef[] = [
   // ── Employees & finance ───────────────────────────────────────────
   {
     name: "crm_list_employees",
-    description: "List employees.",
+    description: "List employees. saldoTotal (Kontostand je Person) only with a key that has „Lohn und Geld“.",
     inputSchema: { type: "object", properties: {} },
   },
   {
@@ -1858,7 +1858,7 @@ export const TOOLS: ToolDef[] = [
   {
     name: "crm_api",
     description:
-      "Raw authenticated request to any CRM path (escape hatch). path e.g. /api/v1/inbox/sync. Prefer specific tools when available. Deal-field KI suggestions: GET /api/v1/deals/enrichment-suggestions and POST /api/v1/deals/{recordId}/enrichment-suggestions/{suggestionId} with {action:accept|reject}.",
+      "Raw authenticated request to any CRM path (escape hatch). path e.g. /api/v1/inbox/sync. Prefer specific tools when available. Deal-field KI suggestions: GET /api/v1/deals/enrichment-suggestions and POST /api/v1/deals/{recordId}/enrichment-suggestions/{suggestionId} with {action:accept|reject}. Money: writing expenses, company bookings, employee ledger, wages or private transactions, and reading wages, employee accounts or private transactions, needs a key with the scope „Lohn und Geld“ (otherwise 403). Expenses are better booked with crm_ausgabe_buchen (preview, duplicate warning) on the web MCP connector.",
     inputSchema: {
       type: "object",
       properties: {
