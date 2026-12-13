@@ -1,20 +1,24 @@
 import { NextRequest } from "next/server";
-import { getAuthContext, unauthorized, badRequest, success } from "@/lib/api-utils";
+import { badRequest, success } from "@/lib/api-utils";
+import { einsatzVorlauf } from "@/lib/einsatz-route";
 import { createEmployeeAccount } from "@/services/employee-accounts";
 
 const PORTAL_BASE =
   process.env.EMPLOYEE_PORTAL_URL || "https://kottke-mitarbeiter.mimren.com";
 
 /**
- * Create a portal login for an employee. Available to any approved CRM user
- * (not only app admins), scoped to their workspace.
+ * Create a portal login for an employee. Any approved CRM user (not only app
+ * admins), scoped to their workspace; only in a browser session, never per API key.
  */
 export async function POST(
   req: NextRequest,
   { params }: { params: Promise<{ employeeId: string }> }
 ) {
-  const ctx = await getAuthContext(req);
-  if (!ctx) return unauthorized(req);
+  // Fixwelle K1: nur Menschen per Cookie-Sitzung, nie per API-Schlüssel oder MCP-Werkzeug
+  // (wie crew-link). Der Link übernimmt sonst das Portal-Konto einer Person.
+  const v = await einsatzVorlauf(req);
+  if (v.antwort) return v.antwort;
+  const ctx = v.ctx;
   const { employeeId } = await params;
   const { username } = await req.json();
   if (!username) return badRequest("Username erforderlich.");

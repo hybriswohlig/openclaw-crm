@@ -1,5 +1,6 @@
 import { NextRequest } from "next/server";
-import { getAuthContext, unauthorized, badRequest, success } from "@/lib/api-utils";
+import { badRequest, success } from "@/lib/api-utils";
+import { einsatzVorlauf } from "@/lib/einsatz-route";
 import { resetEmployeePassword } from "@/services/employee-accounts";
 
 const PORTAL_BASE =
@@ -10,8 +11,11 @@ export async function POST(
   req: NextRequest,
   { params }: { params: Promise<{ employeeId: string }> }
 ) {
-  const ctx = await getAuthContext(req);
-  if (!ctx) return unauthorized(req);
+  // Fixwelle K1: nur Menschen per Cookie-Sitzung, nie per API-Schlüssel oder MCP-Werkzeug
+  // (wie crew-link). Der Link übernimmt sonst das Portal-Konto einer Person.
+  const v = await einsatzVorlauf(req);
+  if (v.antwort) return v.antwort;
+  const ctx = v.ctx;
   const { employeeId } = await params;
   try {
     const { setupToken } = await resetEmployeePassword(ctx.workspaceId, employeeId);
