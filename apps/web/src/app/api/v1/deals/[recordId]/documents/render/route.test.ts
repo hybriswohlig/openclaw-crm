@@ -53,6 +53,7 @@ beforeEach(() => {
     workspaceId: "ws_kottke_prod",
     workspaceRole: "admin",
     permissions: {},
+    authMethod: "cookie",
   });
   mocks.storeCommercialDocument.mockResolvedValue({
     templateVersion: "kv-ab-re/2",
@@ -104,6 +105,18 @@ describe("POST documents/render", () => {
     expect((await abgelehnt.json()).error.code).toBe("NUR_MENSCH");
     const falsch = await call({ renderer: "crm", documentType: "RE", rechnung: { bruttoCent: 1.5 } });
     expect(falsch.status).toBe(400);
+  });
+
+  it("Cookie-Sitzung über MCP (ueberMcp) wird abgewiesen: Rechnung läuft als Agent (durchAgent)", async () => {
+    mocks.getAuthContext.mockResolvedValue({ userId: "usr_1", workspaceId: "ws_kottke_prod", workspaceRole: "admin", permissions: {}, authMethod: "cookie", ueberMcp: true });
+    expect((await call({ renderer: "crm", documentType: "RE" })).status).toBe(200);
+    expect(mocks.storeCommercialDocument).toHaveBeenCalledWith(expect.objectContaining({ durchAgent: true }));
+  });
+
+  it("Cookie-Sitzung ohne ueberMcp geht weiter durch: Rechnung als Mensch", async () => {
+    mocks.getAuthContext.mockResolvedValue({ userId: "usr_1", workspaceId: "ws_kottke_prod", workspaceRole: "admin", permissions: {}, authMethod: "cookie" });
+    expect((await call({ renderer: "crm", documentType: "RE" })).status).toBe(200);
+    expect(mocks.storeCommercialDocument).toHaveBeenCalledWith(expect.objectContaining({ durchAgent: false }));
   });
 
   it("rejects every document type when the deal is Kottke", async () => {

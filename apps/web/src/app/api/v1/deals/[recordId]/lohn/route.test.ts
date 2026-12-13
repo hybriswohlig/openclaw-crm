@@ -139,6 +139,22 @@ describe("/api/v1/deals/[recordId]/lohn", () => {
     expect(m.team).not.toHaveBeenCalled();
   });
 
+  it("Cookie-Sitzung über MCP (ueberMcp) wird abgewiesen: 403 wie ein Schlüssel", async () => {
+    m.ctx = { ...m.ctx, ueberMcp: true };
+    for (const b of [{ aktion: "buchen" }, { aktion: "stornieren", ledgerId: "l1" }]) {
+      const r = await POST(req("POST", b), params);
+      expect(r.status).toBe(403);
+      expect((await r.json()).error.message).toBe("Lohn bucht nur ein Mensch.");
+    }
+    expect(m.buchen).not.toHaveBeenCalled();
+    expect(m.stornieren).not.toHaveBeenCalled();
+  });
+
+  it("Cookie-Sitzung ohne ueberMcp geht weiter durch", async () => {
+    expect((await POST(req("POST", { aktion: "buchen" }), params)).status).toBe(200);
+    expect(m.buchen).toHaveBeenCalledWith("w1", "d1", "u1", { bestaetigt: false });
+  });
+
   it("vor dem Start der Lohnabrechnung: buchen und erneut 409, korrigieren geht weiter", async () => {
     const { LohnNichtEingerichtet } = await import("@/lib/geldorte");
     const text = "Die Lohnabrechnung ist noch nicht eingerichtet. Zuerst müssen die Geldorte angelegt sein (Einstellungen › Geld).";

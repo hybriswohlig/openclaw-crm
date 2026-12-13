@@ -64,6 +64,23 @@ describe("POST /api/v1/geld/auszahlung", () => {
     expect(m.storno).not.toHaveBeenCalled();
   });
 
+  it("Cookie-Sitzung über MCP (ueberMcp) wird abgewiesen: 403 wie ein Schlüssel", async () => {
+    m.ctx = { userId: "u1", workspaceId: "w1", workspaceRole: "admin", authMethod: "cookie", ueberMcp: true };
+    for (const b of [einzeln, sammel, { art: "stornieren", ledgerId: "l1" }]) {
+      const r = await POST(req(b));
+      expect(r.status).toBe(403);
+      expect((await r.json()).error.message).toBe("Auszahlungen bucht nur ein Mensch.");
+    }
+    expect(m.einzeln).not.toHaveBeenCalled();
+    expect(m.sammel).not.toHaveBeenCalled();
+    expect(m.storno).not.toHaveBeenCalled();
+  });
+
+  it("Cookie-Sitzung ohne ueberMcp geht weiter durch", async () => {
+    expect((await POST(req(einzeln))).status).toBe(201);
+    expect(m.einzeln).toHaveBeenCalledTimes(1);
+  });
+
   it("stornieren: 200 mit Anzahl, gruppe wird durchgereicht, keine Firmen- oder Personenprüfung", async () => {
     const r = await POST(req({ art: "stornieren", ledgerId: "l1" }));
     expect(r.status).toBe(200);

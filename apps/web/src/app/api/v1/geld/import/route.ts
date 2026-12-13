@@ -5,6 +5,7 @@
  * Fehler mit deutschem Text: Eingabe 400, Datei geändert, Fehler in der Datei,
  * nichts neu oder nicht eingerichtet 409, Regeln der Dienste 400 oder 409.
  */
+import { istMensch } from "@/lib/ist-mensch";
 import { NextRequest, NextResponse } from "next/server";
 import { badRequest, forbidden, getAuthContext, isReadOnlyApiKey, success, unauthorized } from "@/lib/api-utils";
 import { LohnNichtEingerichtet } from "@/lib/geldorte";
@@ -19,7 +20,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
   const ctx = await getAuthContext(req);
   if (!ctx) return unauthorized(req);
   if (isReadOnlyApiKey(ctx)) return forbidden("Nur-Lese-Schlüssel darf nichts importieren.");
-  if (ctx.authMethod === "api_key") return forbidden("Importieren darf hier nur ein Mensch.");
+  if (!istMensch(ctx)) return forbidden("Importieren darf hier nur ein Mensch.");
 
   let b: Record<string, unknown>;
   try {

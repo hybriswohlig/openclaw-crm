@@ -5,6 +5,7 @@
  * Fehler mit deutschem Text: Eingabe und Prüfregeln 400, unbekannte Umbuchung
  * 404, schon storniert oder Storno eines Stornos 409.
  */
+import { istMensch } from "@/lib/ist-mensch";
 import { NextRequest, NextResponse } from "next/server";
 import { badRequest, forbidden, getAuthContext, isReadOnlyApiKey, notFound, success, unauthorized } from "@/lib/api-utils";
 import { UmbuchungAbgelehnt, umbuchungBuchen, umbuchungStornieren } from "@/services/umbuchung";
@@ -17,7 +18,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
   if (!ctx) return unauthorized(req);
   if (isReadOnlyApiKey(ctx)) return forbidden("Nur-Lese-Schlüssel darf keine Umbuchung buchen.");
   // Wie die Zahlungsrouten (Plan 9, Entscheidung 9): Agenten lesen nur.
-  if (ctx.authMethod === "api_key") return forbidden("Umbuchungen bucht nur ein Mensch.");
+  if (!istMensch(ctx)) return forbidden("Umbuchungen bucht nur ein Mensch.");
 
   let body: unknown;
   try {

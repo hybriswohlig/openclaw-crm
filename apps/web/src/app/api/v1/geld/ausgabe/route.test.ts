@@ -65,6 +65,21 @@ describe("POST /api/v1/geld/ausgabe", () => {
     expect(m.stornieren).not.toHaveBeenCalled();
   });
 
+  it("Cookie-Sitzung über MCP (ueberMcp) wird abgewiesen: 403 wie ein Schlüssel", async () => {
+    m.ctx = { userId: "u1", workspaceId: "w1", workspaceRole: "admin", authMethod: "cookie", ueberMcp: true };
+    const r = await POST(req(buchen));
+    expect(r.status).toBe(403);
+    expect((await r.json()).error.message).toBe("Ausgaben bucht hier nur ein Mensch.");
+    expect((await POST(req({ aktion: "stornieren", id: "e1" }))).status).toBe(403);
+    expect(m.buchen).not.toHaveBeenCalled();
+    expect(m.stornieren).not.toHaveBeenCalled();
+  });
+
+  it("Cookie-Sitzung ohne ueberMcp geht weiter durch", async () => {
+    expect((await POST(req(buchen))).status).toBe(201);
+    expect(m.buchen).toHaveBeenCalledTimes(1);
+  });
+
   it("buchen gibt die Eingabe getrimmt an den Dienst", async () => {
     const r = await POST(req(buchen));
     expect(r.status).toBe(201);

@@ -1,3 +1,4 @@
+import { istMensch } from "@/lib/ist-mensch";
 import { NextRequest, NextResponse } from "next/server";
 import { badRequest, getAuthContext, success, unauthorized } from "@/lib/api-utils";
 import { parseRenderBody } from "@/lib/commercial-document-request";
@@ -57,7 +58,7 @@ export async function POST(
       updatedBy: ctx.userId,
       ...(parsed.value.dueDate ? { dueDate: parsed.value.dueDate } : {}),
       rechnung: parsed.value.rechnung ?? null,
-      durchAgent: ctx.authMethod === "api_key",
+      durchAgent: !istMensch(ctx),
     });
     return success({
       renderer: "crm",

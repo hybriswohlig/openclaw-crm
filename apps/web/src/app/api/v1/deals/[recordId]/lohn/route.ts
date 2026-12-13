@@ -19,6 +19,7 @@
  * auf einem Altauftrag (Auftragsdatum vor dem Start) ohne `bestaetigt: true`: 409 `ALTAUFTRAG`.
  * GET ?mit=team liefert dazu `altauftrag`.
  */
+import { istMensch } from "@/lib/ist-mensch";
 import { NextRequest, NextResponse } from "next/server";
 import { badRequest, conflict, forbidden, getAuthContext, isReadOnlyApiKey, notFound, success, unauthorized } from "@/lib/api-utils";
 import { LohnNichtEingerichtet } from "@/lib/geldorte";
@@ -91,7 +92,7 @@ export async function POST(req: NextRequest, { params }: Params): Promise<NextRe
   if (!ctx) return unauthorized(req);
   if (isReadOnlyApiKey(ctx)) return forbidden("Nur-Lese-Schlüssel darf keinen Lohn buchen oder ändern.");
   // Wie die Zahlungsrouten (Plan 9, Entscheidung 9): Agenten lesen nur. Dry run und Idempotenz kommen später.
-  if (ctx.authMethod === "api_key") return forbidden("Lohn bucht nur ein Mensch.");
+  if (!istMensch(ctx)) return forbidden("Lohn bucht nur ein Mensch.");
   const { recordId } = await params;
   const ws = ctx.workspaceId;
   if (!(await dealImWorkspace(ws, recordId))) return notFound("Auftrag nicht gefunden.");

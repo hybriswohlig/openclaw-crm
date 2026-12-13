@@ -2,6 +2,7 @@
 //
 // Start a job on the crm-tools FastAPI. Returns { job_id } to the browser.
 // The browser then polls /api/tools/jobs/<id> until status=done.
+import { istMensch } from "@/lib/ist-mensch";
 import { NextRequest, NextResponse } from "next/server";
 import { getAuthContext, unauthorized, badRequest } from "@/lib/api-utils";
 import { db } from "@/db";
@@ -279,7 +280,7 @@ export async function POST(req: NextRequest) {
             faelligAm: typeof params.rechnung_faellig_am === "string" ? params.rechnung_faellig_am : null,
             ...(anpassungen.length > 0 ? { anpassungen } : {}),
           },
-          durchAgent: ctx.authMethod === "api_key",
+          durchAgent: !istMensch(ctx),
           userId: ctx.userId,
           jetzt: new Date(),
         });

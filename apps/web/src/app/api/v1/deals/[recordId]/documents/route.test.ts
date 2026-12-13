@@ -211,6 +211,20 @@ describe("POST /api/v1/deals/[recordId]/documents JSON upload", () => {
     expect(stored.notifyCustomer).toBeUndefined();
     expect(e).toMatchObject({ faelligAm: "2026-12-20", durchAgent: false });
   });
+
+  it("Cookie-Sitzung über MCP (ueberMcp) wird abgewiesen: Rechnung läuft als Agent (durchAgent), nicht als Mensch", async () => {
+    mocks.getAuthContext.mockResolvedValue({ ...AUTH_CTX, authMethod: "cookie", ueberMcp: true });
+    const res = await callJson({ fileName: "RE.pdf", documentType: "invoice", contentBase64: Buffer.from("%PDF-1.4\n").toString("base64") });
+    expect(res.status).toBe(200);
+    expect(mocks.rechnungHochladen.mock.calls[0][1]).toMatchObject({ durchAgent: true });
+  });
+
+  it("Cookie-Sitzung ohne ueberMcp geht weiter durch: Rechnung als Mensch", async () => {
+    mocks.getAuthContext.mockResolvedValue({ ...AUTH_CTX, authMethod: "cookie" });
+    const res = await callJson({ fileName: "RE.pdf", documentType: "invoice", contentBase64: Buffer.from("%PDF-1.4\n").toString("base64") });
+    expect(res.status).toBe(200);
+    expect(mocks.rechnungHochladen.mock.calls[0][1]).toMatchObject({ durchAgent: false });
+  });
 });
 
 describe("POST /api/v1/deals/[recordId]/documents fremder Deal (Plan 5a)", () => {

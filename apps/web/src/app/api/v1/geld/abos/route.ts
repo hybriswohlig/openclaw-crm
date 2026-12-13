@@ -12,6 +12,7 @@
  *   `{ aktion: "zuruecknehmen", vorlageId, zeitraum }` → 200
  * Fehler mit deutschem Text: Eingabe 400, unbekannt 404, Zustand 409.
  */
+import { istMensch } from "@/lib/ist-mensch";
 import { NextRequest, NextResponse } from "next/server";
 import { badRequest, forbidden, getAuthContext, isReadOnlyApiKey, success, unauthorized } from "@/lib/api-utils";
 import {
@@ -41,7 +42,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
   if (!ctx) return unauthorized(req);
   if (isReadOnlyApiKey(ctx)) return forbidden("Nur-Lese-Schlüssel darf keine Abos ändern.");
   // Wie Ausgabe und Umbuchung: Geld und seine Vorlagen ändert über diese Route nur ein Mensch.
-  if (ctx.authMethod === "api_key") return forbidden("Abos ändert hier nur ein Mensch.");
+  if (!istMensch(ctx)) return forbidden("Abos ändert hier nur ein Mensch.");
 
   let body: unknown;
   try {

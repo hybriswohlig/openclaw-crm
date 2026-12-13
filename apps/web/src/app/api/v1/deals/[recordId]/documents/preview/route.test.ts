@@ -63,6 +63,7 @@ beforeEach(() => {
     workspaceId: "ws_kottke_prod",
     workspaceRole: "admin",
     permissions: {},
+    authMethod: "cookie",
   });
   mocks.previewCommercialDocument.mockResolvedValue({
     model: { kind: "KV" },
@@ -92,6 +93,40 @@ describe("documents/preview Kottke lock", () => {
 
   it("still previews for any other company", async () => {
     const res = await post({ documentType: "KV", format: "json" });
+    expect(res.status).toBe(200);
+    expect(mocks.previewCommercialDocument).toHaveBeenCalledOnce();
+  });
+});
+
+describe("documents/preview Nachlass und Aufschlag nur für Menschen", () => {
+  const mitNachlass = {
+    documentType: "RE",
+    format: "json",
+    rechnung: { anpassungen: [{ art: "nachlass", bezeichnung: "Kulanz", betragCent: 5000 }], abweichungGrund: "Kulanz" },
+  };
+  const sitzung = { userId: "usr_1", workspaceId: "ws_kottke_prod", workspaceRole: "admin", permissions: {}, authMethod: "cookie" };
+
+  it("API-Schlüssel mit Nachlass: 403 NUR_MENSCH", async () => {
+    mocks.getAuthContext.mockResolvedValue({ ...sitzung, authMethod: "api_key" });
+    const res = await post(mitNachlass);
+    expect(res.status).toBe(403);
+    expect((await res.json()).error.code).toBe("NUR_MENSCH");
+    expect(mocks.previewCommercialDocument).not.toHaveBeenCalled();
+  });
+
+  it("Cookie-Sitzung über MCP (ueberMcp) wird abgewiesen: 403 NUR_MENSCH wie ein Schlüssel", async () => {
+    mocks.getAuthContext.mockResolvedValue({ ...sitzung, ueberMcp: true });
+    const res = await post(mitNachlass);
+    expect(res.status).toBe(403);
+    const body = await res.json();
+    expect(body.error.code).toBe("NUR_MENSCH");
+    expect(body.error.message).toBe("Diese Rechnung kann nur ein Mensch erstellen.");
+    expect(mocks.previewCommercialDocument).not.toHaveBeenCalled();
+  });
+
+  it("Cookie-Sitzung ohne ueberMcp geht weiter durch", async () => {
+    mocks.getAuthContext.mockResolvedValue(sitzung);
+    const res = await post(mitNachlass);
     expect(res.status).toBe(200);
     expect(mocks.previewCommercialDocument).toHaveBeenCalledOnce();
   });

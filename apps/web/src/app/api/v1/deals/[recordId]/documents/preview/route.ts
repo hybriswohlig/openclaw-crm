@@ -1,3 +1,4 @@
+import { istMensch } from "@/lib/ist-mensch";
 import { NextRequest, NextResponse } from "next/server";
 import { badRequest, getAuthContext, success, unauthorized } from "@/lib/api-utils";
 import { parseKind, parsePreviewBody, type PreviewFormat } from "@/lib/commercial-document-request";
@@ -113,7 +114,7 @@ export async function POST(
   }
 
   // Rechnung anpassen: Nachlass und Aufschlag nur von Menschen, auch in der Vorschau.
-  if (ctx.authMethod === "api_key" && (parsed.value.rechnung?.anpassungen?.length ?? 0) > 0) {
+  if (!istMensch(ctx) && (parsed.value.rechnung?.anpassungen?.length ?? 0) > 0) {
     const f = new GeldFehler("NUR_MENSCH");
     return NextResponse.json({ error: { code: f.code, message: f.message } }, { status: f.status });
   }

@@ -1,3 +1,4 @@
+import { istMensch } from "@/lib/ist-mensch";
 import { NextRequest, NextResponse } from "next/server";
 import { getAuthContext, unauthorized, success } from "@/lib/api-utils";
 import { db } from "@/db";
@@ -54,7 +55,7 @@ export async function POST(
 ) {
   const ctx = await getAuthContext(req);
   if (!ctx) return unauthorized(req);
-  const durchAgent = ctx.authMethod === "api_key";
+  const durchAgent = !istMensch(ctx);
 
   const { recordId } = await params;
   // Fremder Deal: 404 vor dem Lesen des Uploads (createDealDocument prüft zusätzlich).

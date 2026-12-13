@@ -56,6 +56,20 @@ describe("/api/v1/geld/abos", () => {
     expect(m.ueberspringen).not.toHaveBeenCalled();
   });
 
+  it("Cookie-Sitzung über MCP (ueberMcp) wird abgewiesen: 403 wie ein Schlüssel", async () => {
+    m.ctx = { ...mensch(), ueberMcp: true };
+    const r = await post({ aktion: "ueberspringen", vorlageId: "v1", zeitraum: "2026-12" });
+    expect(r.status).toBe(403);
+    expect((await r.json()).error.message).toBe("Abos ändert hier nur ein Mensch.");
+    expect(m.ueberspringen).not.toHaveBeenCalled();
+  });
+
+  it("Cookie-Sitzung ohne ueberMcp geht weiter durch", async () => {
+    m.ctx = mensch();
+    expect((await post({ aktion: "ueberspringen", vorlageId: "v1", zeitraum: "2026-12" })).status).toBe(201);
+    expect(m.ueberspringen).toHaveBeenCalledWith("w1", "v1", "2026-12", "u1");
+  });
+
   it("anlegen und ändern nur Admins, überspringen auch Mitglieder", async () => {
     m.ctx = mensch("member");
     const r = await post({ aktion: "anlegen", name: "Software" });

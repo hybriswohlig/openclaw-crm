@@ -10,6 +10,7 @@
  * oder nicht stornierbar 409; einzeln und sammel 409, solange die Lohnabrechnung nicht
  * eingerichtet ist (kein Geldort außer Art person).
  */
+import { istMensch } from "@/lib/ist-mensch";
 import { NextRequest, NextResponse } from "next/server";
 import { LohnNichtEingerichtet } from "@/lib/geldorte";
 import { badRequest, forbidden, getAuthContext, isReadOnlyApiKey, notFound, success, unauthorized } from "@/lib/api-utils";
@@ -40,7 +41,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
   if (!ctx) return unauthorized(req);
   if (isReadOnlyApiKey(ctx)) return forbidden("Nur-Lese-Schlüssel darf keine Auszahlung buchen.");
   // Wie die Zahlungsrouten (Plan 9, Entscheidung 9): ein Wiederholversuch würde doppelt buchen.
-  if (ctx.authMethod === "api_key") return forbidden("Auszahlungen bucht nur ein Mensch.");
+  if (!istMensch(ctx)) return forbidden("Auszahlungen bucht nur ein Mensch.");
   const ws = ctx.workspaceId;
 
   let body: unknown;

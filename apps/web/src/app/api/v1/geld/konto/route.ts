@@ -8,6 +8,7 @@
  *   Auftrag als Gegenbuchung (Fixwelle 1)
  * Fehler mit deutschem Text: Eingabe 400, unbekannt 404, Zustand und nicht eingerichtet 409.
  */
+import { istMensch } from "@/lib/ist-mensch";
 import { NextRequest, NextResponse } from "next/server";
 import { badRequest, forbidden, getAuthContext, isReadOnlyApiKey, success, unauthorized } from "@/lib/api-utils";
 import { LohnNichtEingerichtet } from "@/lib/geldorte";
@@ -24,7 +25,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
   const ctx = await getAuthContext(req);
   if (!ctx) return unauthorized(req);
   if (isReadOnlyApiKey(ctx)) return forbidden("Nur-Lese-Schlüssel darf nichts buchen.");
-  if (ctx.authMethod === "api_key") return forbidden("Buchungen im Mitarbeiterkonto macht hier nur ein Mensch.");
+  if (!istMensch(ctx)) return forbidden("Buchungen im Mitarbeiterkonto macht hier nur ein Mensch.");
 
   let b: Record<string, unknown>;
   try {

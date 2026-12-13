@@ -15,6 +15,7 @@
  * Fehler mit deutschem Text: Eingabe 400, unbekannt 404, Zustand 409
  * (schon storniert, Storno eines Stornos, Auslage, gesperrt, nicht eingerichtet).
  */
+import { istMensch } from "@/lib/ist-mensch";
 import { NextRequest, NextResponse } from "next/server";
 import { badRequest, forbidden, getAuthContext, isReadOnlyApiKey, notFound, success, unauthorized } from "@/lib/api-utils";
 import { LohnNichtEingerichtet } from "@/lib/geldorte";
@@ -61,7 +62,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
   if (!ctx) return unauthorized(req);
   if (isReadOnlyApiKey(ctx)) return forbidden("Nur-Lese-Schlüssel darf keine Ausgabe buchen.");
   // Wie Umbuchung und Auszahlung: Geld bucht über diese Route nur ein Mensch.
-  if (ctx.authMethod === "api_key") return forbidden("Ausgaben bucht hier nur ein Mensch.");
+  if (!istMensch(ctx)) return forbidden("Ausgaben bucht hier nur ein Mensch.");
 
   let body: unknown;
   try {

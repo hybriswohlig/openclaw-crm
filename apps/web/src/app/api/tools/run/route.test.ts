@@ -90,7 +90,7 @@ beforeEach(() => {
   fetchMock.mockReset();
   vi.stubGlobal("fetch", fetchMock);
   fetchMock.mockImplementation(async () => new Response(JSON.stringify({ job_id: "job_42" }), { status: 200 }));
-  m.getAuthContext.mockResolvedValue({ userId: "usr_1", workspaceId: WS });
+  m.getAuthContext.mockResolvedValue({ userId: "usr_1", workspaceId: WS, authMethod: "cookie" });
   m.jobAnlegen.mockResolvedValue(undefined);
   m.assertDealInWorkspace.mockResolvedValue(true);
   m.beimNeuenKv.mockResolvedValue({ quelle: null });
@@ -353,6 +353,19 @@ describe("POST /api/tools/run: Rechnung (Plan 9)", () => {
     m.getAuthContext.mockResolvedValue({ userId: "usr_1", workspaceId: WS, authMethod: "api_key" });
     await run("rechnungen-und-auftragsbestaetigungen", { document_type: "RE", _deal_record_id: "deal_1" });
     expect(m.reservieren).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ durchAgent: true }));
+  });
+
+  it("Cookie-Sitzung über MCP (ueberMcp) wird abgewiesen: als Agent geprüft (durchAgent)", async () => {
+    m.getAuthContext.mockResolvedValue({ userId: "usr_1", workspaceId: WS, authMethod: "cookie", ueberMcp: true });
+    await run("rechnungen-und-auftragsbestaetigungen", { document_type: "RE", _deal_record_id: "deal_1" });
+    expect(m.reservieren).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ durchAgent: true }));
+  });
+
+  it("Cookie-Sitzung ohne ueberMcp geht weiter durch: als Mensch geprüft", async () => {
+    m.getAuthContext.mockResolvedValue({ userId: "usr_1", workspaceId: WS, authMethod: "cookie" });
+    const res = await run("rechnungen-und-auftragsbestaetigungen", { document_type: "RE", _deal_record_id: "deal_1" });
+    expect(res.status).toBe(200);
+    expect(m.reservieren).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ durchAgent: false }));
   });
 
   it("VPS-Fehler beim Start: Rechnung sofort verworfen", async () => {

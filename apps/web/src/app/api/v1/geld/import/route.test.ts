@@ -36,6 +36,21 @@ describe("POST /api/v1/geld/import", () => {
     expect(m.buchen).not.toHaveBeenCalled();
   });
 
+  it("Cookie-Sitzung über MCP (ueberMcp) wird abgewiesen: 403 wie ein Schlüssel", async () => {
+    m.ctx = { userId: "u1", workspaceId: "w1", authMethod: "cookie", ueberMcp: true };
+    const r = await POST(req({ aktion: "pruefen", csv: "x" }));
+    expect(r.status).toBe(403);
+    expect((await r.json()).error.message).toBe("Importieren darf hier nur ein Mensch.");
+    expect((await POST(req({ aktion: "buchen", csv: "x", pruefcode: "abc" }))).status).toBe(403);
+    expect(m.pruefen).not.toHaveBeenCalled();
+    expect(m.buchen).not.toHaveBeenCalled();
+  });
+
+  it("Cookie-Sitzung ohne ueberMcp geht weiter durch", async () => {
+    expect((await POST(req({ aktion: "pruefen", csv: "a;b" }))).status).toBe(200);
+    expect(m.pruefen).toHaveBeenCalledWith("w1", "a;b");
+  });
+
   it("prüfen und buchen im Workspace", async () => {
     expect((await POST(req({ aktion: "pruefen", csv: "a;b" }))).status).toBe(200);
     expect(m.pruefen).toHaveBeenCalledWith("w1", "a;b");
