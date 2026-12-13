@@ -9,12 +9,14 @@ import {
   API_KEY_GELD_SCOPE,
   KEIN_GELD_BUCHEN_TEXT,
   KEIN_GELD_LESEN_TEXT,
+  MCP_SITZUNG_GELD_TEXT,
   NUR_LESEN_GELD_TEXT,
   geldScopeNoetig,
   hasApiKeyScope,
   isReadOnlyApiKeyScopes,
   isSafeHttpMethod,
 } from "@/lib/api-key-scopes";
+import { MCP_WERKZEUG_HEADER } from "@/lib/dunkel-abschaltung";
 import {
   ensureUserWorkspaceAccess,
   getSingletonWorkspaceId,
@@ -42,6 +44,11 @@ export interface AuthContext {
   apiKeyId?: string;
   /** Schlüssel trägt den Scope „geld“ (Lohn und Geld über MCP, P3). Sitzungen: nie. */
   apiKeyGeld?: boolean;
+  /**
+   * Cookie-Sitzung, die über ein MCP-Werkzeug kommt (Kopf `x-crm-mcp-tool`, setzt der
+   * MCP-Client bei jedem Aufruf). Geld-Pfade sind dann gesperrt, Lohn je Person fehlt.
+   */
+  ueberMcp?: boolean;
 }
 
 /**
@@ -141,12 +148,21 @@ export async function getAuthContext(req: NextRequest): Promise<AuthContext | nu
     return null;
   }
 
+  // Sperre W2 (Nachtrag): eine Sitzung über MCP erreicht die Geld-Pfade nicht, lesend wie
+  // schreibend (dieselbe Liste wie für Schlüssel ohne Scope). Die Oberfläche setzt den Kopf nie.
+  const ueberMcp = req.headers.has(MCP_WERKZEUG_HEADER);
+  if (ueberMcp && geldScopeNoetig(req.nextUrl?.pathname ?? "", req.method || "GET", req.nextUrl?.searchParams)) {
+    rememberApiKeyScopeDenial(req, forbidden(MCP_SITZUNG_GELD_TEXT));
+    return null;
+  }
+
   return {
     userId,
     workspaceId: access.workspaceId,
     workspaceRole: access.role,
     permissions: access.permissions,
     authMethod: "cookie",
+    ...(ueberMcp ? { ueberMcp: true } : {}),
   };
 }
 

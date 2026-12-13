@@ -173,6 +173,9 @@ export class CrmClient {
 
     const headers: Record<string, string> = {
       Accept: "application/json",
+      // Sperre „Lohn und Geld“: der Server erkennt MCP-Aufrufe an diesem Kopf. Mit Sitzungs-
+      // Cookie sind die Geld-Pfade dann gesperrt; mit API-Schlüssel gelten dessen Regeln.
+      "x-crm-mcp-tool": "stdio",
     };
 
     if (this.config.apiKey) {

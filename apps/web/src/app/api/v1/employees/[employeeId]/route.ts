@@ -1,6 +1,6 @@
 import { NextRequest } from "next/server";
 import { getAuthContext, unauthorized, notFound, badRequest, forbidden, success } from "@/lib/api-utils";
-import { KEIN_LOHNSATZ_TEXT } from "@/lib/api-key-scopes";
+import { KEIN_LOHNSATZ_TEXT, MCP_SITZUNG_GELD_TEXT } from "@/lib/api-key-scopes";
 import { darfLohnJePersonSehen, LOHNFELDER, mitarbeiterOhneLohnfelder } from "@/lib/geld-felder";
 import { centAusHourlyRate, SATZ_CENT_MAX, SATZ_CENT_MIN } from "@/lib/einsatz";
 import {
@@ -42,7 +42,7 @@ export async function PATCH(
   // „Lohn und Geld“; Stammdaten (Name, Erfahrung, Foto) bleiben frei.
   const lohnErlaubt = darfLohnJePersonSehen(ctx);
   if (!lohnErlaubt && body && typeof body === "object" && LOHNFELDER.some((f) => f !== "saldoTotal" && f in body)) {
-    return forbidden(KEIN_LOHNSATZ_TEXT);
+    return forbidden(ctx.ueberMcp ? MCP_SITZUNG_GELD_TEXT : KEIN_LOHNSATZ_TEXT);
   }
   const rate = body && typeof body === "object" ? (body as { hourlyRate?: unknown }).hourlyRate : undefined;
   if (rate !== undefined) {

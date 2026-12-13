@@ -267,3 +267,72 @@ describe("Fixwelle W1 und W4 über getAuthContext", () => {
     expect((await ergebnis("/api/v1/deals/%E0%A4%A/expenses", "GET", ["*"])).status).toBe(403);
   });
 });
+
+describe("Nachtrag: Cookie-Sitzung über MCP (Kopf x-crm-mcp-tool) erreicht keine Geld-Pfade", () => {
+  const MCP_TEXT = "Lohn und Geld gehen über MCP nur mit einem API-Schlüssel mit dem Haken „Lohn und Geld“.";
+
+  async function sitzung(pfad: string, method: string, kopf?: string) {
+    mocks.getSession.mockResolvedValue({ user: { id: "user1" } });
+    mocks.selects = [[{ approvalStatus: "approved", isAppAdmin: false, role: "member" }]];
+    mocks.ensureUserWorkspaceAccess.mockResolvedValue({ workspaceId: "ws1", role: "admin", permissions: {} });
+    const headers = new Headers();
+    if (kopf !== undefined) headers.set("x-crm-mcp-tool", kopf);
+    const req = new NextRequest(`http://localhost${pfad}`, { method, headers });
+    const ctx = await getAuthContext(req);
+    if (ctx) return { ctx, status: 200, body: null as Record<string, any> | null };
+    const res = unauthorized(req);
+    return { ctx: null, status: res.status, body: (await res.json()) as Record<string, any> };
+  }
+
+  it("Geld-Pfade lesend und schreibend: 403 mit deutschem Text, für jeden Werkzeugnamen", async () => {
+    for (const [pfad, method] of [
+      ["/api/v1/financial/bookings", "POST"],
+      ["/api/v1/deals/d1/expenses", "POST"],
+      ["/api/v1/deals/abc%2Fdef/expenses", "POST"],
+      ["/api/v1/private-transactions", "GET"],
+      ["/api/v1/deals/d1/lohn", "GET"],
+      ["/api/v1/employees/m1", "GET"],
+      ["/api/v1/geld/uebersicht", "GET"],
+      ["/api/v1/geld/orte", "POST"],
+      ["/api/v1/financial/receipt?type=ledger&id=l1", "GET"],
+    ] as const) {
+      for (const kopf of ["crm_api", "mcp", "crm_update_deal_quotation"]) {
+        const r = await sitzung(pfad, method, kopf);
+        expect(r.status, `${method} ${pfad} ${kopf}`).toBe(403);
+        expect(r.body?.error.message).toBe(MCP_TEXT);
+      }
+    }
+  });
+
+  it("freie Pfade über MCP: Sitzung geht durch und ist als MCP markiert", async () => {
+    for (const [pfad, method] of [
+      ["/api/v1/financial/overview", "GET"],
+      ["/api/v1/financial/bookings", "GET"],
+      ["/api/v1/deals/d1/expenses", "GET"],
+      ["/api/v1/financial/receipt?type=expense&id=e1", "GET"],
+      ["/api/v1/calendar/events", "GET"],
+    ] as const) {
+      expect((await sitzung(pfad, method, "crm_api")).ctx, pfad).toMatchObject({ authMethod: "cookie", ueberMcp: true });
+    }
+  });
+
+  it("Oberfläche ohne Kopf bleibt vollständig unverändert", async () => {
+    for (const [pfad, method] of [
+      ["/api/v1/financial/bookings", "POST"],
+      ["/api/v1/private-transactions", "GET"],
+      ["/api/v1/geld/orte", "POST"],
+      ["/api/v1/financial/receipt?type=ledger&id=l1", "GET"],
+    ] as const) {
+      const r = await sitzung(pfad, method);
+      expect(r.ctx, pfad).toMatchObject({ authMethod: "cookie" });
+      expect(r.ctx?.ueberMcp, pfad).toBeFalsy();
+    }
+  });
+
+  it("API-Schlüssel mit Kopf: es gelten die Regeln des Schlüssels", async () => {
+    primeKey(["*", "geld"]);
+    const headers = new Headers({ authorization: "Bearer oc_sk_test", "x-crm-mcp-tool": "crm_api" });
+    const ctx = await getAuthContext(new NextRequest("http://localhost/api/v1/financial/bookings", { method: "POST", headers }));
+    expect(ctx).toMatchObject({ authMethod: "api_key", apiKeyGeld: true });
+  });
+});

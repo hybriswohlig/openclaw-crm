@@ -5,9 +5,15 @@
  * Sitzungen und Schlüssel mit Scope sehen alles wie bisher.
  */
 
-/** Darf der Aufrufer Lohn je Person, Konto und Privates sehen? Cookie ja, Schlüssel nur mit Scope. */
-export function darfLohnJePersonSehen(ctx: { authMethod?: "cookie" | "api_key"; apiKeyGeld?: boolean }): boolean {
-  return ctx.authMethod !== "api_key" || ctx.apiKeyGeld === true;
+/** Darf der Aufrufer Lohn je Person, Konto und Privates sehen? Oberfläche ja, Schlüssel nur mit Scope, Sitzung über MCP nie. */
+export function darfLohnJePersonSehen(ctx: {
+  authMethod?: "cookie" | "api_key";
+  apiKeyGeld?: boolean;
+  ueberMcp?: boolean;
+}): boolean {
+  if (ctx.authMethod === "api_key") return ctx.apiKeyGeld === true;
+  // Cookie-Sitzung über MCP: wie ein Schlüssel ohne Scope (Nachtrag).
+  return ctx.ueberMcp !== true;
 }
 
 function ohne<T extends object>(obj: T, felder: readonly string[]): T {

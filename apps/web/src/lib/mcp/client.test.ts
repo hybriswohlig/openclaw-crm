@@ -371,3 +371,38 @@ describe("CrmClient extra headers (Plan 14)", () => {
     });
   });
 });
+
+describe("CrmClient kennzeichnet jeden Aufruf als MCP (Sperre W2, Nachtrag)", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  function client(extra: Record<string, unknown> = {}) {
+    return new CrmClient({
+      cookie: "better-auth.session_token=abc",
+      userId: "u1",
+      workspaceId: "w1",
+      workspaceRole: "admin",
+      baseUrl: "https://crm.example.test",
+      ...extra,
+    });
+  }
+
+  it("ohne eigenen Wert sendet der Client x-crm-mcp-tool: mcp, auch mit Cookie", async () => {
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ data: {} }), { headers: { "content-type": "application/json" } }));
+    vi.stubGlobal("fetch", fetchMock);
+    await client().request("/api/v1/financial/overview");
+    const init = (fetchMock.mock.calls[0] as unknown as [URL, { headers: Record<string, string> }])[1];
+    expect(init.headers["x-crm-mcp-tool"]).toBe("mcp");
+    expect(init.headers.Cookie).toBe("better-auth.session_token=abc");
+  });
+
+  it("ein leerer oder anders geschriebener Wert lässt den Kopf nicht weg", async () => {
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ data: {} }), { headers: { "content-type": "application/json" } }));
+    vi.stubGlobal("fetch", fetchMock);
+    await client().request("/api/v1/financial/bookings", { method: "POST", body: {}, headers: { "X-CRM-MCP-TOOL": "" } });
+    const init = (fetchMock.mock.calls[0] as unknown as [URL, { headers: Record<string, string> }])[1];
+    const werte = Object.entries(init.headers).filter(([k]) => k.toLowerCase() === "x-crm-mcp-tool").map(([, v]) => v);
+    expect(werte).toEqual(["mcp"]);
+  });
+});

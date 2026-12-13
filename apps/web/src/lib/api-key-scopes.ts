@@ -61,6 +61,8 @@ export const KEIN_GELD_LESEN_TEXT = `Dieser API-Schlüssel darf Lohn und Geld ni
 export const KEIN_GELD_BUCHEN_TEXT = `Dieser API-Schlüssel darf in Lohn und Geld nicht buchen. ${HAKEN_SETZEN}`;
 /** Lohnsätze, Lohnart und Pauschale einer Person per Schlüssel ohne Scope ändern. */
 export const KEIN_LOHNSATZ_TEXT = `Lohnsätze, Lohnart und Pauschale ändert ein API-Schlüssel nur mit „Lohn und Geld“. ${HAKEN_SETZEN}`;
+/** Cookie-Sitzung über ein MCP-Werkzeug (Kopf `x-crm-mcp-tool`) auf einem Geld-Pfad. */
+export const MCP_SITZUNG_GELD_TEXT = "Lohn und Geld gehen über MCP nur mit einem API-Schlüssel mit dem Haken „Lohn und Geld“.";
 /** Ablehnung für Nur-Lese-Schlüssel mit Scope „geld“, wenn sie buchen wollen. */
 export const NUR_LESEN_GELD_TEXT = "Dieser API-Schlüssel darf Lohn und Geld nur lesen, nicht buchen.";
 

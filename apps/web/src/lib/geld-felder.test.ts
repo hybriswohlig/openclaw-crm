@@ -92,3 +92,10 @@ describe("Felder weglassen", () => {
     ).toEqual({ id: "m1", name: "Ada", active: true });
   });
 });
+
+describe("Nachtrag: Sitzung über MCP", () => {
+  it("Cookie mit MCP-Kopf sieht Lohn je Person nicht", () => {
+    expect(darfLohnJePersonSehen({ authMethod: "cookie", ueberMcp: true })).toBe(false);
+    expect(darfLohnJePersonSehen({ authMethod: "cookie", ueberMcp: false })).toBe(true);
+  });
+});

@@ -2,6 +2,7 @@
  * HTTP client used by MCP tools to call the CRM REST API with the caller's auth.
  */
 import { MAX_MCP_INLINE_BYTES } from "@/lib/attachment-content";
+import { MCP_WERKZEUG_HEADER } from "@/lib/dunkel-abschaltung";
 
 export class CrmApiError extends Error {
   constructor(
@@ -38,6 +39,9 @@ export interface RequestOptions {
   headers?: Record<string, string>;
 }
 
+/** Kopf, an dem der Server Aufrufe aus dem MCP erkennt. */
+const MCP_KOPF = MCP_WERKZEUG_HEADER;
+
 /** Header, die nur der Client selbst setzt (Anmeldung, Format). */
 const RESERVIERTE_HEADER = new Set(["accept", "authorization", "cookie", "content-type"]);
 
@@ -64,9 +68,16 @@ export class CrmClient {
     }
 
     const headers: Record<string, string> = {};
+    let werkzeug = "";
     for (const [k, v] of Object.entries(options.headers ?? {})) {
-      if (!RESERVIERTE_HEADER.has(k.toLowerCase())) headers[k] = v;
+      const name = k.toLowerCase();
+      if (name === MCP_KOPF) werkzeug = v.trim();
+      else if (!RESERVIERTE_HEADER.has(name)) headers[k] = v;
     }
+    // Sperre W2 (Nachtrag): jeder Aufruf aus dem MCP trägt den Kopf, auch mit Cookie-Sitzung.
+    // Der Server sperrt damit die Geld-Pfade für Sitzungen über MCP. Werkzeuge können nur den
+    // Wert setzen (crm_api, crm_update_deal_quotation), nie den Kopf weglassen.
+    headers[MCP_KOPF] = werkzeug || "mcp";
     headers.Accept = "application/json";
 
     if (this.auth.bearerToken) {
