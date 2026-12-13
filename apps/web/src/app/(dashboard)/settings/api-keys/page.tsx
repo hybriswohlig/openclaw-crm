@@ -260,6 +260,7 @@ export default function ApiKeysPage() {
                       variant="ghost"
                       size="icon"
                       onClick={() => setRevokeTarget(key)}
+                      aria-label={`${key.name} widerrufen`}
                       className="h-8 w-8 text-muted-foreground hover:text-destructive"
                     >
                       <Trash2 className="h-4 w-4" />
