@@ -2,7 +2,7 @@ import { db } from "@/db";
 import { apiKeys } from "@/db/schema";
 import { eq, and, isNull } from "drizzle-orm";
 import { createHash, randomBytes } from "crypto";
-import { readApiKeyScopes } from "@/lib/api-key-scopes";
+import { readApiKeyScopes, scopesMitGeld } from "@/lib/api-key-scopes";
 
 function hashKey(key: string): string {
   return createHash("sha256").update(key).digest("hex");
@@ -86,4 +86,37 @@ export async function revokeApiKey(keyId: string, workspaceId: string) {
     .returning({ id: apiKeys.id });
 
   return result.length > 0;
+}
+
+/**
+ * Haken „Lohn und Geld“ an einem bestehenden Schlüssel setzen oder entfernen
+ * (Sperre W2). Schlüsselwert, Hash und Typ (voll oder nur lesen) bleiben, nur
+ * der Scope „geld“ kommt dazu oder fällt weg. Nur lebende Schlüssel dieses
+ * Workspace; sonst `null`. Wer das darf, prüft die Route (nur Menschen, Admin).
+ */
+export async function setzeApiKeyGeld(keyId: string, workspaceId: string, geld: boolean) {
+  return db.transaction(async (tx) => {
+    const [alt] = await tx
+      .select({ scopes: apiKeys.scopes })
+      .from(apiKeys)
+      .where(and(eq(apiKeys.id, keyId), eq(apiKeys.workspaceId, workspaceId), isNull(apiKeys.revokedAt)))
+      .for("update")
+      .limit(1);
+    if (!alt) return null;
+    const [neu] = await tx
+      .update(apiKeys)
+      // Array, nicht JSON.stringify: der jsonb-Encoder serialisiert einmal.
+      .set({ scopes: scopesMitGeld(alt.scopes, geld) })
+      .where(and(eq(apiKeys.id, keyId), eq(apiKeys.workspaceId, workspaceId), isNull(apiKeys.revokedAt)))
+      .returning({
+        id: apiKeys.id,
+        keyPrefix: apiKeys.keyPrefix,
+        name: apiKeys.name,
+        scopes: apiKeys.scopes,
+        expiresAt: apiKeys.expiresAt,
+        lastUsedAt: apiKeys.lastUsedAt,
+        createdAt: apiKeys.createdAt,
+      });
+    return neu ? { ...neu, scopes: readApiKeyScopes(neu.scopes) } : null;
+  });
 }

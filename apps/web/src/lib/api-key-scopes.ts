@@ -31,7 +31,9 @@
  * column encoder serializes it once):
  * - UI “Voller Zugriff” and the server default when `scopes` is omitted: `["*"]`
  * - UI “Nur lesen”: `["read"]`
- * - UI Haken „Lohn und Geld“ (P3) hängt `"geld"` an: `["*","geld"]` oder `["read","geld"]`
+ * - UI Haken „Lohn und Geld“ (P3) hängt `"geld"` an: `["*","geld"]` oder `["read","geld"]`;
+ *   an bestehenden Schlüsseln setzt und entfernt ihn `PATCH /api/v1/api-keys/[id]` (nur Menschen,
+ *   Admin) über `scopesMitGeld`, der Typ bleibt
  * - DB column default, if a row is inserted without the column: `["*"]`
  * - `POST /api/v1/api-keys` may store any string array the caller sends
  *

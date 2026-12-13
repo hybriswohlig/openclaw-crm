@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getAuthContext, unauthorized, badRequest, success, requireAdmin } from "@/lib/api-utils";
-import { API_KEY_FULL_SCOPES } from "@/lib/api-key-scopes";
+import { getAuthContext, unauthorized, badRequest, success, requireAdmin, forbidden } from "@/lib/api-utils";
+import { API_KEY_FULL_SCOPES, API_KEY_GELD_SCOPE, hasApiKeyScope } from "@/lib/api-key-scopes";
 import { createApiKey, listApiKeys } from "@/services/api-keys";
 
 /** GET /api/v1/api-keys — List all API keys for workspace */
@@ -40,6 +40,11 @@ export async function POST(req: NextRequest) {
       return badRequest("scopes must be an array of strings");
     }
     scopes = body.scopes;
+  }
+  // Sperre W2: „Lohn und Geld“ vergibt nur ein Mensch, sonst legte sich ein
+  // Agent mit vollem Schlüssel einfach einen zweiten mit dem Scope an.
+  if (ctx.authMethod !== "cookie" && scopes && hasApiKeyScope(scopes, API_KEY_GELD_SCOPE)) {
+    return forbidden("Einen Schlüssel mit „Lohn und Geld“ legt nur ein Mensch in den Einstellungen an.");
   }
 
   try {
