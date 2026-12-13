@@ -275,8 +275,8 @@ export async function vorlageFuerBuchungPruefen(tx: DbExecutor, ws: string, v: {
       and(
         eq(expenses.workspaceId, ws),
         eq(expenses.vorlageId, v.id),
-        // Gleicher Zeitraum oder überlappend nach einem Rhythmuswechsel (Monat im gebuchten Jahr und umgekehrt, K7).
-        sql`(${expenses.vorlageZeitraum} = ${v.zeitraum} or (length(${expenses.vorlageZeitraum}) <> length(${v.zeitraum}) and left(${expenses.vorlageZeitraum}, 4) = left(${v.zeitraum}, 4)))`,
+        // Nur genau dieser Zeitraum (Abschlussreview K1: ein Monat sperrt nach einem Rhythmuswechsel nicht das Jahr).
+        eq(expenses.vorlageZeitraum, v.zeitraum),
         sql`not exists (select 1 from expenses s where s.storno_von_expense_id = "expenses"."id" and s.workspace_id = ${ws})`,
       ),
     )

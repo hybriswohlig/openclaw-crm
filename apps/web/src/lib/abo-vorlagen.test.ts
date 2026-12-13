@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import {
   aboZeitraum,
   offeneZeitraeume,
-  ueberlappt,
   faelligAm,
   faelligeAus,
   pruefeAboVorlage,
@@ -120,11 +119,16 @@ describe("faelligeAus (Fixwelle 1 W1)", () => {
     expect(faelligeAus([jahr], leer, "2026-12-20", START).map((x) => x.zeitraum)).toEqual(["2027"]);
   });
 
-  it("K7: nach einem Rhythmuswechsel gilt ein gebuchter Zeitraum für den überlappenden neuen", () => {
-    const jetztJaehrlich = vorlage({ id: "v", rhythmus: "jaehrlich", tag: 1, monat: 12 });
-    expect(faelligeAus([jetztJaehrlich], new Map([["v", ["2026-12"]]]), "2026-12-14", START)).toEqual([]);
-    const jetztMonatlich = vorlage({ id: "w", tag: 1 });
-    expect(faelligeAus([jetztMonatlich], new Map([["w", ["2026"]]]), "2027-01-02", START).map((x) => x.zeitraum)).toEqual(["2027-01"]);
+  it("Rhythmuswechsel (Abschlussreview K1): nur Zeiträume desselben Rhythmus sind erledigt; „Fällig ab“ ab dem Wechsel", () => {
+    // Monatlich, Januar 2027 gebucht, im Februar (10.02.) auf jährlich am 15.03. umgestellt: am 10.03. fällig.
+    const jahr = vorlage({ id: "v", rhythmus: "jaehrlich", tag: 15, monat: 3, giltAb: "2027-02-10" });
+    expect(faelligeAus([jahr], new Map([["v", ["2027-01"]]]), "2027-03-10", START).map((x) => x.zeitraum)).toEqual(["2027"]);
+    // Monatlich, Dezember gebucht, am 14.12. auf jährlich am 01.12. umgestellt: 2026 lag vor „Fällig ab“, also erst 2027.
+    const dez = vorlage({ id: "w", rhythmus: "jaehrlich", tag: 1, monat: 12, giltAb: "2026-12-14" });
+    expect(faelligeAus([dez], new Map([["w", ["2026-12"]]]), "2026-12-20", START)).toEqual([]);
+    // Jährlich 2026 gebucht, dann monatlich: nur gebuchte Monate zählen; ab „Fällig ab“ ist jeder Monat offen.
+    const monat = vorlage({ id: "m", tag: 1, giltAb: "2027-01-01" });
+    expect(faelligeAus([monat], new Map([["m", ["2026"]]]), "2027-01-02", START).map((x) => x.zeitraum)).toEqual(["2027-01"]);
   });
 
   it("vor dem Start (Start null) ist nichts fällig", () => {
@@ -132,18 +136,11 @@ describe("faelligeAus (Fixwelle 1 W1)", () => {
   });
 });
 
-describe("offeneZeitraeume und ueberlappt", () => {
+describe("offeneZeitraeume", () => {
   it("Monatsende im Februar, höchstens 60 Zeiträume", () => {
     const v = vorlage({ tag: 31, giltAb: "2027-01-01" });
     expect(offeneZeitraeume(v, "2027-01-01", "2027-03-05", [])).toEqual(["2027-01", "2027-02"]);
     expect(offeneZeitraeume(vorlage({ tag: 1, giltAb: "2000-01-01" }), "2000-01-01", "2026-12-14", []).length).toBe(60);
-  });
-  it("ueberlappt", () => {
-    expect(ueberlappt("2026-12", "2026")).toBe(true);
-    expect(ueberlappt("2026", "2026-03")).toBe(true);
-    expect(ueberlappt("2026-12", "2026-11")).toBe(false);
-    expect(ueberlappt("2026", "2027")).toBe(false);
-    expect(ueberlappt("2026-12", "2026-12")).toBe(true);
   });
 });
 

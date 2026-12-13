@@ -183,7 +183,8 @@ export async function vorlageAnlegen(ws: string, e: unknown, userId: string | nu
 
 /**
  * Vorlage ändern (auch ein- und ausschalten). Die geänderte Vorlage wird als
- * Ganzes neu geprüft. Gebuchte Ausgaben bleiben, wie sie sind.
+ * Ganzes neu geprüft. Gebuchte Ausgaben bleiben, wie sie sind. Ändert sich
+ * der Rhythmus und kommt kein „Fällig ab“ mit, gilt sie ab heute.
  */
 export async function vorlageAendern(ws: string, id: string, patch: unknown, ex: DbExecutor = db): Promise<AboVorlageKern> {
   const teil = pruefeAboVorlage(patch, { teilweise: true });
@@ -194,6 +195,11 @@ export async function vorlageAendern(ws: string, id: string, patch: unknown, ex:
   const ganz = pruefeAboVorlage({ ...altWerte, ...teil.wert });
   if (!ganz.ok) throw new AboFehler("EINGABE", ganz.fehler);
   await bezugPruefen(ws, ganz.wert, ex, alt.geldortId);
+  // Rhythmuswechsel (Abschlussreview K1): ohne eigene Angabe gilt die Vorlage ab heute neu,
+  // sonst würden alte Zeiträume des anderen Rhythmus wieder fällig.
+  const rhythmusNeu = ganz.wert.rhythmus !== alt.rhythmus;
+  const angegeben = (teil.wert as { giltAb?: string | null }).giltAb;
+  const giltAb = angegeben ?? (rhythmusNeu ? berlinDateString() : alt.giltAb);
   const [z] = await ex
     .update(ausgabeVorlagen)
     .set({
@@ -207,7 +213,7 @@ export async function vorlageAendern(ws: string, id: string, patch: unknown, ex:
       monat: ganz.wert.monat,
       notiz: ganz.wert.notiz,
       aktiv: ganz.wert.aktiv,
-      giltAb: ganz.wert.giltAb ?? alt.giltAb,
+      giltAb,
       updatedAt: new Date(),
     })
     .where(and(eq(ausgabeVorlagen.id, id), eq(ausgabeVorlagen.workspaceId, ws)))

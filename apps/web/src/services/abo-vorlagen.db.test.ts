@@ -208,12 +208,20 @@ describe.skipIf(!url)("Abo-Vorlagen auf Postgres", { timeout: 60_000 }, () => {
     expect((await faelligeAbos(ws)).filter((x) => x.vorlageId === v.id)).toEqual([]);
   });
 
-  it("K7: nach dem Wechsel auf jährlich ist ein gebuchter Monat kein offenes Jahr; Buchen des Jahres wird abgelehnt", async () => {
-    const v = await vorlageAnlegen(ws, { ...basis(), name: "Wechsel" }, "u1");
+  it("Abschlussreview K1: Rhythmuswechsel setzt „Fällig ab“ auf heute, ein gebuchter Monat sperrt das Jahr nicht; „Fällig ab“ wählbar", async () => {
+    const v = await vorlageAnlegen(ws, { ...basis(), name: "Wechsel", giltAb: "2026-01-01" }, "u1");
     await aboBuchen(ws, { vorlageId: v.id, zeitraum: monat }, "u1");
-    await vorlageAendern(ws, v.id, { rhythmus: "jaehrlich", monat: Number(heute.slice(5, 7)) });
+    const neu = await vorlageAendern(ws, v.id, { rhythmus: "jaehrlich", monat: Number(heute.slice(5, 7)) });
+    expect(neu.giltAb).toBe(heute);
+    // Fälligkeit heute, „Fällig ab“ heute: das Jahr ist offen und lässt sich buchen.
+    expect((await faelligeAbos(ws)).filter((x) => x.vorlageId === v.id).map((x) => x.zeitraum)).toEqual([heute.slice(0, 4)]);
+    await aboBuchen(ws, { vorlageId: v.id, zeitraum: heute.slice(0, 4) }, "u1");
     expect((await faelligeAbos(ws)).filter((x) => x.vorlageId === v.id)).toEqual([]);
-    expect(await code(aboBuchen(ws, { vorlageId: v.id, zeitraum: heute.slice(0, 4) }, "u1"))).toBe("VORLAGE_SCHON_GEBUCHT");
+    // Ausdrücklich gewähltes „Fällig ab“ gewinnt beim Wechsel.
+    const w = await vorlageAendern(ws, v.id, { rhythmus: "monatlich", monat: null, giltAb: "2027-02-01" });
+    expect(w.giltAb).toBe("2027-02-01");
+    // Ohne Wechsel des Rhythmus bleibt „Fällig ab“.
+    expect((await vorlageAendern(ws, v.id, { betragCents: 5000 })).giltAb).toBe("2027-02-01");
   });
 
   it("K11: zwei gleichzeitige Buchungen desselben Abos und Zeitraums: genau eine gelingt, die andere VORLAGE_SCHON_GEBUCHT", async () => {

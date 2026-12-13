@@ -315,7 +315,11 @@ function AboFormular({
             id={id("rhythmus")}
             className="lg-input einst-auswahl"
             value={e.rhythmus}
-            onChange={(ev) => setE({ ...e, rhythmus: ev.target.value as AboRhythmus, monat: ev.target.value === "jaehrlich" ? e.monat || "1" : "" })}
+            onChange={(ev) => {
+              const r = ev.target.value as AboRhythmus;
+              // Neuer Rhythmus gilt ab heute (wie im Dienst); „Fällig ab“ bleibt änderbar.
+              setE({ ...e, rhythmus: r, monat: r === "jaehrlich" ? e.monat || "1" : "", giltAb: r !== start.rhythmus ? berlinDateString() : start.giltAb });
+            }}
             disabled={s.laeuft}
           >
             {ABO_RHYTHMEN.map((r) => (

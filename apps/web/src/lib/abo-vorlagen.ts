@@ -7,9 +7,10 @@
  * „gilt ab“ und dem Start der Lohnabrechnung liegt, bis zum letzten, dessen
  * Fälligkeitstag höchstens den Vorlauf (7 Tage monatlich, 14 jährlich) nach
  * heute liegt, solange dafür nichts gebucht und nichts übersprungen ist.
- * Verpasste Zeiträume bleiben also stehen (Fixwelle 1 W1). Ein gebuchter oder
- * übersprungener Zeitraum erledigt auch jeden überlappenden Zeitraum des
- * anderen Rhythmus (Rhythmuswechsel, K7).
+ * Verpasste Zeiträume bleiben also stehen (Fixwelle 1 W1). Erledigt ist nur
+ * genau der gebuchte oder übersprungene Zeitraum. Beim Wechsel des Rhythmus
+ * setzt der Dienst „Fällig ab“ auf den Tag der Änderung (Abschlussreview K1),
+ * so werden alte Zeiträume des anderen Rhythmus nicht wieder fällig.
  */
 import { EXPENSE_CATEGORIES } from "./expense-categories";
 
@@ -110,13 +111,6 @@ export function naechsterZeitraum(rhythmus: AboRhythmus, z: string): string {
   return monat === 12 ? `${jahr + 1}-01` : `${jahr}-${zwei(monat + 1)}`;
 }
 
-/** Überlappen sich zwei Zeiträume (gleich, oder Monat im Jahr)? Für den Rhythmuswechsel (K7). */
-export function ueberlappt(a: string, b: string): boolean {
-  if (a === b) return true;
-  if (a.length === b.length) return false;
-  return a.slice(0, 4) === b.slice(0, 4);
-}
-
 function tagePlus(tag: string, tage: number): string {
   const d = new Date(`${tag}T12:00:00Z`);
   d.setUTCDate(d.getUTCDate() + tage);
@@ -132,8 +126,7 @@ export function ersterZeitraum(v: Pick<AboVorlageKern, "rhythmus" | "tag" | "mon
 
 /**
  * Offene Zeiträume einer Vorlage: ab dem ersten (Fälligkeit ≥ `ab`) bis zum
- * letzten mit Fälligkeit ≤ heute + Vorlauf, ohne die, die ein erledigter
- * Zeitraum überlappt. Höchstens `ABO_MAX_ZEITRAEUME` (die jüngsten).
+ * letzten mit Fälligkeit ≤ heute + Vorlauf, ohne die erledigten. Höchstens `ABO_MAX_ZEITRAEUME` (die jüngsten).
  */
 export function offeneZeitraeume(
   v: Pick<AboVorlageKern, "rhythmus" | "tag" | "monat">,
@@ -144,7 +137,8 @@ export function offeneZeitraeume(
   const grenze = tagePlus(heute, ABO_VORLAUF_TAGE[v.rhythmus]);
   const out: string[] = [];
   for (let z = ersterZeitraum(v, ab), n = 0; faelligAm(v, z) <= grenze && n < 2000; z = naechsterZeitraum(v.rhythmus, z), n++) {
-    if (!erledigt.some((e) => ueberlappt(e, z))) out.push(z);
+    // Nur derselbe Zeitraum (also derselbe Rhythmus) ist erledigt; nach einem Rhythmuswechsel setzt „Fällig ab“ die Grenze.
+    if (!erledigt.includes(z)) out.push(z);
   }
   return out.slice(-ABO_MAX_ZEITRAEUME);
 }
