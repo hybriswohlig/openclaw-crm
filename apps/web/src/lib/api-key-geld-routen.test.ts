@@ -105,7 +105,7 @@ describe("API-Schlüssel auf /api/v1/geld/** (W2)", () => {
   it("andere Pfade und Cookie-Sitzungen unverändert", async () => {
     expect((await ergebnis("/api/v1/calendar/events", "GET", ["*"])).ctx).toMatchObject({ apiKeyGeld: false });
     expect((await ergebnis("/api/v1/geldboerse", "GET", ["*"])).ctx).toMatchObject({ apiKeyGeld: false });
-    expect((await ergebnis("/api/v1/financial/bookings", "POST", ["*"])).ctx).toMatchObject({ apiKeyAccess: "full" });
+    expect((await ergebnis("/api/v1/financial/bookings", "GET", ["*"])).ctx).toMatchObject({ apiKeyAccess: "full" });
     // Nur-Lese-Schlüssel außerhalb von /geld schreibend: wie bisher die englische Meldung.
     const alt = await ergebnis("/api/v1/notifications/mark-all-read", "POST", ["read"]);
     expect(alt.status).toBe(403);
@@ -134,6 +134,118 @@ describe("API-Schlüssel auf /api/v1/geld/** (W2)", () => {
       expect(text, f).toContain("getAuthContext(req)");
       expect(text, f).toContain("unauthorized(req)");
       expect(text, f).not.toMatch(/unauthorized\(\s*\)/);
+    }
+  });
+});
+
+const KEIN_GELD =
+  "Dieser API-Schlüssel darf Lohn und Geld nicht sehen. Dafür braucht es einen eigenen Schlüssel mit „Lohn und Geld“ (Einstellungen › API-Schlüssel).";
+const NUR_LESEN = "Dieser API-Schlüssel darf Lohn und Geld nur lesen, nicht buchen.";
+
+describe("API-Schlüssel auf den alten Geld-Routen außerhalb von /geld (Sperre W2)", () => {
+  const SCHREIBEN = [
+    ["/api/v1/deals/d1/expenses", "POST"],
+    ["/api/v1/deals/d1/expenses/e1", "PUT"],
+    ["/api/v1/deals/d1/expenses/e1", "DELETE"],
+    ["/api/v1/financial/bookings", "POST"],
+    ["/api/v1/financial/bookings/b1", "PATCH"],
+    ["/api/v1/financial/bookings/b1", "DELETE"],
+    ["/api/v1/deals/d1/employee-costs", "POST"],
+    ["/api/v1/deals/d1/employee-costs/t1", "PUT"],
+    ["/api/v1/employees/m1/ledger", "POST"],
+    ["/api/v1/employee-ledger/l1", "PATCH"],
+    ["/api/v1/private-transactions", "POST"],
+    ["/api/v1/private-transactions/p1", "DELETE"],
+  ] as const;
+  const LESEN = [
+    "/api/v1/deals/d1/lohn",
+    "/api/v1/deals/d1/employee-costs",
+    "/api/v1/employees/m1",
+    "/api/v1/employees/liabilities",
+    "/api/v1/employee-ledger/l1/receipt",
+    "/api/v1/private-transactions",
+  ];
+
+  it("voller Schlüssel ohne Scope: Schreiben 403 mit dem deutschen Text", async () => {
+    for (const [pfad, method] of SCHREIBEN) {
+      const r = await ergebnis(pfad, method, ["*"]);
+      expect(r.status, `${method} ${pfad}`).toBe(403);
+      expect(r.body?.error.message, `${method} ${pfad}`).toBe(KEIN_GELD);
+    }
+    // Auch der doppelt kodierte Produktionswert.
+    const alt = await ergebnis("/api/v1/financial/bookings", "POST", '["*"]');
+    expect(alt.body?.error.message).toBe(KEIN_GELD);
+  });
+
+  it("ohne Scope: Lohn, Konto einzelner Mitarbeiter und Privates auch lesend 403", async () => {
+    for (const pfad of LESEN) {
+      for (const scopes of [["*"], ["read"]]) {
+        const r = await ergebnis(pfad, "GET", scopes);
+        expect(r.status, `${pfad} ${scopes}`).toBe(403);
+        expect(r.body?.error.message).toBe(KEIN_GELD);
+      }
+    }
+  });
+
+  it("ohne Scope: allgemeine Lesewege der MCP-Werkzeuge und die Anzahlung gehen weiter", async () => {
+    for (const [pfad, method, scopes] of [
+      ["/api/v1/financial/overview", "GET", ["read"]],
+      ["/api/v1/financial/bookings", "GET", ["read"]],
+      ["/api/v1/deals/d1/payments", "GET", ["read"]],
+      ["/api/v1/deals/d1/profit", "GET", ["read"]],
+      ["/api/v1/deals/d1/expenses", "GET", ["read"]],
+      ["/api/v1/financial/companies/c1/details", "GET", ["*"]],
+      ["/api/v1/employees", "GET", ["*"]],
+      ["/api/v1/deals/d1/quotation/anzahlung", "PATCH", ["*"]],
+      ["/api/v1/employees/m1", "PATCH", ["*"]],
+    ] as const) {
+      const r = await ergebnis(pfad, method, [...scopes]);
+      expect(r.ctx, `${method} ${pfad}`).toMatchObject({ authMethod: "api_key", apiKeyGeld: false });
+    }
+  });
+
+  it("Nur-Lese-Schlüssel ohne Scope schreibend: der Geld-Text, nicht die englische Meldung", async () => {
+    const r = await ergebnis("/api/v1/deals/d1/expenses", "POST", ["read"]);
+    expect(r.status).toBe(403);
+    expect(r.body?.error.message).toBe(KEIN_GELD);
+  });
+
+  it("Nur-Lese-Schlüssel mit Scope: lesen ja, schreiben 403 mit dem vorhandenen Text", async () => {
+    for (const pfad of LESEN) {
+      expect((await ergebnis(pfad, "GET", ["read", "geld"])).ctx, pfad).toMatchObject({ apiKeyAccess: "read", apiKeyGeld: true });
+    }
+    for (const [pfad, method] of SCHREIBEN) {
+      const r = await ergebnis(pfad, method, ["read", "geld"]);
+      expect(r.status, `${method} ${pfad}`).toBe(403);
+      expect(r.body?.error.message).toBe(NUR_LESEN);
+    }
+  });
+
+  it("voller Schlüssel mit Scope: kommt an jede dieser Routen", async () => {
+    for (const [pfad, method] of SCHREIBEN) {
+      expect((await ergebnis(pfad, method, ["*", "geld"])).ctx, `${method} ${pfad}`).toMatchObject({
+        apiKeyAccess: "full",
+        apiKeyGeld: true,
+      });
+    }
+    for (const pfad of LESEN) {
+      expect((await ergebnis(pfad, "GET", ["*", "geld"])).ctx, pfad).toMatchObject({ apiKeyGeld: true });
+    }
+  });
+
+  it("Schrägstrich am Ende oder doppelte Schrägstriche umgehen die Sperre nicht", async () => {
+    for (const pfad of ["/api/v1/financial/bookings/", "/api/v1//financial/bookings"]) {
+      const r = await ergebnis(pfad, "POST", ["*"]);
+      expect(r.status, pfad).toBe(403);
+    }
+  });
+
+  it("Cookie-Sitzungen bleiben unverändert, auch schreibend und bei Privatem", async () => {
+    for (const [pfad, method] of [...SCHREIBEN, ...LESEN.map((p) => [p, "GET"] as const)]) {
+      mocks.getSession.mockResolvedValue({ user: { id: "user1" } });
+      mocks.selects = [[{ approvalStatus: "approved", isAppAdmin: false, role: "member" }]];
+      mocks.ensureUserWorkspaceAccess.mockResolvedValue({ workspaceId: "ws1", role: "admin", permissions: {} });
+      expect((await ergebnis(pfad, method)).ctx, `${method} ${pfad}`).toMatchObject({ authMethod: "cookie" });
     }
   });
 });

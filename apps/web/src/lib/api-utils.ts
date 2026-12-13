@@ -9,8 +9,8 @@ import {
   API_KEY_GELD_SCOPE,
   KEIN_GELD_ZUGRIFF_TEXT,
   NUR_LESEN_GELD_TEXT,
+  geldScopeNoetig,
   hasApiKeyScope,
-  isGeldApiPath,
   isReadOnlyApiKeyScopes,
   isSafeHttpMethod,
 } from "@/lib/api-key-scopes";
@@ -200,9 +200,10 @@ async function getApiKeyAuthContext(
   const readOnly = isReadOnlyApiKeyScopes(key.scopes);
   const method = (req.method || "GET").toUpperCase();
   const geld = hasApiKeyScope(key.scopes, API_KEY_GELD_SCOPE);
-  // Lohn und Geld (Abschlussreview W2): unter /api/v1/geld nur mit Scope „geld“,
-  // Nur-Lese-Schlüssel dort nur lesend. Die Route gibt die Ablehnung über `unauthorized(req)` weiter.
-  if (isGeldApiPath(req.nextUrl?.pathname ?? "")) {
+  // Lohn und Geld (Abschlussreview W2): unter /api/v1/geld und an den alten Geld-Routen
+  // (`ALTE_GELD_ROUTEN`, Pfad plus Methode) nur mit Scope „geld“, Nur-Lese-Schlüssel dort
+  // nur lesend. Die Route gibt die Ablehnung über `unauthorized(req)` weiter.
+  if (geldScopeNoetig(req.nextUrl?.pathname ?? "", method)) {
     if (!geld) {
       rememberApiKeyScopeDenial(req, forbidden(KEIN_GELD_ZUGRIFF_TEXT));
       return null;

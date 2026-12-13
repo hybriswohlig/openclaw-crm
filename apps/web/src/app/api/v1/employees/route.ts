@@ -8,6 +8,11 @@ export async function GET(req: NextRequest) {
   if (!ctx) return unauthorized(req);
 
   const data = await listEmployees(ctx.workspaceId);
+  // Sperre W2: der Saldo je Person ist Konto einzelner Mitarbeiter. Die Liste selbst
+  // braucht `crm_list_employees` für jeden Schlüssel, den Saldo gibt es nur mit „Lohn und Geld“.
+  if (ctx.authMethod === "api_key" && !ctx.apiKeyGeld) {
+    return success(data.map(({ saldoTotal: _saldo, ...rest }) => rest));
+  }
   return success(data);
 }
 

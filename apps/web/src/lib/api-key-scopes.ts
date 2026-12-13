@@ -56,13 +56,88 @@ export const KEIN_GELD_ZUGRIFF_TEXT =
 /** Ablehnung für Nur-Lese-Schlüssel mit Scope „geld“, wenn sie buchen wollen. */
 export const NUR_LESEN_GELD_TEXT = "Dieser API-Schlüssel darf Lohn und Geld nur lesen, nicht buchen.";
 
-/**
+/*
  * Pfade, die nur Schlüssel mit Scope „geld“ erreichen (Abschlussreview W2):
- * alles unter /api/v1/geld. Die alten Ausgabe- und Firmenbuchungs-Routen
- * bewusst nicht (bestehende Agenten könnten sie nutzen).
+ * alles unter /api/v1/geld und die alten Routen in `ALTE_GELD_ROUTEN`;
+ * beides prüft `geldScopeNoetig`.
  */
-export function isGeldApiPath(pathname: string): boolean {
-  return pathname === "/api/v1/geld" || pathname.startsWith("/api/v1/geld/");
+
+/** `geld`: nur mit Scope „geld“; `frei`: wie jeder andere Pfad. */
+export type GeldRegel = "geld" | "frei";
+
+export interface AlteGeldRoute {
+  /** Pfad mit `[id]` für jedes dynamische Segment. */
+  pfad: string;
+  /** GET, HEAD, OPTIONS. */
+  lesen: GeldRegel;
+  /** Jede andere Methode. */
+  schreiben: GeldRegel;
+}
+
+/**
+ * Sperre W2 (Rest): alte Geld-Routen außerhalb von /api/v1/geld. Schreiben
+ * nur mit Scope „geld“; Lesen nur dort mit Scope, wo Lohn oder Konto einzelner
+ * Mitarbeiter oder Privates zu sehen ist. Die allgemeinen Finanz-Lesewege
+ * (Übersicht, Firmenbuchungen, Firmendetails, Zahlungen, Gewinn, Ausgaben,
+ * Belegbilder) bleiben frei, sie tragen die lesenden MCP-Werkzeuge.
+ *
+ * Bewusst nicht in der Liste:
+ * - `PATCH /deals/[id]/quotation/anzahlung`: Feld im Angebot, kein Geldfluss,
+ *   im Angebotsablauf von Agenten gesetzt (`crm_set_deal_anzahlung`).
+ * - Zahlungen, Rechnungsstorno und -betrag, `POST …/payment-reports/[id]`,
+ *   `/einsatz/**`: lassen schon heute keinen API-Schlüssel zu (nur Menschen).
+ * - `/portal/**` und `/api/crew/**`: eigene Anmeldung, keine API-Schlüssel.
+ *
+ * `api-key-alte-geld-routen.test.ts` hält die Liste gegen die `route.ts`-Dateien.
+ */
+export const ALTE_GELD_ROUTEN: readonly AlteGeldRoute[] = [
+  { pfad: "/api/v1/deals/[id]/expenses", lesen: "frei", schreiben: "geld" },
+  { pfad: "/api/v1/deals/[id]/expenses/[id]", lesen: "frei", schreiben: "geld" },
+  { pfad: "/api/v1/financial/bookings", lesen: "frei", schreiben: "geld" },
+  { pfad: "/api/v1/financial/bookings/[id]", lesen: "frei", schreiben: "geld" },
+  { pfad: "/api/v1/deals/[id]/employee-costs", lesen: "geld", schreiben: "geld" },
+  { pfad: "/api/v1/deals/[id]/employee-costs/[id]", lesen: "geld", schreiben: "geld" },
+  { pfad: "/api/v1/deals/[id]/lohn", lesen: "geld", schreiben: "geld" },
+  { pfad: "/api/v1/employees/[id]/ledger", lesen: "geld", schreiben: "geld" },
+  { pfad: "/api/v1/employees/liabilities", lesen: "geld", schreiben: "geld" },
+  // Mitarbeiter-Akte: GET liefert alle Kontozeilen der Person. Stammdaten ändern bleibt frei.
+  { pfad: "/api/v1/employees/[id]", lesen: "geld", schreiben: "frei" },
+  { pfad: "/api/v1/employee-ledger/[id]", lesen: "geld", schreiben: "geld" },
+  { pfad: "/api/v1/employee-ledger/[id]/receipt", lesen: "geld", schreiben: "geld" },
+  { pfad: "/api/v1/private-transactions", lesen: "geld", schreiben: "geld" },
+  { pfad: "/api/v1/private-transactions/[id]", lesen: "geld", schreiben: "geld" },
+];
+
+/**
+ * Pfad in Segmente: Prozent-Kodierung aufgelöst (auch `%2F`), leere Segmente
+ * (doppelte oder abschließende Schrägstriche) weg, klein geschrieben. Lieber
+ * einmal zu viel sperren als an einer Schreibweise vorbei.
+ */
+function segmente(pathname: string): string[] {
+  let text = pathname;
+  try {
+    text = decodeURIComponent(pathname);
+  } catch {
+    // ungültige Kodierung: Rohtext prüfen
+  }
+  return text
+    .split("/")
+    .filter(Boolean)
+    .map((s) => s.toLowerCase());
+}
+
+const ALTE_GELD_MUSTER = ALTE_GELD_ROUTEN.map((r) => ({ ...r, teile: segmente(r.pfad) }));
+
+function passt(muster: string[], teile: string[]): boolean {
+  return muster.length === teile.length && muster.every((m, i) => m === "[id]" || m === teile[i]);
+}
+
+/** Braucht ein API-Schlüssel für diesen Aufruf den Scope „geld“? Cookie-Sitzungen fragen das nicht. */
+export function geldScopeNoetig(pathname: string, method: string | null | undefined): boolean {
+  const teile = segmente(pathname);
+  if (teile[0] === "api" && teile[1] === "v1" && teile[2] === "geld") return true;
+  const lesen = isSafeHttpMethod(method ?? "GET");
+  return ALTE_GELD_MUSTER.some((r) => (lesen ? r.lesen : r.schreiben) === "geld" && passt(r.teile, teile));
 }
 
 const SAFE_HTTP_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
@@ -122,6 +197,23 @@ export function hasApiKeyScope(raw: unknown, scope: string): boolean {
   if (!scopes) return false;
   const gesucht = scope.trim().toLowerCase();
   return scopes.some((s) => s.trim().toLowerCase() === gesucht);
+}
+
+/**
+ * Haken „Lohn und Geld“ an einem bestehenden Schlüssel setzen oder entfernen.
+ * Alle anderen Scopes bleiben, der Typ (voll oder nur lesen) auch:
+ * unlesbar, fehlend oder `[]` gilt als voll und wird `["*", …]`; `["geld"]`
+ * allein ist heute nur lesen und wird ohne Haken `["read"]`. Ergebnis ist ein
+ * echtes Array (der jsonb-Encoder serialisiert einmal).
+ */
+export function scopesMitGeld(raw: unknown, geld: boolean): string[] {
+  const vorherNurLesen = isReadOnlyApiKeyScopes(raw);
+  const basis = parseApiKeyScopes(raw) ?? [];
+  let neu = basis.filter((s) => s.trim().toLowerCase() !== API_KEY_GELD_SCOPE);
+  if (geld) neu.push(API_KEY_GELD_SCOPE);
+  if (vorherNurLesen && !isReadOnlyApiKeyScopes(neu)) neu = [...API_KEY_READ_SCOPES, ...neu];
+  if (!vorherNurLesen && isReadOnlyApiKeyScopes(neu)) neu = [...API_KEY_FULL_SCOPES, ...neu];
+  return neu;
 }
 
 /**

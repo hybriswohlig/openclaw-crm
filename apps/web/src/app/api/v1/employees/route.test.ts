@@ -26,7 +26,7 @@ vi.mock("@/services/employees", () => ({
   getEmployeeDetailExtras: mocks.getEmployeeDetailExtras,
 }));
 
-import { POST } from "./route";
+import { GET, POST } from "./route";
 import { PATCH } from "./[employeeId]/route";
 
 const CTX = { userId: "usr_1", workspaceId: "ws_1", workspaceRole: "admin" as const, authMethod: "cookie" as const };
@@ -86,5 +86,25 @@ describe("hourlyRate an den alten Mitarbeiter-Routen", () => {
     expect(mocks.createEmployee).not.toHaveBeenCalled();
     expect(mocks.updateEmployee).not.toHaveBeenCalled();
     expect((await POST(post({ name: "Ada", hourlyRate: "200" }))).status).toBe(201);
+  });
+});
+
+describe("GET /api/v1/employees: Saldo je Person nur mit „Lohn und Geld“", () => {
+  const ZEILE = { id: "e1", name: "Ada", hourlyRate: "20.00", saldoTotal: 340, hasAccount: true };
+  const get = () => new NextRequest("http://localhost/api/v1/employees");
+
+  it("Schlüssel ohne Scope: Liste ohne saldoTotal, sonst gleich", async () => {
+    mocks.listEmployees.mockResolvedValue([ZEILE]);
+    mocks.getAuthContext.mockResolvedValue({ ...CTX, authMethod: "api_key", apiKeyAccess: "full", apiKeyGeld: false });
+    const body = await (await GET(get())).json();
+    expect(body.data).toEqual([{ id: "e1", name: "Ada", hourlyRate: "20.00", hasAccount: true }]);
+  });
+
+  it("Schlüssel mit Scope und Cookie-Sitzung: mit saldoTotal", async () => {
+    mocks.listEmployees.mockResolvedValue([ZEILE]);
+    mocks.getAuthContext.mockResolvedValue({ ...CTX, authMethod: "api_key", apiKeyAccess: "read", apiKeyGeld: true });
+    expect((await (await GET(get())).json()).data).toEqual([ZEILE]);
+    mocks.getAuthContext.mockResolvedValue(CTX);
+    expect((await (await GET(get())).json()).data).toEqual([ZEILE]);
   });
 });
