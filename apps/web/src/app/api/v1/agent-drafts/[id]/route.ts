@@ -1,3 +1,4 @@
+import { istMensch } from "@/lib/ist-mensch";
 import { NextRequest, NextResponse } from "next/server";
 import { getAuthContext, unauthorized, success } from "@/lib/api-utils";
 import { entwurfFreigebenUndSenden } from "@/services/agent/draft-senden";
@@ -41,7 +42,7 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
   };
 
   if (body.action === "approve_and_send") {
-    return approveAndSend(ctx.workspaceId, ctx.userId ?? null, id, body, ctx.authMethod !== "api_key");
+    return approveAndSend(ctx.workspaceId, ctx.userId ?? null, id, body, istMensch(ctx));
   }
 
   if (typeof body.action === "string" && parseCloseAction(body.action)) {

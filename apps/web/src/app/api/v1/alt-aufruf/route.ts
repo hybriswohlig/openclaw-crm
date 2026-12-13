@@ -7,6 +7,7 @@
  * Cookie `crm_ui` der Anfrage. Höchstens ein Eintrag je Nutzer, Pfad und Minute;
  * Pfade außerhalb der alten Oberfläche werden nicht geschrieben.
  */
+import { istMensch } from "@/lib/ist-mensch";
 import { NextRequest, NextResponse } from "next/server";
 import { badRequest, forbidden, getAuthContext, unauthorized } from "@/lib/api-utils";
 import { UI_COOKIE } from "@/lib/handy-links";
@@ -17,7 +18,7 @@ export const dynamic = "force-dynamic";
 export async function POST(req: NextRequest) {
   const ctx = await getAuthContext(req);
   if (!ctx) return unauthorized(req);
-  if (ctx.authMethod !== "cookie") return forbidden("Nur mit Sitzung");
+  if (!istMensch(ctx)) return forbidden("Nur mit Sitzung");
 
   let roh: unknown;
   try {

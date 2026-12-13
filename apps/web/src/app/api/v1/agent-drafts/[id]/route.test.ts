@@ -42,7 +42,7 @@ beforeEach(() => {
     workspaceId: "ws_kottke",
     workspaceRole: "admin",
     permissions: {},
-    authMethod: "session",
+    authMethod: "cookie",
   });
 });
 
@@ -84,6 +84,21 @@ describe("PATCH agent draft", () => {
     );
     expect(res.status).toBe(403);
     expect(mocks.send).toHaveBeenCalledWith(expect.objectContaining({ sitzung: false }));
+  });
+
+  it("Cookie-Sitzung über MCP (ueberMcp) wird abgewiesen: Freigabe ohne Sitzung wie ein Schlüssel", async () => {
+    mocks.getAuthContext.mockResolvedValue({ userId: "usr_dario", workspaceId: "ws_kottke", workspaceRole: "admin", permissions: {}, authMethod: "cookie", ueberMcp: true });
+    mocks.send.mockResolvedValue({ ok: false, fehler: "nur_sitzung" });
+    const res = await patch({ action: "approve_and_send" });
+    expect(res.status).toBe(403);
+    expect(mocks.send).toHaveBeenCalledWith(expect.objectContaining({ sitzung: false }));
+  });
+
+  it("Cookie-Sitzung ohne ueberMcp geht weiter durch: Freigabe mit Sitzung", async () => {
+    mocks.send.mockResolvedValue({ ok: true, text: "Hallo" });
+    const res = await patch({ action: "approve_and_send" });
+    expect(res.status).toBe(200);
+    expect(mocks.send).toHaveBeenCalledWith(expect.objectContaining({ sitzung: true }));
   });
 
   it("returns 409 gate_blocked with the remaining reasons", async () => {

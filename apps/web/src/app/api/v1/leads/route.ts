@@ -1,3 +1,4 @@
+import { istMensch } from "@/lib/ist-mensch";
 import { NextRequest, NextResponse } from "next/server";
 import { badRequest, forbidden, getAuthContext, isReadOnlyApiKey, unauthorized } from "@/lib/api-utils";
 import { SOURCE_CHANNEL_OPTIONS } from "@/lib/deal-source";
@@ -12,7 +13,7 @@ export async function POST(req: NextRequest) {
   if (!ctx) return unauthorized(req);
   if (isReadOnlyApiKey(ctx)) return forbidden("Nur-lesen-Schlüssel können keinen Lead anlegen.");
   // Mensch entscheidet (Plan 10): Die Wahl unter Treffern trifft nie ein Bot.
-  if (ctx.authMethod !== "cookie") return forbidden("Einen Lead von Hand legt nur ein Mensch in der Oberfläche an.");
+  if (!istMensch(ctx)) return forbidden("Einen Lead von Hand legt nur ein Mensch in der Oberfläche an.");
 
   let body: unknown;
   try {

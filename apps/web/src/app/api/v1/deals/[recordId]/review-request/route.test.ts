@@ -214,3 +214,20 @@ describe("POST vormerken (Plan 11)", () => {
     expect(mocks.bewertungVormerken).not.toHaveBeenCalled();
   });
 });
+
+describe("POST vormerken: nur Mensch (istMensch)", () => {
+  it("Cookie-Sitzung über MCP (ueberMcp) wird abgewiesen", async () => {
+    mocks.getAuthContext.mockResolvedValue({ ...CTX, ueberMcp: true });
+    const res = await POST(post({ vormerken: true }), p());
+    expect(res.status).toBe(403);
+    expect((await res.json()).error.message).toBe("Vormerken geht nur in der Oberfläche.");
+    expect(mocks.bewertungVormerken).not.toHaveBeenCalled();
+  });
+
+  it("Cookie-Sitzung ohne ueberMcp geht weiter durch", async () => {
+    mocks.getAuthContext.mockResolvedValue(CTX);
+    mocks.bewertungVormerken.mockResolvedValue({ vorgemerkt: true, faelligAb: new Date("2026-11-16T08:00:00Z"), vormerkungId: "vm_1" });
+    expect((await POST(post({ vormerken: true }), p())).status).toBe(200);
+    expect(mocks.bewertungVormerken).toHaveBeenCalled();
+  });
+});

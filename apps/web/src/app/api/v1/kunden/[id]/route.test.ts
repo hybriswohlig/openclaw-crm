@@ -53,3 +53,19 @@ describe("GET /api/v1/kunden/[id]", () => {
     expect((await res.json()).data.name).toBe("Erika");
   });
 });
+
+describe("GET /api/v1/kunden/[id]: nur Mensch (istMensch)", () => {
+  it("Cookie-Sitzung über MCP (ueberMcp) wird abgewiesen", async () => {
+    mocks.getAuthContext.mockResolvedValue({ ...CTX, ueberMcp: true });
+    const res = await GET(new NextRequest("http://localhost/api/v1/kunden/p_1"), { params });
+    expect(res.status).toBe(403);
+    expect((await res.json()).error.message).toBe("Kunden sind nur in der angemeldeten Sitzung lesbar.");
+    expect(mocks.ladeKundenAkte).not.toHaveBeenCalled();
+  });
+
+  it("Cookie-Sitzung ohne ueberMcp geht weiter durch", async () => {
+    mocks.getAuthContext.mockResolvedValue(CTX);
+    expect((await GET(new NextRequest("http://localhost/api/v1/kunden/p_1"), { params })).status).toBe(200);
+    expect(mocks.ladeKundenAkte).toHaveBeenCalledWith("ws_1", "p_1");
+  });
+});

@@ -86,3 +86,19 @@ describe("GET /uebersicht", () => {
     expect(mocks.ladeUebersicht).toHaveBeenCalledWith("ws_1", null);
   });
 });
+
+describe("GET /uebersicht: nur Mensch (istMensch)", () => {
+  it("Cookie-Sitzung über MCP (ueberMcp) wird abgewiesen", async () => {
+    mocks.getAuthContext.mockResolvedValue({ ...CTX, ueberMcp: true });
+    const res = await GET(get());
+    expect(res.status).toBe(403);
+    expect(await res.json()).toEqual({ error: { code: "FORBIDDEN", message: "Nur in der angemeldeten Sitzung." } });
+    expect(mocks.ladeUebersicht).not.toHaveBeenCalled();
+  });
+
+  it("Cookie-Sitzung ohne ueberMcp geht weiter durch", async () => {
+    mocks.getAuthContext.mockResolvedValue(CTX);
+    expect((await GET(get())).status).toBe(200);
+    expect(mocks.ladeUebersicht).toHaveBeenCalled();
+  });
+});

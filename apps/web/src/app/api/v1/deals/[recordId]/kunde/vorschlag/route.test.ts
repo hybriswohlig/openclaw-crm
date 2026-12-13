@@ -40,3 +40,19 @@ describe("POST /api/v1/deals/:id/kunde/vorschlag", () => {
     expect((await post()).status).toBe(404);
   });
 });
+
+describe("POST /api/v1/deals/:id/kunde/vorschlag: nur Mensch (istMensch)", () => {
+  it("Cookie-Sitzung über MCP (ueberMcp) wird abgewiesen", async () => {
+    m.getAuthContext.mockResolvedValue({ userId: "u", workspaceId: "ws_1", authMethod: "cookie", ueberMcp: true });
+    const res = await post();
+    expect(res.status).toBe(403);
+    expect((await res.json()).error.message).toBe("Vorschläge aus dem Chat nur in der angemeldeten Sitzung.");
+    expect(m.kundeVorschlag).not.toHaveBeenCalled();
+  });
+
+  it("Cookie-Sitzung ohne ueberMcp geht weiter durch", async () => {
+    m.getAuthContext.mockResolvedValue({ userId: "u", workspaceId: "ws_1", authMethod: "cookie" });
+    expect((await post()).status).toBe(200);
+    expect(m.kundeVorschlag).toHaveBeenCalledWith("ws_1", "deal_1");
+  });
+});

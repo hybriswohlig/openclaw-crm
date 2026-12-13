@@ -118,3 +118,33 @@ describe("GET /plan", () => {
     expect(mocks.ladePlan).not.toHaveBeenCalled();
   });
 });
+
+describe("GET /plan: volle Antwort nur für Menschen (istMensch)", () => {
+  const kap = [{ tag: "2026-11-02", frei: [], belegt: [], abwesend: [{ person: { id: "e1", name: "Ali", kuerzel: "AL" }, art: "krank" }], freiZahl: 0, ton: "rot", text: "0 frei" }];
+  const buchungen = [{ id: "b1", firmaId: "f", von: "2026-11-02", bis: "2026-11-03", text: "Sprinter L · 450 €", status: "geplant", zugeordnet: 0, geplant: 2, warnungen: [], dealIds: [], klasseName: "Sprinter L" }];
+  const imBlick = [{ key: "buchung:b1", art: "buchung", ton: "gold", fett: "Sprinter L", text: "x", tag: "2026-11-02" }];
+
+  it("Cookie-Sitzung über MCP (ueberMcp) bekommt die gekürzte Antwort wie ein API-Schlüssel", async () => {
+    mocks.ladePlan.mockResolvedValue({ ...ANTWORT, kapazitaet: kap, buchungen, imBlick });
+    const schluessel = (await (await GET(get("?von=2026-11-02&bis=2026-11-08"))).json()).data;
+    mocks.getAuthContext.mockResolvedValue({ ...CTX, authMethod: "cookie", ueberMcp: true });
+    const res = await GET(get("?von=2026-11-02&bis=2026-11-08"));
+    expect(res.status).toBe(200);
+    const mcp = (await res.json()).data;
+    expect(mcp).toEqual(schluessel);
+    expect(JSON.stringify(mcp)).not.toContain("krank");
+    expect(mcp.buchungen).toEqual([]);
+    expect(mcp.imBlick).toEqual([]);
+  });
+
+  it("Cookie-Sitzung ohne ueberMcp geht weiter durch und sieht alles", async () => {
+    mocks.ladePlan.mockResolvedValue({ ...ANTWORT, kapazitaet: kap, buchungen, imBlick });
+    mocks.getAuthContext.mockResolvedValue({ ...CTX, authMethod: "cookie" });
+    const res = await GET(get("?von=2026-11-02&bis=2026-11-08"));
+    expect(res.status).toBe(200);
+    const mensch = (await res.json()).data;
+    expect(mensch.kapazitaet[0].abwesend[0].art).toBe("krank");
+    expect(mensch.buchungen).toHaveLength(1);
+    expect(mensch.imBlick).toHaveLength(1);
+  });
+});

@@ -190,3 +190,47 @@ describe("Bewertungsrouten, Zugriff", () => {
     expect(await res.json()).toEqual({ error: { code: "NICHTS_FREIZUGEBEN", message: "Nichts freizugeben." } });
   });
 });
+
+describe("Bewertungsrouten: nur Mensch (istMensch)", () => {
+  const aufrufe = () => [
+    GET(new NextRequest("http://localhost/api/v1/bewertungen")),
+    PUT(
+      new NextRequest("http://localhost/api/v1/bewertungen/firmen/oc", {
+        method: "PUT",
+        body: JSON.stringify({ modus: "entwurf" }),
+      }),
+      { params: Promise.resolve({ ocId: "oc" }) }
+    ),
+    PATCH(
+      new NextRequest("http://localhost/api/v1/bewertungen/vormerkungen/v", {
+        method: "PATCH",
+        body: JSON.stringify({ aktion: "verwerfen" }),
+      }),
+      { params: Promise.resolve({ id: "v" }) }
+    ),
+    freigeben(new NextRequest("http://localhost/api/v1/deals/d/review-request/freigeben", { method: "POST" }), {
+      params: Promise.resolve({ recordId: "d" }),
+    }),
+  ];
+
+  it("Cookie-Sitzung über MCP (ueberMcp) wird auf jeder Route abgewiesen", async () => {
+    mocks.auth.mockResolvedValue({ ...COOKIE, ueberMcp: true });
+    const antworten = await Promise.all(aufrufe());
+    expect(antworten.map((r) => r.status)).toEqual([403, 403, 403, 403]);
+    for (const r of antworten) expect((await r.json()).error.message).toBe("Nur in der angemeldeten Sitzung.");
+    expect(mocks.liste).not.toHaveBeenCalled();
+    expect(mocks.setzen).not.toHaveBeenCalled();
+    expect(mocks.deal).not.toHaveBeenCalled();
+    expect(mocks.freigeben).not.toHaveBeenCalled();
+  });
+
+  it("Cookie-Sitzung ohne ueberMcp geht weiter durch", async () => {
+    mocks.auth.mockResolvedValue(COOKIE);
+    const antworten = await Promise.all(aufrufe());
+    // PATCH: die Test-DB liefert keine offene Zeile, also 404 nach der Prüfung.
+    expect(antworten.map((r) => r.status)).toEqual([200, 200, 404, 200]);
+    expect(mocks.liste).toHaveBeenCalled();
+    expect(mocks.setzen).toHaveBeenCalled();
+    expect(mocks.freigeben).toHaveBeenCalled();
+  });
+});

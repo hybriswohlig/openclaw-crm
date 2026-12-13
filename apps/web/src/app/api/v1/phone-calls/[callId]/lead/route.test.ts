@@ -79,3 +79,19 @@ describe("POST /phone-calls/[callId]/lead", () => {
     expect(mocks.leadAusAnruf).toHaveBeenCalledWith(expect.objectContaining({ callId: "call_1", personId: null }));
   });
 });
+
+describe("POST /phone-calls/[callId]/lead: personId nur Mensch (istMensch)", () => {
+  it("Cookie-Sitzung über MCP (ueberMcp) wird mit personId abgewiesen", async () => {
+    mocks.getAuthContext.mockResolvedValue({ ...CTX, ueberMcp: true });
+    const res = await POST(post({ personId: "person_1" }), { params });
+    expect(res.status).toBe(403);
+    expect((await res.json()).error.message).toBe("Den Kunden wählt nur ein Mensch in der Oberfläche.");
+    expect(mocks.leadAusAnruf).not.toHaveBeenCalled();
+  });
+
+  it("Cookie-Sitzung ohne ueberMcp geht weiter durch", async () => {
+    mocks.getAuthContext.mockResolvedValue(CTX);
+    expect((await POST(post({ personId: "person_1" }), { params })).status).toBe(200);
+    expect(mocks.leadAusAnruf).toHaveBeenCalledWith(expect.objectContaining({ personId: "person_1" }));
+  });
+});

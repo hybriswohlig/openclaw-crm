@@ -81,3 +81,27 @@ describe("/api/v1/deals/:id/kunde", () => {
     expect(m.speichereKunde.mock.calls.at(-1)?.[2]).toMatchObject({ personWahl: "neu" });
   });
 });
+
+describe("/api/v1/deals/:id/kunde: nur Mensch (istMensch)", () => {
+  const SITZUNG = { userId: "usr_1", workspaceId: "ws_1", authMethod: "cookie" };
+
+  it("Cookie-Sitzung über MCP (ueberMcp) wird bei GET und PUT abgewiesen", async () => {
+    m.getAuthContext.mockResolvedValue({ ...SITZUNG, ueberMcp: true });
+    const lesen = await GET(new NextRequest("https://crm.test/x"), params);
+    expect(lesen.status).toBe(403);
+    expect((await lesen.json()).error.message).toBe("Kunde und Adressen nur in der angemeldeten Sitzung.");
+    const schreiben = await put({ name: "Viktoria Muster" });
+    expect(schreiben.status).toBe(403);
+    expect((await schreiben.json()).error.message).toBe("Kunde und Adressen nur in der angemeldeten Sitzung.");
+    expect(m.ladeKunde).not.toHaveBeenCalled();
+    expect(m.speichereKunde).not.toHaveBeenCalled();
+  });
+
+  it("Cookie-Sitzung ohne ueberMcp geht weiter durch", async () => {
+    m.getAuthContext.mockResolvedValue(SITZUNG);
+    expect((await GET(new NextRequest("https://crm.test/x"), params)).status).toBe(200);
+    expect((await put({ name: "Viktoria Muster" })).status).toBe(200);
+    expect(m.ladeKunde).toHaveBeenCalled();
+    expect(m.speichereKunde).toHaveBeenCalled();
+  });
+});

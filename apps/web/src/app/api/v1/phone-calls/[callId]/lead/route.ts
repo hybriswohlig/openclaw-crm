@@ -1,3 +1,4 @@
+import { istMensch } from "@/lib/ist-mensch";
 import { NextRequest, NextResponse } from "next/server";
 import { badRequest, forbidden, getAuthContext, isReadOnlyApiKey, notFound, success, unauthorized } from "@/lib/api-utils";
 import type { AnrufLeadKoerper } from "@/lib/handy-links";
@@ -26,7 +27,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ cal
   if (raw.neuerLead != null && typeof raw.neuerLead !== "boolean") return badRequest("Neuer Lead muss ja oder nein sein");
   if (raw.personId != null && typeof raw.personId !== "string") return badRequest("Person muss eine Kennung sein");
   // Die Wahl unter mehreren Kunden trifft nur ein Mensch in der Oberfläche (Plan 10).
-  if (raw.personId != null && ctx.authMethod !== "cookie") {
+  if (raw.personId != null && !istMensch(ctx)) {
     return forbidden("Den Kunden wählt nur ein Mensch in der Oberfläche.");
   }
 

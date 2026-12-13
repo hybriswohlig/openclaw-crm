@@ -1,3 +1,4 @@
+import { istMensch } from "@/lib/ist-mensch";
 import { NextRequest, NextResponse } from "next/server";
 import { badRequest, forbidden, getAuthContext, notFound, success, unauthorized } from "@/lib/api-utils";
 import { pruefeKundeEingabe } from "@/lib/deal-kunde";
@@ -12,7 +13,7 @@ const NUR_SITZUNG = "Kunde und Adressen nur in der angemeldeten Sitzung.";
 export async function GET(req: NextRequest, { params }: { params: Promise<{ recordId: string }> }) {
   const ctx = await getAuthContext(req);
   if (!ctx) return unauthorized(req);
-  if (ctx.authMethod !== "cookie") return forbidden(NUR_SITZUNG);
+  if (!istMensch(ctx)) return forbidden(NUR_SITZUNG);
   const { recordId } = await params;
   const kunde = await ladeKunde(ctx.workspaceId, recordId);
   if (!kunde) return notFound("Deal nicht gefunden");
@@ -27,7 +28,7 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ reco
 export async function PUT(req: NextRequest, { params }: { params: Promise<{ recordId: string }> }) {
   const ctx = await getAuthContext(req);
   if (!ctx) return unauthorized(req);
-  if (ctx.authMethod !== "cookie") return forbidden(NUR_SITZUNG);
+  if (!istMensch(ctx)) return forbidden(NUR_SITZUNG);
   const { recordId } = await params;
   try {
     const eingabe = pruefeKundeEingabe(await req.json().catch(() => null));

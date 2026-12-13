@@ -59,3 +59,19 @@ describe("GET /api/v1/einstellungen", () => {
     expect(body.data.firmen).toEqual([]);
   });
 });
+
+describe("GET /api/v1/einstellungen: nur Mensch (istMensch)", () => {
+  it("Cookie-Sitzung über MCP (ueberMcp) wird abgewiesen", async () => {
+    mocks.getAuthContext.mockResolvedValue({ ...ADMIN, ueberMcp: true });
+    const res = await aufruf();
+    expect(res.status).toBe(403);
+    expect((await res.json()).error.message).toBe("Nur in der angemeldeten Sitzung.");
+    expect(mocks.ladeEinstellungen).not.toHaveBeenCalled();
+  });
+
+  it("Cookie-Sitzung ohne ueberMcp geht weiter durch", async () => {
+    mocks.getAuthContext.mockResolvedValue(ADMIN);
+    expect((await aufruf()).status).toBe(200);
+    expect(mocks.ladeEinstellungen).toHaveBeenCalled();
+  });
+});

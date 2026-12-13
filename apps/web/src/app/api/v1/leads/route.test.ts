@@ -127,3 +127,19 @@ describe("POST /leads", () => {
     );
   });
 });
+
+describe("POST /leads: nur Mensch (istMensch)", () => {
+  it("Cookie-Sitzung über MCP (ueberMcp) wird abgewiesen", async () => {
+    mocks.getAuthContext.mockResolvedValue({ ...CTX, ueberMcp: true });
+    const res = await POST(post(GUT));
+    expect(res.status).toBe(403);
+    expect((await res.json()).error.message).toBe("Einen Lead von Hand legt nur ein Mensch in der Oberfläche an.");
+    expect(mocks.neuenLeadAnlegen).not.toHaveBeenCalled();
+  });
+
+  it("Cookie-Sitzung ohne ueberMcp geht weiter durch", async () => {
+    mocks.getAuthContext.mockResolvedValue(CTX);
+    expect((await POST(post(GUT))).status).toBe(201);
+    expect(mocks.neuenLeadAnlegen).toHaveBeenCalled();
+  });
+});

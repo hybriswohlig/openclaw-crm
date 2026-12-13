@@ -1,3 +1,4 @@
+import { istMensch } from "@/lib/ist-mensch";
 import { NextRequest, NextResponse } from "next/server";
 import { badRequest, forbidden, getAuthContext, notFound, success, unauthorized } from "@/lib/api-utils";
 import { LeistungFehler, leistungDesDeals, setzeLeistung } from "@/services/deal-leistung";
@@ -18,7 +19,7 @@ async function dealDa(ws: string, dealId: string): Promise<boolean> {
 export async function GET(req: NextRequest, { params }: { params: Promise<{ recordId: string }> }) {
   const ctx = await getAuthContext(req);
   if (!ctx) return unauthorized(req);
-  if (ctx.authMethod !== "cookie") return forbidden(NUR_SITZUNG);
+  if (!istMensch(ctx)) return forbidden(NUR_SITZUNG);
   const { recordId } = await params;
   if (!(await dealDa(ctx.workspaceId, recordId))) return notFound("Deal nicht gefunden");
   return success(await leistungDesDeals(ctx.workspaceId, recordId));
@@ -28,7 +29,7 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ reco
 export async function PUT(req: NextRequest, { params }: { params: Promise<{ recordId: string }> }) {
   const ctx = await getAuthContext(req);
   if (!ctx) return unauthorized(req);
-  if (ctx.authMethod !== "cookie") return forbidden(NUR_SITZUNG);
+  if (!istMensch(ctx)) return forbidden(NUR_SITZUNG);
   const { recordId } = await params;
   const body = (await req.json().catch(() => null)) as { leistung?: unknown } | null;
   try {

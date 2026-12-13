@@ -2,6 +2,7 @@
  * PATCH /api/v1/bewertungen/vormerkungen/[id] { aktion: "verwerfen" }
  * Nur offene Zeilen des eigenen Workspace. Sonst 404.
  */
+import { istMensch } from "@/lib/ist-mensch";
 import { NextRequest } from "next/server";
 import { and, eq } from "drizzle-orm";
 import { db } from "@/db";
@@ -13,7 +14,7 @@ export const dynamic = "force-dynamic";
 export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const ctx = await getAuthContext(req);
   if (!ctx) return unauthorized(req);
-  if (ctx.authMethod !== "cookie") return forbidden("Nur in der angemeldeten Sitzung.");
+  if (!istMensch(ctx)) return forbidden("Nur in der angemeldeten Sitzung.");
 
   let body: unknown;
   try {

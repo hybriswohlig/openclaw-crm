@@ -1,3 +1,4 @@
+import { istMensch } from "@/lib/ist-mensch";
 import { NextRequest } from "next/server";
 import { badRequest, forbidden, getAuthContext, notFound, requireAdmin, success, unauthorized } from "@/lib/api-utils";
 import { ZEITRAUM_STANDARD, zeitraumPruefen } from "@/lib/umsatz-quellen";
@@ -13,7 +14,7 @@ export const dynamic = "force-dynamic";
 export async function GET(req: NextRequest) {
   const ctx = await getAuthContext(req);
   if (!ctx) return unauthorized(req);
-  if (ctx.authMethod !== "cookie") return forbidden("Nur in der angemeldeten Sitzung.");
+  if (!istMensch(ctx)) return forbidden("Nur in der angemeldeten Sitzung.");
   const denied = requireAdmin(ctx);
   if (denied) return denied;
   const rohZeitraum = req.nextUrl.searchParams.get("zeitraum");

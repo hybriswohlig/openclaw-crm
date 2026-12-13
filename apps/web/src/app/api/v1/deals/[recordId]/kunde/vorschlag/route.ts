@@ -1,3 +1,4 @@
+import { istMensch } from "@/lib/ist-mensch";
 import { NextRequest } from "next/server";
 import { forbidden, getAuthContext, notFound, success, unauthorized } from "@/lib/api-utils";
 import { dealImWorkspace } from "@/lib/kalkulation-versionen-antwort";
@@ -16,7 +17,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ rec
   const ctx = await getAuthContext(req);
   if (!ctx) return unauthorized(req);
   // Startet eine KI-Auswertung und liefert Personendaten: nur für Menschen in der Sitzung.
-  if (ctx.authMethod !== "cookie") return forbidden("Vorschläge aus dem Chat nur in der angemeldeten Sitzung.");
+  if (!istMensch(ctx)) return forbidden("Vorschläge aus dem Chat nur in der angemeldeten Sitzung.");
   const { recordId } = await params;
   if (!(await dealImWorkspace(ctx.workspaceId, recordId))) return notFound("Deal nicht gefunden");
   return success(await kundeVorschlag(ctx.workspaceId, recordId));

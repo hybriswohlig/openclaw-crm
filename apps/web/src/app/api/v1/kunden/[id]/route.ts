@@ -1,3 +1,4 @@
+import { istMensch } from "@/lib/ist-mensch";
 import { NextRequest } from "next/server";
 import { forbidden, getAuthContext, notFound, success, unauthorized } from "@/lib/api-utils";
 import { ladeKundenAkte } from "@/services/kunden";
@@ -10,7 +11,7 @@ type Params = { params: Promise<{ id: string }> };
 export async function GET(req: NextRequest, { params }: Params) {
   const ctx = await getAuthContext(req);
   if (!ctx) return unauthorized(req);
-  if (ctx.authMethod !== "cookie") return forbidden("Kunden sind nur in der angemeldeten Sitzung lesbar.");
+  if (!istMensch(ctx)) return forbidden("Kunden sind nur in der angemeldeten Sitzung lesbar.");
 
   const { id } = await params;
   const akte = await ladeKundenAkte(ctx.workspaceId, id);

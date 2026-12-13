@@ -1,3 +1,4 @@
+import { istMensch } from "@/lib/ist-mensch";
 import { NextRequest } from "next/server";
 import { forbidden, getAuthContext, notFound, requireAdmin, success, unauthorized } from "@/lib/api-utils";
 import { operatingCompanyInWorkspace } from "@/services/customer-portal-config";
@@ -9,7 +10,7 @@ export const dynamic = "force-dynamic";
 export async function GET(req: NextRequest) {
   const ctx = await getAuthContext(req);
   if (!ctx) return unauthorized(req);
-  if (ctx.authMethod !== "cookie") return forbidden("Nur in der angemeldeten Sitzung.");
+  if (!istMensch(ctx)) return forbidden("Nur in der angemeldeten Sitzung.");
   const denied = requireAdmin(ctx);
   if (denied) return denied;
   const firma = req.nextUrl.searchParams.get("firma") || null;

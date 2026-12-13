@@ -97,3 +97,19 @@ describe("POST /api/v1/alt-aufruf", () => {
     }
   );
 });
+
+describe("POST /api/v1/alt-aufruf: nur Mensch (istMensch)", () => {
+  it("Cookie-Sitzung über MCP (ueberMcp) wird abgewiesen", async () => {
+    mocks.getAuthContext.mockResolvedValue({ ...SITZUNG, ueberMcp: true });
+    const res = await POST(post({ pfad: "/tasks" }));
+    expect(res.status).toBe(403);
+    expect((await res.json()).error.message).toBe("Nur mit Sitzung");
+    expect(mocks.altAufrufMerken).not.toHaveBeenCalled();
+  });
+
+  it("Cookie-Sitzung ohne ueberMcp geht weiter durch", async () => {
+    mocks.getAuthContext.mockResolvedValue(SITZUNG);
+    expect((await POST(post({ pfad: "/tasks", mitAlt: false }))).status).toBe(204);
+    expect(mocks.altAufrufMerken).toHaveBeenCalled();
+  });
+});

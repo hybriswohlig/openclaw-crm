@@ -1,3 +1,4 @@
+import { istMensch } from "@/lib/ist-mensch";
 import { NextRequest, NextResponse } from "next/server";
 import {
   apiKeyScopeForbidden,
@@ -65,7 +66,7 @@ export async function POST(req: NextRequest, { params }: Params) {
   if (text !== undefined && typeof text !== "string") return badRequest("text muss ein Text sein.");
   if (einwilligung !== undefined && typeof einwilligung !== "string") return badRequest("einwilligung muss ein Text sein.");
   if (vormerken !== undefined && typeof vormerken !== "boolean") return badRequest("vormerken muss wahr oder falsch sein.");
-  if (vormerken === true && ctx.authMethod !== "cookie") return forbidden("Vormerken geht nur in der Oberfläche.");
+  if (vormerken === true && !istMensch(ctx)) return forbidden("Vormerken geht nur in der Oberfläche.");
 
   const eingabe = {
     userId: ctx.userId,

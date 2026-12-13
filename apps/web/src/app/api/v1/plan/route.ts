@@ -1,3 +1,4 @@
+import { istMensch } from "@/lib/ist-mensch";
 import { NextRequest } from "next/server";
 import { badRequest, getAuthContext, success, unauthorized } from "@/lib/api-utils";
 import { planAbfrageAusParams, planFuerApiSchluessel } from "@/lib/plan-heute";
@@ -18,5 +19,5 @@ export async function GET(req: NextRequest) {
 
   const antwort = await ladePlan(ctx.workspaceId, abfrage);
   // Review M2: Abwesenheitsart und Buchungen (Miete) nur für Menschen mit Sitzung.
-  return success(ctx.authMethod === "api_key" ? planFuerApiSchluessel(antwort) : antwort);
+  return success(istMensch(ctx) ? antwort : planFuerApiSchluessel(antwort));
 }
