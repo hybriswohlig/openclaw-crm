@@ -38,7 +38,7 @@ import {
   pruefeAusgabeEingabe,
   type AusgabeAnteilAnsicht,
 } from "@/services/ausgabe";
-import { ausgabeDubletten, auszahlungDubletten, dublettenSperren, kontoDubletten, umbuchungDubletten } from "@/services/dubletten";
+import { aboDubletten, ausgabeDubletten, auszahlungDubletten, dublettenSperren, kontoDubletten, umbuchungDubletten } from "@/services/dubletten";
 import { teamLohnLesen, teamLohnSetzen } from "@/services/einsatz";
 import type { DbExecutor } from "@/services/einsatz-personen";
 import { getProfitSummary, resolveDealOperatingCompany } from "@/services/financial";
@@ -1387,13 +1387,16 @@ async function aboBuchenWerkzeug(ctx: GeldKontext, a: Args) {
     await dublettenSperren(tx, ws, "ausgabe", [ort.id]);
     const r = await aboBuchen(
       ws,
-      { vorlageId: v.id, zeitraum, betragCents: betrag, datum, geldortId: ort.id, beschreibung, steuer: (steuerRoh as ExpenseTaxTreatment | undefined) ?? null },
+      // Die Dublettenregel des Werkzeugs (Vorschau warnt, Buchen nur mit trotzDublette) gilt unten; der Dienst prüft hier nicht noch einmal.
+      { vorlageId: v.id, zeitraum, betragCents: betrag, datum, geldortId: ort.id, beschreibung, steuer: (steuerRoh as ExpenseTaxTreatment | undefined) ?? null, trotzDublette: true },
       ctx.userId,
       tx,
     );
-    // Gleiche Ausgabe ohne Abo (etwa per Hand oder crm_ausgabe_buchen gebucht)? Die neue Zeile selbst zählt nicht.
-    const treffer = (await ausgabeDubletten(ws, { firmaId: v.firmaId, betragCents: betrag, datum: r.datum, geldortId: ort.id, kategorie: v.kategorie, dealId: null, anteilDealIds: null }, tx)).filter((t) => t !== r.id);
-    const was = `eine Ausgabe über ${betrag} Cent am ${r.datum} aus ${ort.name}`;
+    // Gleiche Ausgabe ohne dieses Abo im Fenster ±7 Tage (etwa per Import oder von Hand), wie der Abo-Dialog (Abschlussreview K5).
+    const treffer = (await aboDubletten(ws, { vorlageId: v.id, betragCents: betrag, datum: r.datum, firmaId: v.firmaId, geldortId: ort.id }, tx)).map(
+      (d) => `${d.id} vom ${d.datum}`,
+    );
+    const was = `eine Ausgabe über ${betrag} Cent um den ${r.datum} (±7 Tage) aus ${ort.name}`;
     const w = dublettenRegel(vorschau, treffer, trotz, was);
     return { r, warnung: w, bestandDanach: await geldortBestandCents(tx, ws, ort.id) };
   });

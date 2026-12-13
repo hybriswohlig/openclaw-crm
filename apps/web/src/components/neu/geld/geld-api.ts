@@ -143,6 +143,8 @@ export interface AusgabeEingabe {
   /** Gebucht aus einem Abo (P4): Vorlage und Zeitraum gehen zusammen. */
   vorlageId?: string;
   vorlageZeitraum?: string;
+  /** Abo: gleiche Ausgabe in der Nähe trotzdem buchen (nach der Warnung MOEGLICHE_DUBLETTE). */
+  trotzDublette?: boolean;
 }
 
 /**

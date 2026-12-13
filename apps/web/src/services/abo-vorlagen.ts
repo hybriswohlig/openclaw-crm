@@ -344,6 +344,8 @@ export interface AboBuchenEingabe {
   /** Standard: „<Name>, <Zeitraum>“. */
   beschreibung?: string | null;
   steuer?: ExpenseTaxTreatment | null;
+  /** Gleiche Ausgabe ohne dieses Abo im Fenster ±7 Tage trotzdem buchen (K5). */
+  trotzDublette?: boolean;
 }
 
 /**
@@ -379,6 +381,7 @@ export async function aboBuchen(
       beschreibung,
       steuer: e.steuer ?? null,
       vorlage: { id: v.id, zeitraum },
+      trotzDublette: e.trotzDublette === true,
     },
     userId,
     ex,

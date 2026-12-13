@@ -18,7 +18,7 @@ vi.mock("@/services/ausgabe", async () => {
   }
   return {
     AusgabeFehler,
-    AUSGABE_FEHLER_STATUS: (c: string) => (c === "NICHT_GEFUNDEN" ? 404 : c === "SCHON_STORNIERT" ? 409 : 400),
+    AUSGABE_FEHLER_STATUS: (c: string) => (c === "NICHT_GEFUNDEN" ? 404 : c === "SCHON_STORNIERT" || c === "MOEGLICHE_DUBLETTE" ? 409 : 400),
     ausgabeBuchen: m.buchen,
     ausgabeStornieren: m.stornieren,
     ausgabeLesen: m.lesen,
@@ -101,6 +101,16 @@ describe("POST /api/v1/geld/ausgabe", () => {
       expect((await r.json()).error.message).toMatch(/Abo/);
     }
     expect(m.buchen).toHaveBeenCalledTimes(1);
+  });
+
+  it("Abo (K5): trotzDublette geht nur als true an den Dienst, MOEGLICHE_DUBLETTE kommt mit 409 und Text zurück", async () => {
+    expect((await POST(req({ ...buchen, anteile: null, vorlageId: "v1", vorlageZeitraum: "2026-12", trotzDublette: true }))).status).toBe(201);
+    expect(m.buchen.mock.calls[0][1]).toMatchObject({ trotzDublette: true });
+    expect((await POST(req({ ...buchen, trotzDublette: "ja" }))).status).toBe(400);
+    m.buchen.mockRejectedValueOnce(Object.assign(new AusgabeFehler("MOEGLICHE_DUBLETTE"), { message: "Am 03.01.2027 gibt es schon eine Ausgabe." }));
+    const r = await POST(req({ ...buchen, anteile: null, vorlageId: "v1", vorlageZeitraum: "2026-12" }));
+    expect(r.status).toBe(409);
+    expect((await r.json()).error).toEqual({ code: "MOEGLICHE_DUBLETTE", message: "Am 03.01.2027 gibt es schon eine Ausgabe." });
   });
 
   it("stornieren mit Grund", async () => {

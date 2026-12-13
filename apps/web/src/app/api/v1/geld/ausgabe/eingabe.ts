@@ -92,6 +92,10 @@ export function pruefeAusgabeAktion(b: unknown): Ergebnis<AusgabeAktion> {
     vorlage = { id: vorlageId, zeitraum: vorlageZeitraum };
   }
 
+  if (e.trotzDublette !== undefined && e.trotzDublette !== null && typeof e.trotzDublette !== "boolean") {
+    return { ok: false, fehler: "trotzDublette muss ja oder nein sein." };
+  }
+
   let beleg: string | null = null;
   if (leerZuNull(e.beleg) !== null) {
     if (typeof e.beleg !== "string" || !e.beleg.startsWith("data:")) return { ok: false, fehler: "Der Beleg muss ein Foto oder PDF sein." };
@@ -115,6 +119,7 @@ export function pruefeAusgabeAktion(b: unknown): Ergebnis<AusgabeAktion> {
       beleg,
       ...(steuer ? { steuer } : {}),
       ...(vorlage ? { vorlage } : {}),
+      ...(e.trotzDublette === true ? { trotzDublette: true } : {}),
     },
   };
 }

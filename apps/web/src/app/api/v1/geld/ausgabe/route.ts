@@ -9,7 +9,8 @@
  *
  * POST, nur für Menschen (jeder API-Schlüssel 403):
  *   `{ aktion: "buchen", betragCents, kategorie, datum, geldortId?, firmaId?, dealId?, anteile?, beschreibung?, empfaenger?, beleg?, vorlageId?, vorlageZeitraum? }` → 201 `{ id, belegnummer, anteile }`
- *   (vorlageId und vorlageZeitraum: Abo aus den Vorlagen, P4; die Ausgabe merkt sich beides)
+ *   (vorlageId und vorlageZeitraum: Abo aus den Vorlagen, P4; die Ausgabe merkt sich beides;
+ *   gleiche Ausgabe ohne dieses Abo im Fenster ±7 Tage: 409 MOEGLICHE_DUBLETTE, buchen mit trotzDublette: true)
  *   `{ aktion: "stornieren", id, grund? }` → 201 `{ id, belegnummer }` (Gegenzeile)
  * Fehler mit deutschem Text: Eingabe 400, unbekannt 404, Zustand 409
  * (schon storniert, Storno eines Stornos, Auslage, gesperrt, nicht eingerichtet).

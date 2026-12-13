@@ -164,8 +164,11 @@ describe.skipIf(!url)("Geld-Werkzeuge P4: Firmenverrechnung und Abos", { timeout
   it("gleiche Ausgabe ohne Abo am selben Tag: Warnung, Buchen nur mit trotzDublette; ausgeschaltetes Abo per Name nicht", async () => {
     await sql`insert into ausgabe_vorlagen (id, workspace_id, name, betrag_cents, kategorie, geldort_id, operating_company_id, rhythmus, tag) values
       (${aboTel}, ${ws}, 'Telefon', 2000, 'phone_internet', ${kasseK}, ${firmaK}, 'monatlich', ${tagHeute})`;
+    // Wie aus dem Import: drei Tage später abgebucht (Fenster ±7 Tage, Abschlussreview K5).
+    const d = new Date(`${heute}T12:00:00Z`);
+    d.setUTCDate(d.getUTCDate() + 3);
     await sql`insert into expenses (id, workspace_id, operating_company_id, geldort_id, date, amount, category) values
-      (${randomUUID()}, ${ws}, ${firmaK}, ${kasseK}, ${heute}, '20.00', 'phone_internet')`;
+      (${randomUUID()}, ${ws}, ${firmaK}, ${kasseK}, ${d.toISOString().slice(0, 10)}, '20.00', 'phone_internet')`;
     const v = await aufruf("crm_abo_buchen", { vorlage: "Telefon" });
     expect(v.warnungen.join(" ")).toContain("mögliche Dublette");
     const f = await fehlerVon(aufruf("crm_abo_buchen", { vorlage: "Telefon", dryRun: false }));

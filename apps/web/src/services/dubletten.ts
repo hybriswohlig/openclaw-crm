@@ -147,3 +147,41 @@ export async function dublettenSperren(tx: DbExecutor, ws: string, art: "umbuchu
     await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`dublette:${art}:${ws}:${id}`}, 0))`);
   }
 }
+
+export interface AboDublette {
+  id: string;
+  datum: string;
+  betragCents: number;
+  beschreibung: string | null;
+  belegnummer: string | null;
+}
+
+/**
+ * Abo buchen (Abschlussreview K5): eine nicht stornierte Ausgabe mit gleichem
+ * Betrag, gleicher Firma und gleichem Geldort im Fenster ±7 Tage um das
+ * Buchungsdatum, die nicht aus dieser Vorlage stammt (etwa eine per Import
+ * gebuchte Abbuchung). Älteste zuerst. Nur eine Warnung, kein Verbot.
+ */
+export async function aboDubletten(
+  ws: string,
+  e: { vorlageId: string; betragCents: number; datum: string; firmaId: string | null; geldortId: string },
+  ex: DbExecutor = db
+): Promise<AboDublette[]> {
+  const rows = await ex
+    .select({ id: expenses.id, datum: expenses.date, beschreibung: expenses.description, belegnummer: expenses.receiptNumber })
+    .from(expenses)
+    .where(
+      and(
+        eq(expenses.workspaceId, ws),
+        eq(expenses.amount, centZuDezimal(e.betragCents)),
+        eq(expenses.geldortId, e.geldortId),
+        sql`${expenses.operatingCompanyId} IS NOT DISTINCT FROM ${e.firmaId}`,
+        sql`${expenses.date} between (${e.datum}::date - 7) and (${e.datum}::date + 7)`,
+        sql`${expenses.vorlageId} IS DISTINCT FROM ${e.vorlageId}`,
+        isNull(expenses.stornoVonExpenseId),
+        sql`NOT EXISTS (SELECT 1 FROM expenses s WHERE s.storno_von_expense_id = ${expenses.id})`
+      )
+    )
+    .orderBy(expenses.date, expenses.id);
+  return rows.map((r) => ({ ...r, betragCents: e.betragCents }));
+}

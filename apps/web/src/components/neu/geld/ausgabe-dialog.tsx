@@ -200,6 +200,8 @@ function Formular({
   const [beleg, setBeleg] = useState<{ datei: string; name: string } | null>(null);
   const [belegLaeuft, setBelegLaeuft] = useState(false);
   const [fehler, setFehler] = useState<string | null>(null);
+  /** Abo (K5): Warnung des Servers vor einer gleichen Ausgabe; der nächste Klick bucht trotzdem. */
+  const [dublette, setDublette] = useState<string | null>(null);
   const laeuft = useRef(false);
   const dateiFeld = useRef<HTMLInputElement | null>(null);
 
@@ -218,6 +220,9 @@ function Formular({
   const betragCents = useMemo(() => betragLesenUi(betrag), [betrag]);
   const stand = useMemo(() => aufteilungStand(betragCents, zeilen), [betragCents, zeilen]);
   const mitFirma = gehoertZu !== "auftrag" || !deal;
+
+  // Neue Angaben: eine alte Dublettenwarnung gilt nicht mehr.
+  useEffect(() => setDublette(null), [betrag, datum, geldortId, firmaId]);
 
   // Ohne Auftrag folgt die Firma dem Geldort, bis sie von Hand gewählt wurde.
   useEffect(() => {
@@ -335,10 +340,11 @@ function Formular({
       beschreibung: beschreibung.trim() || null,
       beleg,
       steuer: steuer || null,
-      ...(abo ? { vorlageId: abo.vorlageId, vorlageZeitraum: abo.zeitraum } : {}),
+      ...(abo ? { vorlageId: abo.vorlageId, vorlageZeitraum: abo.zeitraum, ...(dublette ? { trotzDublette: true } : {}) } : {}),
     });
     laeuft.current = false;
     setBeschaeftigt(false);
+    if (!r.ok && r.code === "MOEGLICHE_DUBLETTE" && abo) return setDublette(r.message);
     if (!r.ok) return setFehler(r.message);
     toast.success(abo ? `Abo ${abo.name} für ${abo.zeitraumText} gebucht.` : gehoertZu === "mehrere" ? `Ausgabe auf ${stand.anteile.length} Aufträge verteilt.` : "Ausgabe gespeichert.");
     onFertig();
@@ -615,6 +621,11 @@ function Formular({
         </div>
       </div>
 
+      {dublette ? (
+        <p className="akte-dialog-info" role="alert">
+          {dublette}
+        </p>
+      ) : null}
       {fehler ? (
         <p className="akte-dialog-fehler" role="alert">
           {fehler}
@@ -630,7 +641,7 @@ function Formular({
           aria-busy={beschaeftigt || undefined}
           aria-describedby={gesperrt ? `${id}-sperre` : undefined}
         >
-          {beschaeftigt ? "Wird gespeichert …" : "Speichern"}
+          {beschaeftigt ? "Wird gespeichert …" : dublette ? "Trotzdem buchen" : "Speichern"}
         </GlassButton>
       </div>
     </form>

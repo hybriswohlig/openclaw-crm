@@ -34,6 +34,7 @@ import {
 } from "./abo-vorlagen";
 import { naechsterZeitraum } from "@/lib/abo-vorlagen";
 import { AusgabeFehler, ausgabeBuchen, ausgabeStornieren } from "./ausgabe";
+import { aboDubletten } from "./dubletten";
 import { geldortAendern, geldortAnlegen } from "./geldorte";
 
 afterAll(async () => {
@@ -190,7 +191,7 @@ describe.skipIf(!url)("Abo-Vorlagen auf Postgres", { timeout: 60_000 }, () => {
   });
 
   it("W1: ein verpasster Monat bleibt stehen, je Zeitraum eine Zeile; Buchen des späteren erledigt nur diesen", async () => {
-    const v = await vorlageAnlegen(ws, { ...basis(), name: "Telefon" }, "u1");
+    const v = await vorlageAnlegen(ws, { ...basis(), name: "Telefon", betragCents: 4901 }, "u1");
     const d = new Date(`${heute}T12:00:00Z`);
     d.setUTCDate(d.getUTCDate() + 40);
     const spaeter = d.toISOString().slice(0, 10);
@@ -209,7 +210,7 @@ describe.skipIf(!url)("Abo-Vorlagen auf Postgres", { timeout: 60_000 }, () => {
   });
 
   it("Abschlussreview K1: Rhythmuswechsel setzt „Fällig ab“ auf heute, ein gebuchter Monat sperrt das Jahr nicht; „Fällig ab“ wählbar", async () => {
-    const v = await vorlageAnlegen(ws, { ...basis(), name: "Wechsel", giltAb: "2026-01-01" }, "u1");
+    const v = await vorlageAnlegen(ws, { ...basis(), name: "Wechsel", betragCents: 4902, giltAb: "2026-01-01" }, "u1");
     await aboBuchen(ws, { vorlageId: v.id, zeitraum: monat }, "u1");
     const neu = await vorlageAendern(ws, v.id, { rhythmus: "jaehrlich", monat: Number(heute.slice(5, 7)) });
     expect(neu.giltAb).toBe(heute);
@@ -225,11 +226,37 @@ describe.skipIf(!url)("Abo-Vorlagen auf Postgres", { timeout: 60_000 }, () => {
   });
 
   it("K11: zwei gleichzeitige Buchungen desselben Abos und Zeitraums: genau eine gelingt, die andere VORLAGE_SCHON_GEBUCHT", async () => {
-    const v = await vorlageAnlegen(ws, { ...basis(), name: "Gleichzeitig" }, "u1");
+    const v = await vorlageAnlegen(ws, { ...basis(), name: "Gleichzeitig", betragCents: 4903 }, "u1");
     const r = await Promise.allSettled([aboBuchen(ws, { vorlageId: v.id, zeitraum: monat }, "u1"), aboBuchen(ws, { vorlageId: v.id, zeitraum: monat }, "u2")]);
     expect(r.filter((x) => x.status === "fulfilled")).toHaveLength(1);
     const abgelehnt = r.find((x) => x.status === "rejected") as PromiseRejectedResult;
     expect((abgelehnt.reason as AusgabeFehler).code).toBe("VORLAGE_SCHON_GEBUCHT");
     expect(Number((await sql`select count(*)::int as n from expenses where vorlage_id = ${v.id}`)[0].n)).toBe(1);
+  });
+
+  it("Abschlussreview K5: gleiche Ausgabe ohne dieses Abo im Fenster ±7 Tage (etwa aus dem Import): Warnung, mit trotzDublette gebucht", async () => {
+    const v = await vorlageAnlegen(ws, { ...basis(), name: "Adobe", betragCents: 6000 }, "u1");
+    const plus = (t: number) => {
+      const d = new Date(`${heute}T12:00:00Z`);
+      d.setUTCDate(d.getUTCDate() + t);
+      return d.toISOString().slice(0, 10);
+    };
+    // Wie aus dem Bank-Import: zwei Tage später abgebucht, ohne Vorlage.
+    const importiert = await ausgabeBuchen(ws, { betragCents: 6000, kategorie: "office", datum: plus(2), geldortId: o.privat, firmaId: firmaK, dealId: null, beschreibung: "ADOBE SYSTEMS" }, "u1");
+    // Andere Beträge, Firmen, Geldorte oder mehr als 7 Tage zählen nicht.
+    await ausgabeBuchen(ws, { betragCents: 6001, kategorie: "office", datum: heute, geldortId: o.privat, firmaId: firmaK, dealId: null }, "u1");
+    await ausgabeBuchen(ws, { betragCents: 6000, kategorie: "office", datum: plus(9), geldortId: o.privat, firmaId: firmaK, dealId: null }, "u1");
+    const f = await aboBuchen(ws, { vorlageId: v.id, zeitraum: monat }, "u1").catch((e) => e as AusgabeFehler);
+    expect(f).toBeInstanceOf(AusgabeFehler);
+    expect((f as AusgabeFehler).code).toBe("MOEGLICHE_DUBLETTE");
+    expect((f as AusgabeFehler).message).toContain("ADOBE SYSTEMS");
+    expect(Number((await sql`select count(*)::int as n from expenses where vorlage_id = ${v.id}`)[0].n)).toBe(0);
+    // Dienst direkt: die gefundene Ausgabe.
+    expect((await aboDubletten(ws, { vorlageId: v.id, betragCents: 6000, datum: heute, firmaId: firmaK, geldortId: o.privat })).map((d) => d.id)).toEqual([importiert.id]);
+    // Storniert: keine Warnung mehr. Vorher mit trotzDublette: gebucht.
+    const r = await aboBuchen(ws, { vorlageId: v.id, zeitraum: monat, trotzDublette: true }, "u1");
+    expect(r.id).toBeTruthy();
+    await ausgabeStornieren(ws, importiert.id, "u1");
+    expect(await aboDubletten(ws, { vorlageId: v.id, betragCents: 6000, datum: heute, firmaId: firmaK, geldortId: o.privat })).toEqual([]);
   });
 });

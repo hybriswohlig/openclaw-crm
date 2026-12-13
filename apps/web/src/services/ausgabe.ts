@@ -25,10 +25,12 @@ import { attributes, ausgabeVorlagen, expenseAllocations, expenses, objects, rec
 import { zeitraumGueltig } from "@/lib/abo-vorlagen";
 import { ANTEIL_FEHLER_TEXT, pruefeAnteile, stornoAnteile, type Anteil, type AnteilFehler } from "@/lib/ausgabe-anteile";
 import { EXPENSE_CATEGORIES, type ExpenseTaxTreatment } from "@/lib/expense-categories";
+import { euroText } from "@/lib/anzeige";
 import { centZuDezimal } from "@/lib/kosten-aufteilen";
 import type { DbExecutor } from "./einsatz-personen";
 import { assignReceiptNumber, ausgabeGeldort, resolveDealOperatingCompany, type ExpenseCategory } from "./financial";
 import { betragCentAus } from "./geld-bewegungen";
+import { aboDubletten } from "./dubletten";
 import { startPruefen } from "./geldorte";
 
 /** Obergrenze je Ausgabe (10 Mio. €), passt in `numeric(14,2)` und in Cent-Summen. */
@@ -50,7 +52,8 @@ export type AusgabeFehlerCode =
   | "VORLAGE_UNBEKANNT"
   | "VORLAGE_INAKTIV"
   | "VORLAGE_ZEITRAUM"
-  | "VORLAGE_SCHON_GEBUCHT";
+  | "VORLAGE_SCHON_GEBUCHT"
+  | "MOEGLICHE_DUBLETTE";
 
 export const AUSGABE_FEHLER_TEXT: Record<AusgabeFehlerCode, string> = {
   ...ANTEIL_FEHLER_TEXT,
@@ -69,20 +72,23 @@ export const AUSGABE_FEHLER_TEXT: Record<AusgabeFehlerCode, string> = {
   VORLAGE_INAKTIV: "Dieses Abo ist ausgeschaltet. Schalte es in den Einstellungen wieder ein oder buch die Ausgabe ohne Abo.",
   VORLAGE_ZEITRAUM: "Der Zeitraum passt nicht zum Abo (monatlich JJJJ-MM, jährlich JJJJ).",
   VORLAGE_SCHON_GEBUCHT: "Für diesen Zeitraum ist das Abo schon gebucht. Eine zweite Zahlung buchst du als normale Ausgabe.",
+  MOEGLICHE_DUBLETTE:
+    "Es gibt schon eine gleiche Ausgabe in der Nähe dieses Datums. Ist es dieselbe Abbuchung, überspring den Zeitraum. Sonst buch trotzdem.",
 };
 
 /** 409 für Zustände, sonst 400. */
 export const AUSGABE_FEHLER_STATUS = (code: AusgabeFehlerCode): 400 | 404 | 409 =>
   code === "NICHT_GEFUNDEN"
     ? 404
-    : code === "SCHON_STORNIERT" || code === "IST_STORNO" || code === "AUSLAGE" || code === "VORLAGE_INAKTIV" || code === "VORLAGE_SCHON_GEBUCHT"
+    : code === "SCHON_STORNIERT" || code === "IST_STORNO" || code === "AUSLAGE" || code === "VORLAGE_INAKTIV" || code === "VORLAGE_SCHON_GEBUCHT" || code === "MOEGLICHE_DUBLETTE"
       ? 409
       : 400;
 
 export class AusgabeFehler extends Error {
   readonly code: AusgabeFehlerCode;
-  constructor(code: AusgabeFehlerCode) {
-    super(AUSGABE_FEHLER_TEXT[code]);
+  /** Optional ein genauerer Text (etwa die gefundene Dublette); sonst der Standardtext des Codes. */
+  constructor(code: AusgabeFehlerCode, text?: string) {
+    super(text ?? AUSGABE_FEHLER_TEXT[code]);
     this.name = "AusgabeFehler";
     this.code = code;
   }
@@ -124,6 +130,12 @@ export interface AusgabeBuchenEingabe {
    * den Zeitraum darf es noch keine nicht stornierte Ausgabe aus ihr geben.
    */
   vorlage?: { id: string; zeitraum: string } | null;
+  /**
+   * Nur mit `vorlage` (Abschlussreview K5): gibt es im Fenster ±7 Tage eine
+   * gleiche Ausgabe, die nicht aus dieser Vorlage stammt, wird ohne
+   * `trotzDublette: true` nicht gebucht (`MOEGLICHE_DUBLETTE`, 409).
+   */
+  trotzDublette?: boolean;
 }
 
 export interface AusgabeGebucht {
@@ -206,6 +218,11 @@ export async function ausgabeBuchen(ws: string, e: AusgabeBuchenEingabe, _userId
     if (firmaId && !(await firmaImWorkspace(tx, ws, firmaId))) throw new AusgabeFehler("FIRMA_UNBEKANNT");
     if (!e.dealId && !firmaId) throw new AusgabeFehler("FIRMA_FEHLT");
 
+    if (e.vorlage && !e.trotzDublette && e.geldortId) {
+      const treffer = await aboDubletten(ws, { vorlageId: e.vorlage.id, betragCents: e.betragCents, datum: e.datum, firmaId, geldortId: e.geldortId }, tx);
+      if (treffer.length > 0) throw new AusgabeFehler("MOEGLICHE_DUBLETTE", dubletteText(treffer[0], e.betragCents));
+    }
+
     const { zahlendeFirmaId } = await ausgabeGeldort(tx, ws, {
       geldortId: e.geldortId,
       bezahltVonEmployeeId: null,
@@ -282,6 +299,17 @@ export async function vorlageFuerBuchungPruefen(tx: DbExecutor, ws: string, v: {
     )
     .limit(1);
   if (schon) throw new AusgabeFehler("VORLAGE_SCHON_GEBUCHT");
+}
+
+function datumDe(tag: string): string {
+  const [j, m, d] = tag.split("-");
+  return `${d}.${m}.${j}`;
+}
+
+/** „Am 03.01.2027 gibt es schon eine Ausgabe über 60 € aus demselben Geldort (ADOBE SYSTEMS) …“ */
+function dubletteText(d: { datum: string; beschreibung: string | null; belegnummer: string | null }, betragCents: number): string {
+  const was = d.beschreibung?.trim() || d.belegnummer || "ohne Beschreibung";
+  return `Am ${datumDe(d.datum)} gibt es schon eine Ausgabe über ${euroText(betragCents)} aus demselben Geldort (${was}). Ist es dieselbe Abbuchung, etwa aus dem Import, überspring den Zeitraum. Sonst buch trotzdem.`;
 }
 
 /** Summe der Anteile = Betrag und kein eigener Auftrag; sonst Fehler (die Transaktion rollt zurück). */
