@@ -53,4 +53,18 @@ describe("POST /api/v1/deals/[recordId]/payments/bar-erhalten", () => {
     expect((await POST(req({ paymentIds: [] }), params)).status).toBe(400);
     expect(m.barErhalten).not.toHaveBeenCalled();
   });
+
+  it("Cookie-Sitzung über MCP (ueberMcp) wird abgewiesen wie ein API-Schlüssel (menschMitDeal)", async () => {
+    m.ctx = { ...m.ctx, ueberMcp: true };
+    const r = await POST(req({ paymentIds: ["p1"] }), params);
+    expect(r.status).toBe(403);
+    expect((await r.json()).error.message).toBe("Zahlungen ändert nur ein Mensch.");
+    expect(m.barErhalten).not.toHaveBeenCalled();
+  });
+
+  it("Cookie-Sitzung ohne ueberMcp geht weiter durch (menschMitDeal)", async () => {
+    const r = await POST(req({ paymentIds: ["p1"] }), params);
+    expect(r.status).toBe(200);
+    expect(m.barErhalten).toHaveBeenCalledTimes(1);
+  });
 });

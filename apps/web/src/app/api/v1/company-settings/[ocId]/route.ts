@@ -4,6 +4,7 @@
  * PUT /api/v1/company-settings/[ocId] — nur Admins, nie Agent oder Nur-Lese-Schlüssel (403).
  * 400 bei ungültigen Werten, 404 bei fremder Firma.
  */
+import { istMensch } from "@/lib/ist-mensch";
 import { NextRequest } from "next/server";
 import { badRequest, forbidden, getAuthContext, isReadOnlyApiKey, notFound, requireAdmin, success, unauthorized } from "@/lib/api-utils";
 import { pruefeSteuernummer, pruefeZahlungsregel } from "@/lib/geld";
@@ -40,7 +41,7 @@ export async function PUT(
   const ctx = await getAuthContext(req);
   if (!ctx) return unauthorized(req);
   if (isReadOnlyApiKey(ctx)) return forbidden("Nur-Lese-Schlüssel darf Firmenwerte nicht ändern.");
-  if (ctx.authMethod === "api_key") return forbidden("Firmenwerte ändert nur ein Mensch.");
+  if (!istMensch(ctx)) return forbidden("Firmenwerte ändert nur ein Mensch.");
   const denied = requireAdmin(ctx);
   if (denied) return denied;
 

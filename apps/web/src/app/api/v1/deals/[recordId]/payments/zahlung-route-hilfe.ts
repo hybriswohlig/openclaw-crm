@@ -3,6 +3,7 @@
  * Korrektur, Bar erhalten): angemeldet, Mensch (kein API-Schlüssel), Deal im
  * Workspace. Geld-Fehler als `{ error: { code, message } }` mit ihrem Status.
  */
+import { istMensch } from "@/lib/ist-mensch";
 import { NextRequest, NextResponse } from "next/server";
 import { forbidden, getAuthContext, isReadOnlyApiKey, notFound, unauthorized, type AuthContext } from "@/lib/api-utils";
 import { dealImWorkspace, dealNichtGefunden } from "@/lib/kalkulation-versionen-antwort";
@@ -14,7 +15,7 @@ export async function menschMitDeal(req: NextRequest, recordId: string): Promise
   const ctx = await getAuthContext(req);
   if (!ctx) return { antwort: unauthorized(req) };
   if (isReadOnlyApiKey(ctx)) return { antwort: forbidden("Nur-Lese-Schlüssel darf Zahlungen nicht ändern.") };
-  if (ctx.authMethod === "api_key") return { antwort: forbidden("Zahlungen ändert nur ein Mensch.") };
+  if (!istMensch(ctx)) return { antwort: forbidden("Zahlungen ändert nur ein Mensch.") };
   if (!(await dealImWorkspace(ctx.workspaceId, recordId))) return { antwort: dealNichtGefunden() };
   return { antwort: null, ctx, recordId };
 }

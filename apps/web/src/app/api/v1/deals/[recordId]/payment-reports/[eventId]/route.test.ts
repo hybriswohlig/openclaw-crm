@@ -120,3 +120,23 @@ describe("POST /deals/[recordId]/payment-reports/[eventId]", () => {
     await expect(POST(post({ aktion: "bestaetigen" }), p())).rejects.toThrow("db weg");
   });
 });
+
+describe("payment-reports/[eventId]: bestätigen nur Mensch, auch nicht über MCP", () => {
+  it("Cookie-Sitzung über MCP (ueberMcp) darf nicht bestätigen (403 wie Schlüssel), verwerfen bleibt", async () => {
+    mocks.getAuthContext.mockResolvedValue({ ...CTX, ueberMcp: true });
+    const res = await POST(post({ aktion: "bestaetigen" }), p());
+    expect(res.status).toBe(403);
+    expect((await res.json()).error).toEqual({
+      code: "INSUFFICIENT_SCOPE",
+      message: "Zahlungsmeldungen bestätigt nur ein Mensch in der Oberfläche.",
+    });
+    expect(mocks.bestaetigeZahlungsmeldung).not.toHaveBeenCalled();
+    expect((await POST(post({ aktion: "verwerfen" }), p())).status).toBe(200);
+  });
+
+  it("Cookie-Sitzung ohne ueberMcp geht weiter durch", async () => {
+    const res = await POST(post({ aktion: "bestaetigen" }), p());
+    expect(res.status).toBe(200);
+    expect(mocks.bestaetigeZahlungsmeldung).toHaveBeenCalledTimes(1);
+  });
+});

@@ -1,3 +1,4 @@
+import { istMensch } from "@/lib/ist-mensch";
 import { NextRequest, NextResponse } from "next/server";
 import { getAuthContext, unauthorized, notFound, badRequest, forbidden, isReadOnlyApiKey, success } from "@/lib/api-utils";
 import { ZAHLUNGSART_FEHLER, zahlungsartAus } from "@/lib/zahlungsart";
@@ -23,7 +24,7 @@ async function vorlauf(req: NextRequest, { params }: Params) {
   const ctx = await getAuthContext(req);
   if (!ctx) return { antwort: unauthorized(req) } as const;
   if (isReadOnlyApiKey(ctx)) return { antwort: forbidden("Nur-Lese-Schlüssel darf Zahlungen nicht ändern.") } as const;
-  if (ctx.authMethod === "api_key") return { antwort: forbidden("Zahlungen ändert nur ein Mensch.") } as const;
+  if (!istMensch(ctx)) return { antwort: forbidden("Zahlungen ändert nur ein Mensch.") } as const;
   const { recordId, paymentId } = await params;
   if (!(await dealImWorkspace(ctx.workspaceId, recordId))) return { antwort: dealNichtGefunden() } as const;
   return { antwort: null, ctx, recordId, paymentId } as const;

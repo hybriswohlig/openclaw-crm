@@ -173,3 +173,19 @@ describe("Zahlungsrouten: Workspace und Rechte (Plan 9, Entscheidung 9)", () => 
     expect(mocks.createPayment).not.toHaveBeenCalled();
   });
 });
+
+describe("POST payments: nur Mensch, auch nicht über MCP", () => {
+  it("Cookie-Sitzung über MCP (ueberMcp) wird abgewiesen wie ein API-Schlüssel", async () => {
+    mocks.getAuthContext.mockResolvedValue({ ...AUTH, ueberMcp: true });
+    const res = await post({ date: "2026-11-06", amount: "5", paymentMethod: "ueberweisung" });
+    expect(res.status).toBe(403);
+    expect((await res.json()).error.message).toBe("Zahlungen erfasst nur ein Mensch.");
+    expect(mocks.createPayment).not.toHaveBeenCalled();
+  });
+
+  it("Cookie-Sitzung ohne ueberMcp geht weiter durch", async () => {
+    const res = await post({ date: "2026-11-06", amount: "5", paymentMethod: "ueberweisung" });
+    expect(res.status).toBe(201);
+    expect(mocks.createPayment).toHaveBeenCalledTimes(1);
+  });
+});

@@ -147,3 +147,29 @@ describe("PUT payments: Geldort", () => {
     });
   });
 });
+
+describe("PUT/DELETE payments/[paymentId]: nur Mensch, auch nicht über MCP", () => {
+  const SITZUNG = { userId: "usr-1", workspaceId: WORKSPACE_ID, workspaceRole: "admin", permissions: {}, authMethod: "cookie" };
+
+  it("Cookie-Sitzung über MCP (ueberMcp) wird abgewiesen wie ein API-Schlüssel", async () => {
+    mocks.getAuthContext.mockResolvedValue({ ...SITZUNG, ueberMcp: true });
+    const put = await PUT(req("PUT", { notes: "x" }), params);
+    expect(put.status).toBe(403);
+    expect((await put.json()).error.message).toBe("Zahlungen ändert nur ein Mensch.");
+    const del = await DELETE(req("DELETE"), params);
+    expect(del.status).toBe(403);
+    expect((await del.json()).error.message).toBe("Zahlungen ändert nur ein Mensch.");
+    expect(mocks.updatePayment).not.toHaveBeenCalled();
+    expect(mocks.deletePayment).not.toHaveBeenCalled();
+  });
+
+  it("Cookie-Sitzung ohne ueberMcp geht weiter durch", async () => {
+    mocks.getAuthContext.mockResolvedValue(SITZUNG);
+    mocks.deletePayment.mockResolvedValueOnce({ id: PAYMENT_ID, dealRecordId: DEAL_ID });
+    expect((await PUT(req("PUT", { notes: "x" }), params)).status).toBe(200);
+    expect((await DELETE(req("DELETE"), params)).status).toBe(200);
+    expect(mocks.updatePayment).toHaveBeenCalledTimes(1);
+    expect(mocks.deletePayment).toHaveBeenCalledTimes(1);
+  });
+});
+

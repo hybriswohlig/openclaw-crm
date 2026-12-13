@@ -139,6 +139,18 @@ describe("Fixwelle C1 und C2: Schlüssel verwaltet nur ein Mensch per Cookie, ni
     expect(mocks.setzeApiKeyGeld).not.toHaveBeenCalled();
   });
 
+  it("Cookie-Sitzung über MCP (ueberMcp im Kontext, istMensch): anlegen, widerrufen und Haken 403 mit demselben Text", async () => {
+    mocks.getAuthContext.mockResolvedValue({ ...MENSCH, ueberMcp: true });
+    const p = await POST(post({ name: "x", scopes: ["*"] }));
+    expect(p.status).toBe(403);
+    expect((await p.json()).error.message).toBe(TEXT);
+    expect((await DELETE(del(), params)).status).toBe(403);
+    expect((await PATCH(patch({ geld: true }), params)).status).toBe(403);
+    expect(mocks.createApiKey).not.toHaveBeenCalled();
+    expect(mocks.revokeApiKey).not.toHaveBeenCalled();
+    expect(mocks.setzeApiKeyGeld).not.toHaveBeenCalled();
+  });
+
   it("Mensch per Cookie: anlegen (auch mit „geld“) und widerrufen wie bisher; Liste bleibt für Admins", async () => {
     mocks.getAuthContext.mockResolvedValue(MENSCH);
     mocks.createApiKey.mockResolvedValue({ id: "k9", key: "oc_sk_x", scopes: ["*", "geld"] });

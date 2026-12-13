@@ -1,3 +1,4 @@
+import { istMensch } from "@/lib/ist-mensch";
 import { NextRequest } from "next/server";
 import { getAuthContext, unauthorized, badRequest, forbidden, isReadOnlyApiKey, success } from "@/lib/api-utils";
 import { dealImWorkspace, dealNichtGefunden } from "@/lib/kalkulation-versionen-antwort";
@@ -42,7 +43,7 @@ export async function POST(
 
   // Plan 9, Entscheidung 9: Agent nur lesen, Nur-Lese-Schlüssel 403, fremder Deal 404.
   if (isReadOnlyApiKey(ctx)) return forbidden("Nur-Lese-Schlüssel darf keine Zahlung erfassen.");
-  if (ctx.authMethod === "api_key") return forbidden("Zahlungen erfasst nur ein Mensch.");
+  if (!istMensch(ctx)) return forbidden("Zahlungen erfasst nur ein Mensch.");
   const { recordId } = await params;
   if (!(await dealImWorkspace(ctx.workspaceId, recordId))) return dealNichtGefunden();
   const body = await req.json();

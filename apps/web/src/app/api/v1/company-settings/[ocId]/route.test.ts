@@ -20,8 +20,8 @@ vi.mock("@/services/company-settings", () => ({
 
 import { GET, PUT } from "./route";
 
-const ADMIN = { userId: "usr_1", workspaceId: "ws_1", workspaceRole: "admin" as const };
-const MEMBER = { userId: "usr_2", workspaceId: "ws_1", workspaceRole: "member" as const };
+const ADMIN = { userId: "usr_1", workspaceId: "ws_1", workspaceRole: "admin" as const, authMethod: "cookie" as const };
+const MEMBER = { userId: "usr_2", workspaceId: "ws_1", workspaceRole: "member" as const, authMethod: "cookie" as const };
 const params = Promise.resolve({ ocId: "oc_1" });
 
 function req(method: "GET" | "PUT", body?: unknown) {
@@ -159,3 +159,20 @@ describe("GET/PUT /company-settings/[ocId]", () => {
     expect(stoppen).not.toHaveBeenCalled();
   });
 });
+
+describe("PUT /company-settings/[ocId]: nur Mensch, auch nicht über MCP", () => {
+  it("Cookie-Sitzung über MCP (ueberMcp) wird abgewiesen wie ein API-Schlüssel", async () => {
+    mocks.getAuthContext.mockResolvedValue({ ...ADMIN, ueberMcp: true });
+    const res = await PUT(req("PUT", { rechnerMarke: "kottke" }), { params });
+    expect(res.status).toBe(403);
+    expect((await res.json()).error.message).toBe("Firmenwerte ändert nur ein Mensch.");
+    expect(mocks.speichereFirmenEinstellungen).not.toHaveBeenCalled();
+  });
+
+  it("Cookie-Sitzung ohne ueberMcp geht weiter durch", async () => {
+    const res = await PUT(req("PUT", { rechnerMarke: "kottke" }), { params });
+    expect(res.status).toBe(200);
+    expect(mocks.speichereFirmenEinstellungen).toHaveBeenCalledTimes(1);
+  });
+});
+

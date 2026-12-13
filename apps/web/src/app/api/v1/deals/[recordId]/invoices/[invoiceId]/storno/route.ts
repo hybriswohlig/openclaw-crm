@@ -1,3 +1,4 @@
+import { istMensch } from "@/lib/ist-mensch";
 import { NextRequest, NextResponse } from "next/server";
 import { badRequest, forbidden, getAuthContext, isReadOnlyApiKey, notFound, success, unauthorized } from "@/lib/api-utils";
 import { dealImWorkspace, dealNichtGefunden } from "@/lib/kalkulation-versionen-antwort";
@@ -17,7 +18,7 @@ export async function POST(
   const ctx = await getAuthContext(req);
   if (!ctx) return unauthorized(req);
   if (isReadOnlyApiKey(ctx)) return forbidden("Nur-Lese-Schlüssel darf nicht stornieren.");
-  if (ctx.authMethod === "api_key") return forbidden("Stornieren darf nur ein Mensch.");
+  if (!istMensch(ctx)) return forbidden("Stornieren darf nur ein Mensch.");
   const { recordId, invoiceId } = await params;
   if (!(await dealImWorkspace(ctx.workspaceId, recordId))) return dealNichtGefunden();
 

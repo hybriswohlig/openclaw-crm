@@ -1,5 +1,6 @@
+import { istMensch } from "@/lib/ist-mensch";
 import { NextRequest, NextResponse } from "next/server";
-import { badRequest, forbidden, getAuthContext, isReadOnlyApiKey, success, unauthorized } from "@/lib/api-utils";
+import { badRequest, forbidden, getAuthContext, success, unauthorized } from "@/lib/api-utils";
 import { dealImWorkspace, dealNichtGefunden } from "@/lib/kalkulation-versionen-antwort";
 import { GeldFehler } from "@/lib/geld";
 import { rechnungBetragNachtragen } from "@/services/rechnungen";
@@ -14,7 +15,7 @@ export const dynamic = "force-dynamic";
 export async function PUT(req: NextRequest, { params }: { params: Promise<{ recordId: string; invoiceId: string }> }) {
   const ctx = await getAuthContext(req);
   if (!ctx) return unauthorized(req);
-  if (isReadOnlyApiKey(ctx) || ctx.authMethod === "api_key") return forbidden("Den Rechnungsbetrag trägt nur ein Mensch nach.");
+  if (!istMensch(ctx)) return forbidden("Den Rechnungsbetrag trägt nur ein Mensch nach.");
   const { recordId, invoiceId } = await params;
   if (!(await dealImWorkspace(ctx.workspaceId, recordId))) return dealNichtGefunden();
   const body = (await req.json().catch(() => null)) as { bruttoCent?: unknown } | null;

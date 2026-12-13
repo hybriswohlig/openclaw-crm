@@ -44,9 +44,9 @@ const PFADE = new Map(DATEIEN.map((d) => [pfadVonDatei(d), d]));
 
 /** Dateien, die API-Schlüssel annehmen (alle anderen haben eine eigene Anmeldung). */
 const API_SCHLUESSEL_MOEGLICH = /getAuthContext\(|einsatzVorlauf\(|menschMitDeal\(|kvRoute\(|schreibRoute\(/;
-/** Ein Handler, der jeden API-Schlüssel abweist. */
+/** Ein Handler, der jeden API-Schlüssel abweist (heute über `!istMensch(…)`, früher direkt über authMethod). */
 const NUR_MENSCHEN =
-  /authMethod\s*===\s*"api_key"|authMethod\s*!==\s*"cookie"|einsatzVorlauf\(|menschMitDeal\(|kvRoute\(|nurMenschVerwaltetSchluessel\(/;
+  /!istMensch\(|authMethod\s*===\s*"api_key"|authMethod\s*!==\s*"cookie"|einsatzVorlauf\(|menschMitDeal\(|kvRoute\(|nurMenschVerwaltetSchluessel\(/;
 /** Geld-, Lohn- und Kontotabellen sowie Lohnspalten. */
 const GELD_TABELLEN = [
   "payments", "expenses", "expenseAllocations", "employeeTransactions", "privateTransactions", "geldorte",
