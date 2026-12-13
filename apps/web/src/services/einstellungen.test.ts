@@ -152,7 +152,7 @@ describe("ladeEinstellungen", () => {
     }
     for (const s of a.apiSchluessel!) {
       expect(Object.keys(s).sort()).toEqual(
-        ["abgelaufen", "erstelltAm", "id", "laeuftAbAm", "name", "prefix", "ungenutzt", "zugriff", "zuletztBenutztAm"].sort()
+        ["abgelaufen", "erstelltAm", "geld", "id", "laeuftAbAm", "name", "prefix", "ungenutzt", "zugriff", "zuletztBenutztAm"].sort()
       );
     }
     const text = JSON.stringify(a);

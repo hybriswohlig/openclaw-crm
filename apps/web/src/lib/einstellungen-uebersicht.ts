@@ -7,7 +7,7 @@
  * im Plan stimmen.
  */
 import { berlinDateString } from "@/lib/berlin-date";
-import { isReadOnlyApiKeyScopes } from "@/lib/api-key-scopes";
+import { API_KEY_GELD_SCOPE, hasApiKeyScope, isReadOnlyApiKeyScopes } from "@/lib/api-key-scopes";
 import type { BewertungModus } from "@/lib/bewertungen-kunden";
 import type { FirmenZahlungsregel } from "@/lib/geld";
 import type { StageCategory } from "@/lib/wartet";
@@ -70,6 +70,8 @@ export interface ApiSchluesselAnsicht {
   /** Erste Zeichen, nie der Schlüssel. */
   prefix: string;
   zugriff: "voll" | "lesen";
+  /** Haken „Lohn und Geld“ (Scope `geld`). */
+  geld: boolean;
   erstelltAm: string;
   zuletztBenutztAm: string | null;
   laeuftAbAm: string | null;
@@ -94,6 +96,7 @@ export function apiSchluesselAnsicht(
     name: roh.name,
     prefix: roh.keyPrefix,
     zugriff: isReadOnlyApiKeyScopes(roh.scopes) ? "lesen" : "voll",
+    geld: hasApiKeyScope(roh.scopes, API_KEY_GELD_SCOPE),
     erstelltAm: iso(roh.createdAt) ?? jetzt.toISOString(),
     zuletztBenutztAm: zuletzt,
     laeuftAbAm: ab,

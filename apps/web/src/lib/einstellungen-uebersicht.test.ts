@@ -75,6 +75,13 @@ describe("API-Schlüssel", () => {
     expect(apiSchluesselAnsicht(roh({ scopes: ["read", "write"] }), JETZT).zugriff).toBe("voll");
   });
 
+  it("Lohn und Geld aus den Scopes, auch beim doppelt kodierten Altwert", () => {
+    expect(apiSchluesselAnsicht(roh(), JETZT).geld).toBe(false);
+    expect(apiSchluesselAnsicht(roh({ scopes: ["*", "geld"] }), JETZT).geld).toBe(true);
+    expect(apiSchluesselAnsicht(roh({ scopes: '["read","geld"]' }), JETZT).geld).toBe(true);
+    expect(apiSchluesselAnsicht(roh({ scopes: ["*"] }), JETZT).geld).toBe(false);
+  });
+
   it("abgelaufen: Vergangenheit und genau jetzt ja, Zukunft und null nein", () => {
     expect(apiSchluesselAnsicht(roh({ expiresAt: new Date(JETZT.getTime() - 1) }), JETZT).abgelaufen).toBe(true);
     expect(apiSchluesselAnsicht(roh({ expiresAt: JETZT.toISOString() }), JETZT).abgelaufen).toBe(true);

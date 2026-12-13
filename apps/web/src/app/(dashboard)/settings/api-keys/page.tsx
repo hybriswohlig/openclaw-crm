@@ -52,6 +52,10 @@ export default function ApiKeysPage() {
   const [revokeTarget, setRevokeTarget] = useState<ApiKey | null>(null);
   const [revoking, setRevoking] = useState(false);
 
+  // Haken „Lohn und Geld“ an einem bestehenden Schlüssel
+  const [geldTarget, setGeldTarget] = useState<{ key: ApiKey; geld: boolean } | null>(null);
+  const [geldSaving, setGeldSaving] = useState(false);
+
   async function fetchKeys() {
     setLoading(true);
     try {
@@ -122,6 +126,29 @@ export default function ApiKeysPage() {
     }
   }
 
+  async function handleGeld() {
+    if (!geldTarget) return;
+    setGeldSaving(true);
+    setError("");
+    try {
+      const res = await fetch(`/api/v1/api-keys/${geldTarget.key.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ geld: geldTarget.geld }),
+      });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.data) {
+        setKeys((prev) => prev.map((k) => (k.id === geldTarget.key.id ? { ...k, scopes: data.data.scopes } : k)));
+        setGeldTarget(null);
+      } else {
+        setError(data?.error?.message ?? "Der Haken „Lohn und Geld“ konnte nicht geändert werden.");
+        setGeldTarget(null);
+      }
+    } finally {
+      setGeldSaving(false);
+    }
+  }
+
   function handleCopy() {
     if (revealedKey) {
       navigator.clipboard.writeText(revealedKey);
@@ -131,7 +158,7 @@ export default function ApiKeysPage() {
   }
 
   return (
-    <div className="max-w-2xl">
+    <div className="max-w-3xl">
       <div className="flex items-center justify-between mb-6">
         <div>
           <h1 className="text-xl font-semibold">API-Schlüssel</h1>
@@ -175,6 +202,7 @@ export default function ApiKeysPage() {
                 <th className="px-4 py-3 text-left font-medium">Schlüssel</th>
                 <th className="px-4 py-3 text-left font-medium">Erstellt</th>
                 <th className="px-4 py-3 text-left font-medium">Zuletzt verwendet</th>
+                <th className="px-4 py-3 text-left font-medium">Lohn und Geld</th>
                 <th className="px-4 py-3 text-right font-medium">Aktionen</th>
               </tr>
             </thead>
@@ -213,6 +241,19 @@ export default function ApiKeysPage() {
                     {key.lastUsedAt
                       ? new Date(key.lastUsedAt).toLocaleDateString("de-DE")
                       : "Nie"}
+                  </td>
+                  <td className="px-4 py-3">
+                    <label className="flex cursor-pointer items-center gap-2">
+                      <input
+                        type="checkbox"
+                        checked={hasApiKeyScope(key.scopes, API_KEY_GELD_SCOPE)}
+                        onChange={(e) => setGeldTarget({ key, geld: e.target.checked })}
+                        aria-label={`Lohn und Geld für ${key.name}`}
+                      />
+                      <span className="text-muted-foreground">
+                        {hasApiKeyScope(key.scopes, API_KEY_GELD_SCOPE) ? "an" : "aus"}
+                      </span>
+                    </label>
                   </td>
                   <td className="px-4 py-3 text-right">
                     <Button
@@ -303,9 +344,10 @@ export default function ApiKeysPage() {
                 <span>
                   <span className="block text-sm font-medium">Lohn und Geld</span>
                   <span className="block text-xs text-muted-foreground">
-                    Nur für Claude: Mitarbeiterkonten, Löhne, Geldorte und Bewegungen über MCP. Mit vollem Zugriff
-                    darf der Schlüssel auch buchen (Auszahlung, Lohn, Ausgabe, Umbuchung), mit „Nur lesen“ nur lesen.
-                    Nicht für OpenClaw oder die WhatsApp-Brücke.
+                    Mitarbeiterkonten, Löhne, Geldorte, Bewegungen, Ausgaben und Privates. Mit vollem Zugriff darf
+                    der Schlüssel auch buchen (Auszahlung, Lohn, Ausgabe, Umbuchung), mit „Nur lesen“ nur lesen. Ohne
+                    diesen Haken bucht ein Schlüssel keine Ausgaben und sieht keine Löhne. Nur für Agenten, die
+                    buchen sollen; nicht für die WhatsApp-Brücke. Lässt sich später in der Liste ändern.
                   </span>
                 </span>
               </label>
@@ -374,6 +416,34 @@ export default function ApiKeysPage() {
               }}
             >
               Fertig
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Haken „Lohn und Geld“ bestätigen */}
+      <Dialog open={!!geldTarget} onOpenChange={() => setGeldTarget(null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>
+              {geldTarget?.geld ? "Lohn und Geld einschalten" : "Lohn und Geld ausschalten"}
+            </DialogTitle>
+            <DialogDescription>
+              {geldTarget?.geld
+                ? isReadOnlyApiKeyScopes(geldTarget.key.scopes)
+                  ? `„${geldTarget.key.name}“ darf dann Löhne, Mitarbeiterkonten, Geldorte und Privates lesen. Buchen kann er nicht, er ist nur zum Lesen.`
+                  : `„${geldTarget?.key.name}“ darf dann Löhne, Mitarbeiterkonten, Geldorte und Privates sehen und Ausgaben, Auszahlungen und Buchungen anlegen.`
+                : `„${geldTarget?.key.name}“ kann dann keine Ausgaben und Buchungen mehr anlegen und keine Löhne, Mitarbeiterkonten und Privates mehr sehen.`}{" "}
+              Der Schlüssel selbst bleibt gleich, nichts muss neu eingetragen werden.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setGeldTarget(null)}>
+              Abbrechen
+            </Button>
+            <Button onClick={handleGeld} disabled={geldSaving}>
+              {geldSaving && <Loader2 className="mr-1 h-4 w-4 animate-spin" />}
+              {geldTarget?.geld ? "Einschalten" : "Ausschalten"}
             </Button>
           </DialogFooter>
         </DialogContent>

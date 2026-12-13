@@ -52,7 +52,14 @@ export function SchluesselListe({ schluessel, jetzt }: { schluessel: ApiSchluess
                     <td>
                       <code>{k.prefix}…</code>
                     </td>
-                    <td>{k.zugriff === "lesen" ? "nur lesen" : "voll"}</td>
+                    <td>
+                      {k.zugriff === "lesen" ? "nur lesen" : "voll"}
+                      {k.geld ? (
+                        <span className="einst-marke" data-ton="gold">
+                          Lohn und Geld
+                        </span>
+                      ) : null}
+                    </td>
                     <td>{zuletztBenutztText(k.zuletztBenutztAm, jetzt)}</td>
                     <td>{k.laeuftAbAm ? datumText(k.laeuftAbAm) : "nie"}</td>
                   </tr>

@@ -46,6 +46,7 @@ export const FIXTURE_ADMIN: EinstellungenAntwort = {
       name: "MCP",
       prefix: "ock_ab12",
       zugriff: "voll",
+      geld: true,
       erstelltAm: "2026-01-01T00:00:00.000Z",
       zuletztBenutztAm: "2026-11-07T10:00:00.000Z",
       laeuftAbAm: null,
