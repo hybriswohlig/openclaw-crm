@@ -52,9 +52,15 @@ export const API_KEY_READ_SCOPES = ["read"] as const;
  */
 export const API_KEY_GELD_SCOPE = "geld";
 
-/** Ablehnung ohne Scope „geld“ (MCP-Werkzeuge und Routen unter /api/v1/geld). */
-export const KEIN_GELD_ZUGRIFF_TEXT =
-  "Dieser API-Schlüssel darf Lohn und Geld nicht sehen. Dafür braucht es einen eigenen Schlüssel mit „Lohn und Geld“ (Einstellungen › API-Schlüssel).";
+const HAKEN_SETZEN = "Setze am Schlüssel den Haken „Lohn und Geld“ (Einstellungen › API-Schlüssel).";
+/** Ablehnung ohne Scope „geld“ in den MCP-Werkzeugen (lesen und buchen). */
+export const KEIN_GELD_ZUGRIFF_TEXT = `Dieser API-Schlüssel hat keinen Zugriff auf Lohn und Geld. ${HAKEN_SETZEN}`;
+/** Ablehnung ohne Scope „geld“ beim Lesen einer Geld-Route. */
+export const KEIN_GELD_LESEN_TEXT = `Dieser API-Schlüssel darf Lohn und Geld nicht lesen. ${HAKEN_SETZEN}`;
+/** Ablehnung ohne Scope „geld“ beim Buchen oder Ändern an einer Geld-Route. */
+export const KEIN_GELD_BUCHEN_TEXT = `Dieser API-Schlüssel darf in Lohn und Geld nicht buchen. ${HAKEN_SETZEN}`;
+/** Lohnsätze, Lohnart und Pauschale einer Person per Schlüssel ohne Scope ändern. */
+export const KEIN_LOHNSATZ_TEXT = `Lohnsätze, Lohnart und Pauschale ändert ein API-Schlüssel nur mit „Lohn und Geld“. ${HAKEN_SETZEN}`;
 /** Ablehnung für Nur-Lese-Schlüssel mit Scope „geld“, wenn sie buchen wollen. */
 export const NUR_LESEN_GELD_TEXT = "Dieser API-Schlüssel darf Lohn und Geld nur lesen, nicht buchen.";
 
@@ -74,6 +80,11 @@ export interface AlteGeldRoute {
   lesen: GeldRegel;
   /** Jede andere Methode. */
   schreiben: GeldRegel;
+  /**
+   * Regel gilt nur, wenn dieser Query-Parameter (irgendein Wert, getrimmt, ohne
+   * Groß/klein) einen der Werte trägt, z. B. `financial/receipt?type=ledger`.
+   */
+  query?: { name: string; werte: readonly string[] };
 }
 
 /**
@@ -108,38 +119,80 @@ export const ALTE_GELD_ROUTEN: readonly AlteGeldRoute[] = [
   { pfad: "/api/v1/employee-ledger/[id]/receipt", lesen: "geld", schreiben: "geld" },
   { pfad: "/api/v1/private-transactions", lesen: "geld", schreiben: "geld" },
   { pfad: "/api/v1/private-transactions/[id]", lesen: "geld", schreiben: "geld" },
+  // Fixwelle W1: derselbe Lohn- und Kontobeleg wie /employee-ledger/[id]/receipt, nur per Query.
+  { pfad: "/api/v1/financial/receipt", lesen: "geld", schreiben: "frei", query: { name: "type", werte: ["ledger"] } },
 ];
 
-/**
- * Pfad in Segmente: Prozent-Kodierung aufgelöst (auch `%2F`), leere Segmente
- * (doppelte oder abschließende Schrägstriche) weg, klein geschrieben. Lieber
- * einmal zu viel sperren als an einer Schreibweise vorbei.
- */
-function segmente(pathname: string): string[] {
-  let text = pathname;
-  try {
-    text = decodeURIComponent(pathname);
-  } catch {
-    // ungültige Kodierung: Rohtext prüfen
-  }
-  return text
-    .split("/")
-    .filter(Boolean)
-    .map((s) => s.toLowerCase());
+/** Rohsegmente: an `/` zerlegt, leere (doppelte oder abschließende Schrägstriche) weg. */
+function rohSegmente(pathname: string): string[] {
+  return pathname.split("/").filter(Boolean);
 }
 
-const ALTE_GELD_MUSTER = ALTE_GELD_ROUTEN.map((r) => ({ ...r, teile: segmente(r.pfad) }));
+/**
+ * Die Zerlegungen, gegen die geprüft wird (Fixwelle W4). Erst zerlegen, dann je
+ * Segment dekodieren: so routet Next, `%2F` bleibt im dynamischen Segment. Dazu
+ * die alte Form (ganz dekodieren, dann zerlegen), falls ein Zwischenstück `%2F`
+ * anders auflöst. Klein geschrieben. `null`: kaputte Kodierung, dann sperren.
+ */
+function zerlegungen(pathname: string): string[][] | null {
+  const roh = rohSegmente(pathname);
+  const jeSegment: string[] = [];
+  for (const teil of roh) {
+    try {
+      jeSegment.push(decodeURIComponent(teil).toLowerCase());
+    } catch {
+      return null;
+    }
+  }
+  let ganz: string[];
+  try {
+    ganz = rohSegmente(decodeURIComponent(pathname)).map((s) => s.toLowerCase());
+  } catch {
+    return null;
+  }
+  return [jeSegment, ganz];
+}
+
+const ALTE_GELD_MUSTER = ALTE_GELD_ROUTEN.map((r) => ({ ...r, teile: rohSegmente(r.pfad.toLowerCase()) }));
 
 function passt(muster: string[], teile: string[]): boolean {
-  return muster.length === teile.length && muster.every((m, i) => m === "[id]" || m === teile[i]);
+  return muster.length === teile.length && muster.every((m, i) => (m === "[id]" ? teile[i] !== "" : m === teile[i]));
 }
 
-/** Braucht ein API-Schlüssel für diesen Aufruf den Scope „geld“? Cookie-Sitzungen fragen das nicht. */
-export function geldScopeNoetig(pathname: string, method: string | null | undefined): boolean {
-  const teile = segmente(pathname);
-  if (teile[0] === "api" && teile[1] === "v1" && teile[2] === "geld") return true;
+function queryPasst(regel: AlteGeldRoute["query"], query: URLSearchParams | undefined): boolean {
+  if (!regel) return true;
+  if (!query) return false;
+  const werte = regel.werte.map((w) => w.toLowerCase());
+  return query.getAll(regel.name).some((v) => werte.includes(v.trim().toLowerCase()));
+}
+
+/**
+ * Braucht ein API-Schlüssel für diesen Aufruf den Scope „geld“? Cookie-Sitzungen
+ * fragen das nicht. `query` für Regeln, die an einem Query-Parameter hängen.
+ */
+export function geldScopeNoetig(
+  pathname: string,
+  method: string | null | undefined,
+  query?: URLSearchParams
+): boolean {
+  const formen = zerlegungen(pathname);
+  if (!formen) return true;
   const lesen = isSafeHttpMethod(method ?? "GET");
-  return ALTE_GELD_MUSTER.some((r) => (lesen ? r.lesen : r.schreiben) === "geld" && passt(r.teile, teile));
+  return formen.some(
+    (teile) =>
+      (teile[0] === "api" && teile[1] === "v1" && teile[2] === "geld") ||
+      ALTE_GELD_MUSTER.some(
+        (r) => (lesen ? r.lesen : r.schreiben) === "geld" && passt(r.teile, teile) && queryPasst(r.query, query)
+      )
+  );
+}
+
+/** Ausgaben-Pfade (am Auftrag und Firmenbuchungen), für den Hinweis auf `crm_ausgabe_buchen`. */
+export function istAusgabenPfad(pathname: string): boolean {
+  const formen = zerlegungen(pathname.split("?")[0]);
+  if (!formen) return false;
+  const muster = ["/api/v1/deals/[id]/expenses", "/api/v1/deals/[id]/expenses/[id]", "/api/v1/financial/bookings", "/api/v1/financial/bookings/[id]"].map(rohSegmente);
+  return formen.some((teile) => muster.some((m) => passt(m, teile)));
 }
 
 const SAFE_HTTP_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);

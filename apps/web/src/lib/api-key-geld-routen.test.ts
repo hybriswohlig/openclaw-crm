@@ -35,6 +35,9 @@ vi.mock("@/services/workspace", () => ({
 
 import { getAuthContext, unauthorized } from "@/lib/api-utils";
 
+const KEIN_GELD = "Dieser API-Schlüssel darf in Lohn und Geld nicht buchen. Setze am Schlüssel den Haken „Lohn und Geld“ (Einstellungen › API-Schlüssel).";
+const KEIN_GELD_LESEN = "Dieser API-Schlüssel darf Lohn und Geld nicht lesen. Setze am Schlüssel den Haken „Lohn und Geld“ (Einstellungen › API-Schlüssel).";
+
 function primeKey(scopes: unknown) {
   mocks.selects = [
     [{ id: "key1", userId: "user1", workspaceId: "ws1", scopes, expiresAt: null, lastUsedAt: new Date() }],
@@ -77,16 +80,14 @@ describe("API-Schlüssel auf /api/v1/geld/** (W2)", () => {
     ] as const) {
       const r = await ergebnis(pfad, method, ["*"]);
       expect(r.status, pfad).toBe(403);
-      expect(r.body?.error.message, pfad).toBe(
-        "Dieser API-Schlüssel darf Lohn und Geld nicht sehen. Dafür braucht es einen eigenen Schlüssel mit „Lohn und Geld“ (Einstellungen › API-Schlüssel)."
-      );
+      expect(r.body?.error.message, pfad).toBe(method === "GET" ? KEIN_GELD_LESEN : KEIN_GELD);
     }
   });
 
   it("Nur-Lese-Schlüssel ohne Scope: auch Lesen 403", async () => {
     const r = await ergebnis("/api/v1/geld/bewegungen", "GET", ["read"]);
     expect(r.status).toBe(403);
-    expect(r.body?.error.message).toContain("Lohn und Geld nicht sehen");
+    expect(r.body?.error.message).toBe(KEIN_GELD_LESEN);
   });
 
   it("Nur-Lese-Schlüssel mit Scope: lesen ja, schreiben 403 deutsch", async () => {
@@ -138,8 +139,6 @@ describe("API-Schlüssel auf /api/v1/geld/** (W2)", () => {
   });
 });
 
-const KEIN_GELD =
-  "Dieser API-Schlüssel darf Lohn und Geld nicht sehen. Dafür braucht es einen eigenen Schlüssel mit „Lohn und Geld“ (Einstellungen › API-Schlüssel).";
 const NUR_LESEN = "Dieser API-Schlüssel darf Lohn und Geld nur lesen, nicht buchen.";
 
 describe("API-Schlüssel auf den alten Geld-Routen außerhalb von /geld (Sperre W2)", () => {
@@ -182,7 +181,7 @@ describe("API-Schlüssel auf den alten Geld-Routen außerhalb von /geld (Sperre 
       for (const scopes of [["*"], ["read"]]) {
         const r = await ergebnis(pfad, "GET", scopes);
         expect(r.status, `${pfad} ${scopes}`).toBe(403);
-        expect(r.body?.error.message).toBe(KEIN_GELD);
+        expect(r.body?.error.message).toBe(KEIN_GELD_LESEN);
       }
     }
   });
@@ -247,5 +246,24 @@ describe("API-Schlüssel auf den alten Geld-Routen außerhalb von /geld (Sperre 
       mocks.ensureUserWorkspaceAccess.mockResolvedValue({ workspaceId: "ws1", role: "admin", permissions: {} });
       expect((await ergebnis(pfad, method)).ctx, `${method} ${pfad}`).toMatchObject({ authMethod: "cookie" });
     }
+  });
+});
+
+describe("Fixwelle W1 und W4 über getAuthContext", () => {
+  it("Lohnbeleg per Query: ohne Scope 403, andere Belege frei, mit Scope frei", async () => {
+    for (const scopes of [["*"], ["read"]]) {
+      const r = await ergebnis("/api/v1/financial/receipt?type=ledger&id=l1", "GET", scopes);
+      expect(r.status, String(scopes)).toBe(403);
+      expect(r.body?.error.message).toBe(KEIN_GELD_LESEN);
+    }
+    expect((await ergebnis("/api/v1/financial/receipt?type=expense&id=e1", "GET", ["read"])).ctx).toMatchObject({ apiKeyGeld: false });
+    expect((await ergebnis("/api/v1/financial/receipt?type=ledger&id=l1", "GET", ["read", "geld"])).ctx).toMatchObject({ apiKeyGeld: true });
+  });
+
+  it("%2F in der Auftrags-ID und kaputte Kodierung umgehen die Sperre nicht", async () => {
+    const r = await ergebnis("/api/v1/deals/abc%2Fdef/expenses", "POST", ["*"]);
+    expect(r.status).toBe(403);
+    expect(r.body?.error.message).toBe(KEIN_GELD);
+    expect((await ergebnis("/api/v1/deals/%E0%A4%A/expenses", "GET", ["*"])).status).toBe(403);
   });
 });

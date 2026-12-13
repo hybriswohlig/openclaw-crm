@@ -1778,40 +1778,51 @@ describe("PUT /quotation zählen und sperren (Plan 14)", () => {
   });
 });
 
-describe("crm_api gibt die Ablehnung „Lohn und Geld“ verständlich weiter (Sperre W2)", () => {
-  function ablehnendClient(message: string, status = 403) {
+describe("crm_api gibt die Ablehnung „Lohn und Geld“ verständlich weiter (Sperre W2, Fixwelle C3)", () => {
+  const BUCHEN =
+    "Dieser API-Schlüssel darf in Lohn und Geld nicht buchen. Setze am Schlüssel den Haken „Lohn und Geld“ (Einstellungen › API-Schlüssel).";
+  const LESEN =
+    "Dieser API-Schlüssel darf Lohn und Geld nicht lesen. Setze am Schlüssel den Haken „Lohn und Geld“ (Einstellungen › API-Schlüssel).";
+  function ablehnendClient(message: string, readOnly = false) {
     const { client } = fakeClient();
     (client.request as unknown as ReturnType<typeof vi.fn>).mockRejectedValue(
-      new CrmApiError(status, "FORBIDDEN", message, { error: { code: "FORBIDDEN", message } })
+      new CrmApiError(403, "FORBIDDEN", message, { error: { code: "FORBIDDEN", message } })
     );
+    (client.context as { readOnly?: boolean }).readOnly = readOnly;
     return client;
   }
-
-  it("ohne Scope: deutscher Text plus Hinweis auf crm_ausgabe_buchen mit Vorschau", async () => {
-    const text =
-      "Dieser API-Schlüssel darf Lohn und Geld nicht sehen. Dafür braucht es einen eigenen Schlüssel mit „Lohn und Geld“ (Einstellungen › API-Schlüssel).";
-    const res = await handleTool(ablehnendClient(text), "crm_api", {
-      path: "/api/v1/financial/bookings",
-      method: "POST",
-      body: { amount: 10 },
-    });
+  async function meldung(client: CrmClient, method: string, path: string) {
+    const res = await handleTool(client, "crm_api", { path, method, body: method === "GET" ? undefined : { amount: 10 } });
     expect(res.isError).toBe(true);
-    const block = textBlock(res.content);
-    expect(block.status).toBe(403);
-    expect(String(block.message)).toContain(text);
-    expect(String(block.message)).toContain("crm_ausgabe_buchen");
-    expect(String(block.message)).toContain("Vorschau");
+    return String(textBlock(res.content).message);
+  }
+
+  it("voller Schlüssel bucht eine Ausgabe: Text plus Hinweis auf crm_ausgabe_buchen mit Vorschau", async () => {
+    for (const [method, path] of [
+      ["POST", "/api/v1/financial/bookings"],
+      ["PATCH", "/api/v1/financial/bookings/b1"],
+      ["POST", "/api/v1/deals/d1/expenses"],
+      ["DELETE", "/api/v1/deals/d1/expenses/e1"],
+    ]) {
+      const text = await meldung(ablehnendClient(BUCHEN), method, path);
+      expect(text, path).toContain(BUCHEN);
+      expect(text, path).toContain("crm_ausgabe_buchen");
+      expect(text, path).toContain("Vorschau");
+    }
   });
 
-  it("Nur-Lese-Schlüssel mit Scope: vorhandener Text, auch mit Hinweis", async () => {
-    const text = "Dieser API-Schlüssel darf Lohn und Geld nur lesen, nicht buchen.";
-    const block = textBlock((await handleTool(ablehnendClient(text), "crm_api", { path: "/api/v1/deals/d1/expenses", method: "POST" })).content);
-    expect(String(block.message)).toContain(text);
-    expect(String(block.message)).toContain("crm_ausgabe_buchen");
+  it("kein Hinweis beim Lesen, bei anderen Geld-Pfaden und für Nur-Lese-Schlüssel", async () => {
+    expect(await meldung(ablehnendClient(LESEN), "GET", "/api/v1/private-transactions")).toBe(LESEN);
+    expect(await meldung(ablehnendClient(BUCHEN), "POST", "/api/v1/private-transactions")).toBe(BUCHEN);
+    // Nur-Lese-Schlüssel: crm_api lehnt schreibende Aufrufe schon vor dem Server ab, ohne Hinweis.
+    for (const text of [BUCHEN, "Dieser API-Schlüssel darf Lohn und Geld nur lesen, nicht buchen."]) {
+      const res = await handleTool(ablehnendClient(text, true), "crm_api", { path: "/api/v1/deals/d1/expenses", method: "POST", body: {} });
+      expect(res.isError).toBe(true);
+      expect(textOf(res.content)).not.toContain("crm_ausgabe_buchen");
+    }
   });
 
   it("andere 403 bleiben, wie sie sind", async () => {
-    const block = textBlock((await handleTool(ablehnendClient("Admin access required"), "crm_api", { path: "/api/v1/workspace", method: "PATCH" })).content);
-    expect(block.message).toBe("Admin access required");
+    expect(await meldung(ablehnendClient("Admin access required"), "PATCH", "/api/v1/workspace")).toBe("Admin access required");
   });
 });

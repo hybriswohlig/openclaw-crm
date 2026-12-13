@@ -26,7 +26,7 @@ import {
 import { dealBlocksInRepoCrmRenderer } from "@/lib/kottke-crm-renderer-deal";
 import { MCP_WERKZEUG_HEADER, QUOTATION_GESPERRT } from "@/lib/dunkel-abschaltung";
 import { ToolAntwortFehler } from "./tool-antwort-fehler";
-import { KEIN_GELD_ZUGRIFF_TEXT, NUR_LESEN_GELD_TEXT } from "@/lib/api-key-scopes";
+import { KEIN_GELD_BUCHEN_TEXT, isSafeHttpMethod, istAusgabenPfad } from "@/lib/api-key-scopes";
 import { geldWerkzeug, geldZugriffFehler, istGeldWerkzeug, type GeldWerkzeug } from "./geld-werkzeuge";
 
 type Args = Record<string, unknown>;
@@ -1510,16 +1510,17 @@ async function dispatch(client: CrmClient, name: string, args: Args): Promise<un
       if (isBridgeOnlyPath(path)) {
         throw new Error("This path is reserved for the WhatsApp bridge");
       }
+      const method = str(args.method || "GET").toUpperCase();
       try {
         return await client.request(path, {
-          method: str(args.method || "GET").toUpperCase(),
+          method,
           query: asQuery(args.query),
           body: asBody(args.body),
           // Plan 14: PUT /quotation erkennt crm_api als eigene Quelle.
           headers: { [MCP_WERKZEUG_HEADER]: "crm_api" },
         });
       } catch (err) {
-        throw mitGeldHinweis(err);
+        throw mitGeldHinweis(err, method, path, client.context.readOnly === true);
       }
     }
 
@@ -1529,17 +1530,22 @@ async function dispatch(client: CrmClient, name: string, args: Args): Promise<un
 }
 
 /**
- * Sperre W2: lehnt der Server einen Geld-Pfad wegen des Scopes ab, sagt
- * `crm_api` dazu, welche Werkzeuge mit Vorschau es für Ausgaben gibt.
+ * Sperre W2 (Fixwelle C3): lehnt der Server das Buchen einer Ausgabe mangels
+ * Scope ab, sagt `crm_api` einem vollen Schlüssel dazu, welche Werkzeuge mit
+ * Vorschau es dafür gibt. Beim Lesen, an anderen Pfaden und für Nur-Lese-
+ * Schlüssel bleibt die Meldung, wie sie ist.
  */
 export const GELD_WERKZEUG_HINWEIS =
-  "Ausgaben bucht ein Schlüssel mit „Lohn und Geld“ besser über crm_ausgabe_buchen (mit Vorschau und Dublettenwarnung, erst dryRun: false bucht), stornieren über crm_ausgabe_stornieren, Mitarbeiterkonto über crm_konto_buchen.";
+  "Für Ausgaben gibt es crm_ausgabe_buchen (mit Vorschau und Dublettenwarnung, erst dryRun: false bucht) und crm_ausgabe_stornieren; auch sie brauchen den Haken „Lohn und Geld“.";
 
-function mitGeldHinweis(err: unknown): unknown {
+function mitGeldHinweis(err: unknown, method: string, path: string, readOnly: boolean): unknown {
   if (
     err instanceof CrmApiError &&
     err.status === 403 &&
-    (err.message === KEIN_GELD_ZUGRIFF_TEXT || err.message === NUR_LESEN_GELD_TEXT)
+    err.message === KEIN_GELD_BUCHEN_TEXT &&
+    !readOnly &&
+    !isSafeHttpMethod(method) &&
+    istAusgabenPfad(path)
   ) {
     return new CrmApiError(err.status, err.code, `${err.message} ${GELD_WERKZEUG_HINWEIS}`, err.body);
   }

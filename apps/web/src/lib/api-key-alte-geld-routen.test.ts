@@ -119,6 +119,42 @@ describe("geldScopeNoetig: Pfad plus Methode", () => {
     }
     expect(geldScopeNoetig("/api/v1/private-transactions/", "GET")).toBe(true);
   });
+
+  it("Fixwelle W4: %2F im dynamischen Segment zählt wie bei Next als ein Segment", () => {
+    // Next routet das als deals/[recordId]/expenses mit recordId "abc/def".
+    for (const pfad of [
+      "/api/v1/deals/abc%2Fdef/expenses",
+      "/api/v1/deals/abc%2fdef/expenses",
+      "/api/v1/deals/a%2Fb%2Fc/expenses/e1",
+      "/api/v1/employees/x%2Fy/ledger",
+      "/api/v1/private-transactions/p%2F1",
+    ]) {
+      expect(geldScopeNoetig(pfad, "POST"), pfad).toBe(true);
+    }
+    expect(geldScopeNoetig("/api/v1/employee-ledger/l%2F1/receipt", "GET")).toBe(true);
+    expect(geldScopeNoetig("/api/v1/deals/abc%2Fdef/lohn", "GET")).toBe(true);
+    // Freie Wege bleiben frei, auch mit %2F in der ID.
+    expect(geldScopeNoetig("/api/v1/deals/abc%2Fdef/expenses", "GET")).toBe(false);
+    expect(geldScopeNoetig("/api/v1/employees/x%2Fy", "PATCH")).toBe(false);
+  });
+
+  it("Fixwelle W4: kaputte Kodierung sperrt", () => {
+    for (const pfad of ["/api/v1/deals/%E0%A4%A/expenses", "/api/v1/%zz/irgendwas", "/api/v1/financial/bookings%"]) {
+      expect(geldScopeNoetig(pfad, "GET"), pfad).toBe(true);
+    }
+  });
+
+  it("Fixwelle W1: Lohn- und Kontobeleg per Query braucht den Scope, andere Belege nicht", () => {
+    const q = (s: string) => new URLSearchParams(s);
+    expect(geldScopeNoetig("/api/v1/financial/receipt", "GET", q("type=ledger&id=l1"))).toBe(true);
+    expect(geldScopeNoetig("/api/v1/financial/receipt", "GET", q("id=l1&type=LEDGER"))).toBe(true);
+    expect(geldScopeNoetig("/api/v1/financial/receipt", "GET", q("type=income&type=ledger&id=l1"))).toBe(true);
+    expect(geldScopeNoetig("/api/v1/financial/receipt", "GET", q("type=%20ledger%20&id=l1"))).toBe(true);
+    expect(geldScopeNoetig("/api/v1/financial/receipt/", "GET", q("type=ledger"))).toBe(true);
+    expect(geldScopeNoetig("/api/v1/financial/receipt", "GET", q("type=expense&id=e1"))).toBe(false);
+    expect(geldScopeNoetig("/api/v1/financial/receipt", "GET", q("type=income&id=e1"))).toBe(false);
+    expect(geldScopeNoetig("/api/v1/financial/receipt", "GET")).toBe(false);
+  });
 });
 
 describe("ALTE_GELD_ROUTEN gegen die route.ts-Dateien", () => {

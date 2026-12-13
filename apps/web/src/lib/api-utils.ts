@@ -7,7 +7,8 @@ import { eq, and, isNull } from "drizzle-orm";
 import { createHash } from "crypto";
 import {
   API_KEY_GELD_SCOPE,
-  KEIN_GELD_ZUGRIFF_TEXT,
+  KEIN_GELD_BUCHEN_TEXT,
+  KEIN_GELD_LESEN_TEXT,
   NUR_LESEN_GELD_TEXT,
   geldScopeNoetig,
   hasApiKeyScope,
@@ -203,9 +204,9 @@ async function getApiKeyAuthContext(
   // Lohn und Geld (Abschlussreview W2): unter /api/v1/geld und an den alten Geld-Routen
   // (`ALTE_GELD_ROUTEN`, Pfad plus Methode) nur mit Scope „geld“, Nur-Lese-Schlüssel dort
   // nur lesend. Die Route gibt die Ablehnung über `unauthorized(req)` weiter.
-  if (geldScopeNoetig(req.nextUrl?.pathname ?? "", method)) {
+  if (geldScopeNoetig(req.nextUrl?.pathname ?? "", method, req.nextUrl?.searchParams)) {
     if (!geld) {
-      rememberApiKeyScopeDenial(req, forbidden(KEIN_GELD_ZUGRIFF_TEXT));
+      rememberApiKeyScopeDenial(req, forbidden(isSafeHttpMethod(method) ? KEIN_GELD_LESEN_TEXT : KEIN_GELD_BUCHEN_TEXT));
       return null;
     }
     if (readOnly && !isSafeHttpMethod(method)) {
