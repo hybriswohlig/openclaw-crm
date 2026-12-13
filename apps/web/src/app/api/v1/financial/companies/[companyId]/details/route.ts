@@ -1,6 +1,7 @@
 import { NextRequest } from "next/server";
 import { getAuthContext, unauthorized, success } from "@/lib/api-utils";
 import { getCompanyDetails } from "@/services/financial";
+import { darfLohnJePersonSehen, firmenDetailsOhneLohnJePerson } from "@/lib/geld-felder";
 
 export async function GET(
   req: NextRequest,
@@ -17,5 +18,6 @@ export async function GET(
   const month = searchParams.get("month") || null;
 
   const data = await getCompanyDetails(ctx.workspaceId, companyId, month);
-  return success(data);
+  // Fixwelle W2: Lohn je Person, Kontozeilen und Privates nur mit „Lohn und Geld“.
+  return success(darfLohnJePersonSehen(ctx) ? data : firmenDetailsOhneLohnJePerson(data));
 }

@@ -1,6 +1,7 @@
 import { NextRequest } from "next/server";
 import { getAuthContext, unauthorized, success } from "@/lib/api-utils";
 import { getFinancialOverview, getIncomeSeries } from "@/services/financial";
+import { darfLohnJePersonSehen, uebersichtOhneLohnJePerson } from "@/lib/geld-felder";
 
 export async function GET(req: NextRequest) {
   const ctx = await getAuthContext(req);
@@ -11,7 +12,9 @@ export async function GET(req: NextRequest) {
   const month = searchParams.get("month") || null;
   const seriesParam = searchParams.get("series");
 
-  const overview = await getFinancialOverview(ctx.workspaceId, month);
+  const voll = await getFinancialOverview(ctx.workspaceId, month);
+  // Fixwelle W2: Personalkosten je Name und Privatbewegungen nur mit „Lohn und Geld“.
+  const overview = darfLohnJePersonSehen(ctx) ? voll : uebersichtOhneLohnJePerson(voll);
 
   if (seriesParam) {
     const n = Math.max(1, Math.min(Number(seriesParam) || 6, 24));

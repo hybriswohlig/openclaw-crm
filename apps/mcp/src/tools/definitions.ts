@@ -639,7 +639,7 @@ export const TOOLS: ToolDef[] = [
   },
   {
     name: "crm_get_deal_profit",
-    description: "Deal profit breakdown.",
+    description: "Deal profit breakdown. Without a key that has „Lohn und Geld“, employee costs come only as a total (no byPerson).",
     inputSchema: {
       type: "object",
       properties: { recordId: { type: "string" } },
@@ -855,7 +855,7 @@ export const TOOLS: ToolDef[] = [
   },
   {
     name: "crm_get_financial_overview",
-    description: "Financial overview dashboard data.",
+    description: "Financial overview dashboard data. Without a key that has „Lohn und Geld“, wages per person (employeeBalances) and private transactions are left out; totals stay.",
     inputSchema: { type: "object", properties: {} },
   },
   {

@@ -390,7 +390,7 @@ export function registerCrmTools(server: McpServer, req?: Request, zugriff: Geld
     { recordId: z.string() },
     req
   );
-  tool(server, "crm_get_deal_profit", "Deal profit breakdown.", { recordId: z.string() }, req);
+  tool(server, "crm_get_deal_profit", "Deal profit breakdown. Without a key that has „Lohn und Geld“, employee costs come only as a total (no byPerson).", { recordId: z.string() }, req);
   tool(
     server,
     "crm_list_deal_documents",
@@ -796,7 +796,7 @@ export function registerCrmTools(server: McpServer, req?: Request, zugriff: Geld
   );
 
   tool(server, "crm_list_employees", "List employees. saldoTotal (Kontostand je Person) only with a key that has „Lohn und Geld“.", empty, req);
-  tool(server, "crm_get_financial_overview", "Financial overview.", empty, req);
+  tool(server, "crm_get_financial_overview", "Financial overview. Without a key that has „Lohn und Geld“, wages per person (employeeBalances) and private transactions are left out; totals stay.", empty, req);
   tool(
     server,
     "crm_list_financial_bookings",
@@ -1681,7 +1681,7 @@ export function registerCrmTools(server: McpServer, req?: Request, zugriff: Geld
   tool(
     server,
     "crm_api",
-    "Raw authenticated request to any /api/… path (escape hatch). A binary response (image, PDF) is wrapped as { _binary: true, mimeType, byteLength, contentBase64 } rather than being parsed as JSON, and a path with no route handler reports NOT_JSON_HTML instead of dumping the Next.js app shell. For inbox attachment bytes prefer crm_get_attachment — it returns a renderable image block; crm_api only ever gives you base64. Deal-field KI suggestions: GET /api/v1/deals/enrichment-suggestions and POST /api/v1/deals/{recordId}/enrichment-suggestions/{suggestionId} with {action:accept|reject}. Money: do NOT book expenses through crm_api. Use crm_ausgabe_buchen (preview with dryRun, duplicate warning, splits across deals), crm_ausgabe_stornieren and crm_konto_buchen. Writing to /api/v1/deals/{id}/expenses, /api/v1/financial/bookings, employee-costs, employee ledger, /lohn and private-transactions, and reading wages, employee accounts or private transactions, needs a key with the scope „Lohn und Geld“ (otherwise 403); the general finance reads (financial overview, bookings list, payments, profit, expenses list, receipts) stay open.",
+    "Raw authenticated request to any /api/… path (escape hatch). A binary response (image, PDF) is wrapped as { _binary: true, mimeType, byteLength, contentBase64 } rather than being parsed as JSON, and a path with no route handler reports NOT_JSON_HTML instead of dumping the Next.js app shell. For inbox attachment bytes prefer crm_get_attachment — it returns a renderable image block; crm_api only ever gives you base64. Deal-field KI suggestions: GET /api/v1/deals/enrichment-suggestions and POST /api/v1/deals/{recordId}/enrichment-suggestions/{suggestionId} with {action:accept|reject}. Money: do NOT book expenses through crm_api. Use crm_ausgabe_buchen (preview with dryRun, duplicate warning, splits across deals), crm_ausgabe_stornieren and crm_konto_buchen. Writing to /api/v1/deals/{id}/expenses, /api/v1/financial/bookings, employee-costs, employee ledger, /lohn and private-transactions, and reading wages, employee accounts or private transactions, needs a key with the scope „Lohn und Geld“ (otherwise 403). Without it, finance reads leave out wages per person, employee accounts and private transactions.",
     {
       method: z.enum(["GET", "POST", "PATCH", "PUT", "DELETE"]).optional(),
       path: z.string(),
