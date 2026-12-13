@@ -251,6 +251,24 @@ describe.skipIf(!url)("Auslage aus dem Portal auf Postgres", { timeout: 60_000 }
     expect((await sql`select count(*)::int as n from employee_ledger where employee_id = ${p}`)[0].n).toBe(2);
   });
 
+  it("Abschlussreview K2: nach einem Storno bucht derselbe Beleg neu; anderer Betrag bucht neu statt die alte Buchung zurückzugeben", async () => {
+    const p = await neuePerson();
+    const beleg = `jm-${randomUUID()}`;
+    const e = { employeeId: p, dealId: deal, betragCents: 40000, kategorie: "fuel" as const, beschreibung: "Tanken", jobMediaId: beleg, datum: "2026-12-14" };
+    const falsch = await auslageAusPortal(ws, e);
+    await kontoBuchungStornieren(ws, falsch.ledgerId!, "u1", { grund: "400 statt 40" });
+    // Derselbe Beleg mit demselben Betrag nach dem Storno: neue Buchung, nicht die stornierte zurück.
+    const nochmal = await auslageAusPortal(ws, e);
+    expect(nochmal.expense.id).not.toBe(falsch.expense.id);
+    // Richtiger Betrag: wieder neu.
+    const richtig = await auslageAusPortal(ws, { ...e, betragCents: 4000 });
+    expect(richtig.expense.id).not.toBe(nochmal.expense.id);
+    expect(richtig.ledgerId).not.toBeNull();
+    // Wiederholung mit gleichem Betrag gibt die letzte gültige Buchung zurück.
+    expect((await auslageAusPortal(ws, { ...e, betragCents: 4000 })).expense.id).toBe(richtig.expense.id);
+    expect(await saldoCents(p)).toBe(44000);
+  });
+
   it("K6: Auftrag ohne Firma: klare Ablehnung, nichts gebucht", async () => {
     const ohneFirma = randomUUID();
     await sql`insert into records (id, object_id) values (${ohneFirma}, ${dealObj})`;

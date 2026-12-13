@@ -19,7 +19,8 @@
  *
  * Fixwelle 1: Derselbe Beleg (`receipt_job_media_id`) am selben Auftrag bucht
  * nur einmal; ein zweiter Aufruf gibt die erste Buchung zurück (Sperre je
- * Beleg). Nach dem Start lehnt ein Auftrag ohne Firma ab (`KEINE_FIRMA`, wie
+ * Beleg). Abschlussreview K2: nur eine nicht stornierte Buchung mit demselben
+ * Betrag; nach einem Storno oder mit anderem Betrag bucht ein neuer Upload neu. Nach dem Start lehnt ein Auftrag ohne Firma ab (`KEINE_FIRMA`, wie
  * beim Lohn), statt eine Forderung ohne Firma anzulegen.
  */
 import { and, asc, eq, isNull, sql } from "drizzle-orm";
@@ -96,6 +97,10 @@ export async function auslageAusPortal(
             eq(expenses.dealRecordId, e.dealId),
             eq(expenses.receiptJobMediaId, e.jobMediaId),
             isNull(expenses.stornoVonExpenseId),
+            // Abschlussreview K2: nur eine gültige Buchung mit demselben Betrag gilt als dieselbe;
+            // nach einem Storno oder mit anderem Betrag wird neu gebucht.
+            eq(expenses.amount, centZuDezimal(e.betragCents)),
+            sql`not exists (select 1 from expenses s where s.storno_von_expense_id = "expenses"."id" and s.workspace_id = ${ws})`,
           ),
         )
         .orderBy(asc(expenses.createdAt))
