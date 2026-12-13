@@ -1,14 +1,17 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getAuthContext, unauthorized, badRequest, success, notFound, requireAdmin, forbidden } from "@/lib/api-utils";
 import { revokeApiKey, setzeApiKeyGeld } from "@/services/api-keys";
+import { nurMenschVerwaltetSchluessel } from "../nur-mensch";
 
-/** DELETE /api/v1/api-keys/:keyId — Revoke an API key (admin only) */
+/** DELETE /api/v1/api-keys/:keyId: widerrufen (Admin, nur Mensch per Cookie, nicht über MCP) */
 export async function DELETE(
   req: NextRequest,
   { params }: { params: Promise<{ keyId: string }> }
 ) {
   const ctx = await getAuthContext(req);
   if (!ctx) return unauthorized(req);
+  const nurMensch = nurMenschVerwaltetSchluessel(ctx, req);
+  if (nurMensch) return nurMensch;
 
   const adminCheck = requireAdmin(ctx);
   if (adminCheck) return adminCheck;
@@ -25,8 +28,9 @@ export async function DELETE(
 
 /**
  * PATCH /api/v1/api-keys/:keyId `{ geld: boolean }`: Haken „Lohn und Geld“
- * setzen oder entfernen (Sperre W2). Nur Menschen per Cookie-Sitzung und nur
- * Admins; kein API-Schlüssel ändert Scopes, auch nicht seine eigenen. Der
+ * setzen oder entfernen (Sperre W2). Nur Menschen per Cookie-Sitzung (nicht über
+ * ein MCP-Werkzeug) und nur Admins; kein API-Schlüssel ändert Scopes, auch nicht
+ * seine eigenen. Der
  * Schlüsselwert und der Typ (voll oder nur lesen) bleiben.
  */
 export async function PATCH(
@@ -35,9 +39,8 @@ export async function PATCH(
 ) {
   const ctx = await getAuthContext(req);
   if (!ctx) return unauthorized(req);
-  if (ctx.authMethod !== "cookie") {
-    return forbidden("Den Haken „Lohn und Geld“ setzt nur ein Mensch in den Einstellungen.");
-  }
+  const nurMensch = nurMenschVerwaltetSchluessel(ctx, req);
+  if (nurMensch) return nurMensch;
   if (ctx.workspaceRole !== "admin") return forbidden("Das darf nur ein Admin.");
 
   let body: unknown;
@@ -48,7 +51,7 @@ export async function PATCH(
   }
   const geld = body && typeof body === "object" ? (body as { geld?: unknown }).geld : undefined;
   if (typeof geld !== "boolean") {
-    return badRequest("Bitte angeben, ob der Schlüssel „Lohn und Geld“ haben soll (geld: true oder false).");
+    return badRequest("Bitte angeben, ob der Schlüssel „Lohn und Geld“ haben soll.");
   }
 
   const { keyId } = await params;

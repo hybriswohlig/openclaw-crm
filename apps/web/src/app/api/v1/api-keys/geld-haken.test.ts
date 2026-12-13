@@ -25,17 +25,17 @@ vi.mock("@/services/api-keys", () => ({
   listApiKeys: mocks.listApiKeys,
 }));
 
-import { PATCH } from "./[keyId]/route";
-import { POST } from "./route";
+import { DELETE, PATCH } from "./[keyId]/route";
+import { GET, POST } from "./route";
 
 const MENSCH = { userId: "u1", workspaceId: "ws1", workspaceRole: "admin" as const, permissions: {}, authMethod: "cookie" as const };
 const params = { params: Promise.resolve({ keyId: "k1" }) };
 
-function patch(body: unknown) {
+function patch(body: unknown, headers: Record<string, string> = {}) {
   return new NextRequest("http://localhost/api/v1/api-keys/k1", {
     method: "PATCH",
     body: typeof body === "string" ? body : JSON.stringify(body),
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", ...headers },
   });
 }
 
@@ -65,7 +65,7 @@ describe("PATCH /api/v1/api-keys/[keyId] { geld }", () => {
       mocks.getAuthContext.mockResolvedValue(ctx);
       const res = await PATCH(patch({ geld: true }), params);
       expect(res.status).toBe(403);
-      expect((await res.json()).error.message).toBe("Den Haken „Lohn und Geld“ setzt nur ein Mensch in den Einstellungen.");
+      expect((await res.json()).error.message).toBe("API-Schlüssel verwaltet nur ein Mensch in den Einstellungen.");
     }
     expect(mocks.setzeApiKeyGeld).not.toHaveBeenCalled();
   });
@@ -87,7 +87,7 @@ describe("PATCH /api/v1/api-keys/[keyId] { geld }", () => {
     for (const body of [{}, { geld: "ja" }, { geld: 1 }, "kein json", { scopes: ["*", "geld"] }]) {
       const res = await PATCH(patch(body), params);
       expect(res.status, JSON.stringify(body)).toBe(400);
-      expect((await res.json()).error.message).toBe("Bitte angeben, ob der Schlüssel „Lohn und Geld“ haben soll (geld: true oder false).");
+      expect((await res.json()).error.message).toBe("Bitte angeben, ob der Schlüssel „Lohn und Geld“ haben soll.");
     }
     expect(mocks.setzeApiKeyGeld).not.toHaveBeenCalled();
   });
@@ -100,30 +100,53 @@ describe("PATCH /api/v1/api-keys/[keyId] { geld }", () => {
   });
 });
 
-describe("POST /api/v1/api-keys: kein neuer Schlüssel mit „geld“ über einen API-Schlüssel", () => {
-  const post = (body: unknown) =>
+describe("Fixwelle C1 und C2: Schlüssel verwaltet nur ein Mensch per Cookie, nie über MCP", () => {
+  const TEXT = "API-Schlüssel verwaltet nur ein Mensch in den Einstellungen.";
+  const SCHLUESSEL = { ...MENSCH, authMethod: "api_key" as const, apiKeyAccess: "full" as const, apiKeyGeld: true };
+  const post = (body: unknown, headers: Record<string, string> = {}) =>
     new NextRequest("http://localhost/api/v1/api-keys", {
       method: "POST",
       body: JSON.stringify(body),
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", ...headers },
     });
+  const del = (headers: Record<string, string> = {}) =>
+    new NextRequest("http://localhost/api/v1/api-keys/k1", { method: "DELETE", headers });
 
-  it("API-Schlüssel mit Admin-Rolle: 403, nichts angelegt", async () => {
-    mocks.getAuthContext.mockResolvedValue({ ...MENSCH, authMethod: "api_key", apiKeyAccess: "full", apiKeyGeld: false });
-    for (const scopes of [["*", "geld"], ["read", " GELD "]]) {
+  it("API-Schlüssel mit Admin-Rolle und „Lohn und Geld“: anlegen, widerrufen und Haken 403", async () => {
+    mocks.getAuthContext.mockResolvedValue(SCHLUESSEL);
+    for (const scopes of [["*"], ["*", "geld"], ["read", " GELD "]]) {
       const res = await POST(post({ name: "Hintertür", scopes }));
       expect(res.status).toBe(403);
-      expect((await res.json()).error.message).toBe("Einen Schlüssel mit „Lohn und Geld“ legt nur ein Mensch in den Einstellungen an.");
+      expect((await res.json()).error.message).toBe(TEXT);
     }
+    const d = await DELETE(del(), params);
+    expect(d.status).toBe(403);
+    expect((await d.json()).error.message).toBe(TEXT);
+    expect((await PATCH(patch({ geld: false }), params)).status).toBe(403);
     expect(mocks.createApiKey).not.toHaveBeenCalled();
+    expect(mocks.revokeApiKey).not.toHaveBeenCalled();
+    expect(mocks.setzeApiKeyGeld).not.toHaveBeenCalled();
   });
 
-  it("ohne „geld“ bleibt alles wie bisher; Menschen dürfen „geld“", async () => {
-    mocks.createApiKey.mockResolvedValue({ id: "k9", key: "oc_sk_x", scopes: ["*"] });
-    mocks.getAuthContext.mockResolvedValue({ ...MENSCH, authMethod: "api_key", apiKeyAccess: "full", apiKeyGeld: false });
-    expect((await POST(post({ name: "Agent", scopes: ["*"] }))).status).toBe(201);
+  it("Cookie über ein MCP-Werkzeug (Kopf x-crm-mcp-tool): anlegen, widerrufen und Haken 403", async () => {
     mocks.getAuthContext.mockResolvedValue(MENSCH);
+    const kopf = { "x-crm-mcp-tool": "crm_api" };
+    expect((await POST(post({ name: "x", scopes: ["*", "geld"] }, kopf))).status).toBe(403);
+    expect((await DELETE(del(kopf), params)).status).toBe(403);
+    expect((await PATCH(patch({ geld: true }, kopf), params)).status).toBe(403);
+    expect(mocks.createApiKey).not.toHaveBeenCalled();
+    expect(mocks.revokeApiKey).not.toHaveBeenCalled();
+    expect(mocks.setzeApiKeyGeld).not.toHaveBeenCalled();
+  });
+
+  it("Mensch per Cookie: anlegen (auch mit „geld“) und widerrufen wie bisher; Liste bleibt für Admins", async () => {
+    mocks.getAuthContext.mockResolvedValue(MENSCH);
+    mocks.createApiKey.mockResolvedValue({ id: "k9", key: "oc_sk_x", scopes: ["*", "geld"] });
+    mocks.revokeApiKey.mockResolvedValue(true);
+    mocks.listApiKeys.mockResolvedValue([]);
     expect((await POST(post({ name: "Claude", scopes: ["*", "geld"] }))).status).toBe(201);
-    expect(mocks.createApiKey).toHaveBeenCalledTimes(2);
+    expect((await DELETE(del(), params)).status).toBe(200);
+    mocks.getAuthContext.mockResolvedValue(SCHLUESSEL);
+    expect((await GET(new NextRequest("http://localhost/api/v1/api-keys"))).status).toBe(200);
   });
 });

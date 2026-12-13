@@ -211,11 +211,7 @@ export default function ApiKeysPage() {
                 <tr key={key.id} className="border-b last:border-0">
                   <td className="px-4 py-3">
                     <span className="font-medium">{key.name}</span>
-                    <Badge
-                      variant="outline"
-                      className="ml-2 text-xs"
-                      title={JSON.stringify(key.scopes)}
-                    >
+                    <Badge variant="outline" className="ml-2 text-xs">
                       {isReadOnlyApiKeyScopes(key.scopes) ? "Nur lesen" : "Voller Zugriff"}
                     </Badge>
                     {hasApiKeyScope(key.scopes, API_KEY_GELD_SCOPE) && (
