@@ -555,6 +555,8 @@ describe("Lohn- und Geld-Werkzeuge: Kundenzahlung", () => {
     const web = webRegistry();
     expect(web.get("crm_kundenzahlung_buchen")).toContain("trotzDublette");
     expect(web.get("crm_kundenzahlung_buchen")).toContain("kundeBenachrichtigen: true");
+    expect(web.get("crm_kundenzahlung_buchen")).toContain("Liegt der Umzugstermin nach heute, bleibt die automatische Bewertungsanfrage nach dem Umzug möglich");
+    expect(web.get("crm_kundenzahlung_buchen")).toContain("bewertungsAutomatikGesperrt");
     expect(web.get("crm_api")).toContain("crm_kundenzahlung_buchen");
   });
 });

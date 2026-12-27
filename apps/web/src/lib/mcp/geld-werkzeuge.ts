@@ -46,7 +46,7 @@ import { maybeNotifyDepositReceived } from "@/services/customer-portal-notificat
 import { nachZahlung } from "@/services/nach-zahlung";
 import { bezahltBisherCent, offenerRest } from "@/services/offener-rest";
 import { erinnerungenStoppen } from "@/services/rechnungen";
-import { stilleSperreAufheben, stillGebuchtMerken } from "@/services/still-gebucht";
+import { stilleSperreAufheben, stillGebuchtMerken, type StillGebucht } from "@/services/still-gebucht";
 import { aktualisiereWartet } from "@/services/wartet";
 import { ladeZahlungsmeldungen } from "@/services/zahlungsmeldungen";
 import type { IncomeTaxTreatment } from "@/lib/expense-categories";
@@ -1466,7 +1466,8 @@ function zahlungText(v: unknown, feld: string): string | undefined {
  * den Schalter fällt die Meldung „Anzahlung erhalten“ weg, und `nachZahlung`
  * setzt `bezahlt_am` nicht: daran hängt die automatische Bewertungsanfrage.
  * `stillGebuchtMerken` hält das am Auftrag fest, damit auch ein späterer
- * Vorgang (Rechnung hochladen, Zahlung bearbeiten) nichts auslöst.
+ * Vorgang (Rechnung hochladen, Zahlung bearbeiten) nichts auslöst. Steht der
+ * Umzug noch aus, bleibt die Bewertungsanfrage danach möglich.
  */
 async function kundenzahlungBuchenWerkzeug(ctx: GeldKontext, a: Args) {
   const ws = ctx.workspaceId;
@@ -1545,12 +1546,12 @@ async function kundenzahlungBuchenWerkzeug(ctx: GeldKontext, a: Args) {
       },
       tx
     );
-    let anzahlungStumm = false;
+    let still: StillGebucht | null = null;
     if (benachrichtigen) await stilleSperreAufheben(tx, ws, auftrag.id);
-    else ({ anzahlungStumm } = await stillGebuchtMerken(tx, { workspaceId: ws, dealId: auftrag.id, firmaId, userId: ctx.userId }));
-    return { zahlung, bezahltVorher, anzahlungStumm, bekannt: bekannt.map((d) => d.id), bestandDanach: await geldortBestandCents(tx, ws, ort.id) };
+    else still = await stillGebuchtMerken(tx, { workspaceId: ws, dealId: auftrag.id, firmaId, userId: ctx.userId });
+    return { zahlung, bezahltVorher, still, bekannt: bekannt.map((d) => d.id), bestandDanach: await geldortBestandCents(tx, ws, ort.id) };
   });
-  const { zahlung, bezahltVorher, anzahlungStumm, bekannt, bestandDanach } = g.ergebnis;
+  const { zahlung, bezahltVorher, still, bekannt, bestandDanach } = g.ergebnis;
   const summeDanach = bezahltVorher + (zaehlt ? betragCents : 0);
   const rest = (bezahlt: number) => (wert.gesamtCent === null ? null : Math.max(0, wert.gesamtCent - bezahlt));
   const restDanach = rest(summeDanach);
@@ -1590,15 +1591,17 @@ async function kundenzahlungBuchenWerkzeug(ctx: GeldKontext, a: Args) {
     geldort: ortKurz(ort),
     geldortBestand: { vorherCents: bestandVorher, danachCents: bestandDanach },
     kundeBenachrichtigen: benachrichtigen,
+    // Stand nach der Buchung, in der Vorschau die Vorhersage; auch true, wenn eine frühere stille Buchung gesperrt hat.
+    bewertungsAutomatikGesperrt: still?.bewertungGesperrt ?? false,
     ...(folgen ? { stufeAufBezahlt: folgen.stufeGesetzt } : {}),
     hinweise: [
-      ...(benachrichtigen
+      ...(still === null
         ? [
             "Der Kunde kann eine Nachricht bekommen: „Anzahlung erhalten“, wenn die vereinbarte Anzahlung damit gedeckt ist, und nach voller Zahlung die automatische Bewertungsanfrage (je nach Einstellung der Firma).",
           ]
         : [
-            "Der Kunde bekommt durch diese Buchung keine Nachricht. Für den Auftrag wird auch später keine automatische Bewertungsanfrage mehr vorgemerkt; von Hand geht sie weiter.",
-            anzahlungStumm
+            stillHinweis(still),
+            still.anzahlungStumm
               ? "Die vereinbarte Anzahlung ist gedeckt. „Anzahlung erhalten“ geht für diesen Auftrag auch später nicht automatisch raus."
               : "„Anzahlung erhalten“ kann später noch rausgehen: wenn ein Mensch in der Oberfläche eine Zahlung bucht oder bearbeitet, eine vereinbarte Anzahlung dann gedeckt ist und Portal-Nachrichten eingeschaltet sind.",
           ]),
@@ -1607,6 +1610,15 @@ async function kundenzahlungBuchenWerkzeug(ctx: GeldKontext, a: Args) {
     ],
     warnungen,
   };
+}
+
+function stillHinweis(s: StillGebucht): string {
+  const keine = "Der Kunde bekommt durch diese Buchung keine Nachricht.";
+  if (!s.bewertungGesperrt) return `${keine} Der Umzug steht noch aus, die automatische Bewertungsanfrage nach dem Umzug bleibt möglich.`;
+  if (s.umzugStehtAus) {
+    return `${keine} Der Umzug steht noch aus, aber eine frühere stille Buchung hat die automatische Bewertungsanfrage für den Auftrag schon gesperrt, und das bleibt so; von Hand geht sie weiter.`;
+  }
+  return `${keine} Für den Auftrag wird auch später keine automatische Bewertungsanfrage mehr vorgemerkt; von Hand geht sie weiter.`;
 }
 
 /**

@@ -100,7 +100,7 @@ beforeEach(() => {
   m.bestand.mockImplementation(async (ex: unknown) => (ex === "TX" ? 150000 : 100000));
   m.dubletten.mockResolvedValue([]);
   m.bezahltBisher.mockResolvedValue(30000);
-  m.merken.mockResolvedValue({ anzahlungStumm: false });
+  m.merken.mockResolvedValue({ anzahlungStumm: false, umzugStehtAus: false, bewertungGesperrt: true });
   m.aufheben.mockResolvedValue(undefined);
   m.meldungen.mockResolvedValue([]);
   m.nachZahlung.mockResolvedValue({ stufeGesetzt: false, bezahltAm: null });
@@ -243,16 +243,41 @@ describe("POST /api/v1/geld/kundenzahlung: Buchen", () => {
 
   it("Hinweise in Vorschau und Buchung: Anzahlungsmeldung später möglich, außer sie ist abgeschaltet", async () => {
     for (const body of [eingabe, BUCHEN]) {
-      m.merken.mockResolvedValue({ anzahlungStumm: false });
+      m.merken.mockResolvedValue({ anzahlungStumm: false, umzugStehtAus: false, bewertungGesperrt: true });
       const offen = (await post(body)).body.data.hinweise.join("\n");
       expect(offen).toContain("keine automatische Bewertungsanfrage mehr vorgemerkt");
       expect(offen).toContain("„Anzahlung erhalten“ kann später noch rausgehen");
       expect(offen).toContain("Portal-Nachrichten eingeschaltet");
-      m.merken.mockResolvedValue({ anzahlungStumm: true });
+      m.merken.mockResolvedValue({ anzahlungStumm: true, umzugStehtAus: false, bewertungGesperrt: true });
       const stumm = (await post(body)).body.data.hinweise.join("\n");
       expect(stumm).toContain("auch später nicht automatisch raus");
       expect(stumm).not.toContain("kann später noch rausgehen");
       expect(offen + stumm).not.toContain("—");
+    }
+  });
+
+  it("Bewertungs-Automatik: Feld und Hinweis je Lage, in Vorschau und Buchung", async () => {
+    for (const body of [eingabe, BUCHEN]) {
+      m.merken.mockResolvedValue({ anzahlungStumm: true, umzugStehtAus: true, bewertungGesperrt: false });
+      const offen = (await post(body)).body.data;
+      expect(offen.bewertungsAutomatikGesperrt).toBe(false);
+      expect(offen.hinweise[0]).toBe(
+        "Der Kunde bekommt durch diese Buchung keine Nachricht. Der Umzug steht noch aus, die automatische Bewertungsanfrage nach dem Umzug bleibt möglich."
+      );
+      expect(offen.hinweise.join()).toContain("„Anzahlung erhalten“ geht für diesen Auftrag auch später nicht automatisch raus");
+
+      m.merken.mockResolvedValue({ anzahlungStumm: true, umzugStehtAus: true, bewertungGesperrt: true });
+      const frueher = (await post(body)).body.data;
+      expect(frueher.bewertungsAutomatikGesperrt).toBe(true);
+      expect(frueher.hinweise[0]).toContain("eine frühere stille Buchung");
+      expect(frueher.hinweise[0]).not.toContain("bleibt möglich");
+
+      m.merken.mockResolvedValue({ anzahlungStumm: true, umzugStehtAus: false, bewertungGesperrt: true });
+      const zu = (await post(body)).body.data;
+      expect(zu.bewertungsAutomatikGesperrt).toBe(true);
+      expect(zu.hinweise[0]).toContain("keine automatische Bewertungsanfrage mehr vorgemerkt");
+
+      expect((await post({ ...body, kundeBenachrichtigen: true })).body.data.bewertungsAutomatikGesperrt).toBe(false);
     }
   });
 
