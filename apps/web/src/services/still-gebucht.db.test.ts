@@ -1,15 +1,17 @@
 import { randomUUID } from "node:crypto";
 import postgres from "postgres";
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { NextRequest } from "next/server";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { berlinDateString } from "@/lib/berlin-date";
 
 /**
  * Stille Kundenzahlung bis zum Cron, gegen eine Wegwerf-Datenbank: Werkzeug,
  * `nachZahlung`, Rechnungs-Upload und die Auswahl von `bewertung-auto` laufen
- * echt. Ersetzt sind nur der Versand (Bewertung, WhatsApp, E-Mail) und der
- * Kundenlink. Nur mit GELD_TEST_DATABASE_URL.
+ * echt, dazu die Zahlungs-Route der Oberfläche. Ersetzt sind nur der Versand
+ * (Bewertung, WhatsApp, E-Mail), der Kundenlink und die Anmeldung. Nur mit GELD_TEST_DATABASE_URL.
  */
 const url = process.env.GELD_TEST_DATABASE_URL;
-const m = vi.hoisted(() => ({ mails: [] as string[] }));
+const m = vi.hoisted(() => ({ mails: [] as string[], ctx: null as null | Record<string, unknown> }));
 
 vi.mock("@/db", async () => {
   const { drizzle } = await import("drizzle-orm/postgres-js");
@@ -18,6 +20,7 @@ vi.mock("@/db", async () => {
   const client = pg(process.env.GELD_TEST_DATABASE_URL ?? "postgres://ungenutzt@127.0.0.1:1/x", { max: 6, onnotice: () => {} });
   return { db: drizzle(client, { schema }), __client: client };
 });
+vi.mock("@/lib/api-utils", async (orig) => ({ ...(await orig<typeof import("@/lib/api-utils")>()), getAuthContext: async () => m.ctx }));
 vi.mock("./customer-portal-data", async (orig) => ({
   ...(await orig<typeof import("./customer-portal-data")>()),
   ensureCustomerStatusLink: async () => ({ token: "tok" }),
@@ -53,8 +56,8 @@ describe.skipIf(!url)("Still gebuchte Kundenzahlung: später keine Bewertungsanf
   let rechnungen: typeof import("./rechnungen");
   const ws = randomUUID();
   const [oDeals, oPeople, oFirmen] = [randomUUID(), randomUUID(), randomUUID()];
-  const a = { name: randomUUID(), firma: randomUUID(), stage: randomUUID(), umzug: randomUUID(), person: randomUUID(), firmaName: randomUUID() };
-  const st = { done: randomUUID(), paid: randomUUID() };
+  const a = { name: randomUUID(), firma: randomUUID(), stage: randomUUID(), umzug: randomUUID(), person: randomUUID(), firmaName: randomUUID(), fertig: randomUUID() };
+  const st = { gebucht: randomUUID(), done: randomUUID(), paid: randomUUID() };
   const [firma, kasse] = [randomUUID(), randomUUID()];
   const nutzer = randomUUID();
   const ctx = { workspaceId: ws, userId: nutzer, workspaceRole: "admin" as const };
@@ -85,6 +88,35 @@ describe.skipIf(!url)("Still gebuchte Kundenzahlung: später keine Bewertungsanf
     return senden.mock.calls.filter((c) => c[1] === deal).length;
   }
 
+  const tag = (tage: number) => berlinDateString(new Date(Date.now() + tage * TAG));
+  const terminSetzen = (t: string) => sql`update record_values set date_value = ${t}::date where record_id = ${deal} and attribute_id = ${a.umzug}`;
+  const terminLoeschen = () => sql`delete from record_values where record_id = ${deal} and attribute_id = ${a.umzug}`;
+  /** Umzug in drei Tagen, Stufe Gebucht. */
+  async function umzugStehtAus() {
+    await terminSetzen(tag(3));
+    await sql`update record_values set text_value = ${st.gebucht} where record_id = ${deal} and attribute_id = ${a.stage}`;
+  }
+  /** Die Uhr der App vorstellen (nur `Date`), der Umzug ist dann vorbei. */
+  const uhrVor = (tage: number) => vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + tage * TAG });
+  /** Stufe auf Durchgeführt über den echten Dienst, samt `move_completed_at` und `nachZahlung`. */
+  async function durchgefuehrt() {
+    const { updateRecord } = await import("./records");
+    await updateRecord(oDeals, deal, { stage: st.done }, nutzer);
+  }
+  /** Zahlung wie ein Mensch in der Oberfläche, über die echte Route. */
+  async function imBrowser(amount: string) {
+    m.ctx = { userId: nutzer, workspaceId: ws, workspaceRole: "admin", authMethod: "cookie" };
+    const { POST } = await import("@/app/api/v1/deals/[recordId]/payments/route");
+    const req = new NextRequest(`http://x/api/v1/deals/${deal}/payments`, { method: "POST", body: JSON.stringify({ date: tag(0), amount, paymentMethod: "cash" }) });
+    expect((await POST(req, { params: Promise.resolve({ recordId: deal }) })).status).toBe(201);
+    // Die Route wartet nicht auf die Meldung; derselbe Aufruf noch einmal, damit der Test es tut.
+    await portal.maybeNotifyDepositReceived({ workspaceId: ws, dealRecordId: deal });
+  }
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   beforeAll(async () => {
     sql = postgres(url!, { max: 2, onnotice: () => {} });
     await sql`insert into workspaces (id, name, slug) values (${ws}, 'Still', ${`s-${ws}`})`;
@@ -94,10 +126,10 @@ describe.skipIf(!url)("Still gebuchte Kundenzahlung: später keine Bewertungsanf
       (${oDeals}, ${ws}, 'deals', 'Deal', 'Deals'), (${oPeople}, ${ws}, 'people', 'Person', 'Personen'), (${oFirmen}, ${ws}, 'operating_companies', 'Firma', 'Firmen')`;
     await sql`insert into attributes (id, object_id, slug, title, type) values
       (${a.name}, ${oDeals}, 'name', 'Name', 'text'), (${a.firma}, ${oDeals}, 'operating_company', 'Firma', 'record_reference'),
-      (${a.stage}, ${oDeals}, 'stage', 'Stufe', 'status'), (${a.umzug}, ${oDeals}, 'move_date', 'Umzug', 'date'),
+      (${a.stage}, ${oDeals}, 'stage', 'Stufe', 'status'), (${a.umzug}, ${oDeals}, 'move_date', 'Umzug', 'date'), (${a.fertig}, ${oDeals}, 'move_completed_at', 'Durchgeführt am', 'timestamp'),
       (${a.person}, ${oDeals}, 'associated_people', 'Personen', 'record_reference'), (${a.firmaName}, ${oFirmen}, 'name', 'Name', 'text')`;
     await sql`insert into statuses (id, attribute_id, title, stage_category, sort_order) values
-      (${st.done}, ${a.stage}, 'Durchgeführt', 'done_unpaid', 5), (${st.paid}, ${a.stage}, 'Bezahlt', 'paid', 6)`;
+      (${st.gebucht}, ${a.stage}, 'Gebucht', 'booked', 4), (${st.done}, ${a.stage}, 'Durchgeführt', 'done_unpaid', 5), (${st.paid}, ${a.stage}, 'Bezahlt', 'paid', 6)`;
     await sql`insert into records (id, object_id) values (${firma}, ${oFirmen})`;
     await sql`insert into record_values (id, record_id, attribute_id, text_value) values (${randomUUID()}, ${firma}, ${a.firmaName}, 'Kottke Umzüge')`;
     await sql`insert into company_settings (operating_company_record_id, workspace_id, bewertung_modus, bewertung_modus_seit)
@@ -126,7 +158,7 @@ describe.skipIf(!url)("Still gebuchte Kundenzahlung: später keine Bewertungsanf
 
   afterAll(async () => {
     if (sql) {
-      for (const t of ["review_vormerkungen", "deal_invoices", "deal_documents", "payments", "beleg_number_counters", "geldorte", "company_settings", "activity_events"]) {
+      for (const t of ["review_vormerkungen", "deal_invoices", "deal_documents", "payments", "customer_date_selections", "beleg_number_counters", "geldorte", "company_settings", "activity_events"]) {
         await sql`delete from ${sql(t)} where workspace_id = ${ws}`;
       }
       await sql`delete from workspaces where id = ${ws}`;
@@ -189,6 +221,84 @@ describe.skipIf(!url)("Still gebuchte Kundenzahlung: später keine Bewertungsanf
     expect(await vermerke()).toHaveLength(0);
     expect(mails()).toEqual([]);
     expect(await cronSendungen()).toBe(1);
+  });
+
+  it("Umzug steht aus: Anzahlung still, nach dem Umzug bucht ein Mensch den Rest: der Cron merkt vor und sendet einmal, „Anzahlung erhalten“ bleibt stumm", async () => {
+    await umzugStehtAus();
+    const v = await buchen({ betragCents: 20000, dryRun: true });
+    const b = await buchen({ betragCents: 20000 });
+    for (const r of [v, b]) {
+      expect(r.bewertungsAutomatikGesperrt).toBe(false);
+      expect(r.hinweise[0]).toContain("Der Umzug steht noch aus, die automatische Bewertungsanfrage nach dem Umzug bleibt möglich");
+      expect(r.hinweise.join()).toContain("auch später nicht automatisch raus");
+    }
+    expect(await vermerke()).toHaveLength(0);
+    expect(await cronSendungen()).toBe(0);
+
+    uhrVor(4);
+    await durchgefuehrt();
+    await hochladen(100000);
+    expect(await bezahltAm()).toBeNull();
+    await imBrowser("800.00");
+    expect(await bezahltAm()).not.toBeNull();
+    expect(mails().filter((x) => x.includes("Anzahlung"))).toEqual([]);
+    expect(await cronSendungen()).toBe(1);
+    expect(await sql`select art, sperre from review_vormerkungen where deal_record_id = ${deal}`).toMatchObject([{ art: "auto", sperre: null }]);
+  });
+
+  it("Umzug steht aus und still voll bezahlt: vorher nichts, nach „Durchgeführt“ mit Rechnung genau eine Anfrage", async () => {
+    await umzugStehtAus();
+    await buchen();
+    expect(await cronSendungen()).toBe(0);
+    uhrVor(4);
+    await rechnung();
+    await durchgefuehrt();
+    expect(await bezahltAm()).not.toBeNull();
+    expect(await cronSendungen()).toBe(1);
+  });
+
+  it("vor dem Umzug still, danach noch einmal still: jetzt entsteht die Sperre, nichts gesendet", async () => {
+    await umzugStehtAus();
+    await rechnung();
+    await buchen({ betragCents: 20000 });
+    expect(await vermerke()).toHaveLength(0);
+    uhrVor(4);
+    await durchgefuehrt();
+    expect((await buchen({ betragCents: 30000 })).bewertungsAutomatikGesperrt).toBe(true);
+    expect(await vermerke()).toMatchObject([{ art: "auto", status: "verworfen", firma }]);
+    await imBrowser("500.00");
+    expect(await bezahltAm()).not.toBeNull();
+    expect(await cronSendungen()).toBe(0);
+  });
+
+  it("Termin heute, vergangen oder unbekannt sperrt; morgen oder nur die Kundenwahl in der Zukunft nicht", async () => {
+    const stand = async () => {
+      const r = await buchen({ betragCents: 1000, trotzDublette: true });
+      expect(r.bewertungsAutomatikGesperrt).toBe((await vermerke()).length === 1);
+      expect((await buchen({ betragCents: 1000, dryRun: true, trotzDublette: true })).bewertungsAutomatikGesperrt).toBe(r.bewertungsAutomatikGesperrt);
+      await sql`delete from review_vormerkungen where deal_record_id = ${deal}`;
+      return r.bewertungsAutomatikGesperrt;
+    };
+    for (const [tage, gesperrt] of [[0, true], [-1, true], [1, false]] as const) {
+      await terminSetzen(tag(tage));
+      expect(await stand(), String(tage)).toBe(gesperrt);
+    }
+    await terminLoeschen();
+    expect(await stand(), "ohne Termin").toBe(true);
+    const [link, angebot] = [randomUUID(), randomUUID()];
+    await sql`insert into customer_status_links (id, workspace_id, deal_record_id, token) values (${link}, ${ws}, ${deal}, ${link})`;
+    await sql`insert into quotation_date_offers (id, workspace_id, deal_record_id, offer_date) values (${angebot}, ${ws}, ${deal}, ${tag(5)})`;
+    await sql`insert into customer_date_selections (id, workspace_id, deal_record_id, customer_link_id, date_offer_id, selected_date) values (${randomUUID()}, ${ws}, ${deal}, ${link}, ${angebot}, ${tag(5)})`;
+    expect(await stand(), "Kundenwahl").toBe(false);
+  });
+
+  it("eine frühere Sperre bleibt stehen, auch wenn der Termin danach in der Zukunft liegt; Antwort und Hinweis sagen es", async () => {
+    await buchen({ betragCents: 1000 });
+    await terminSetzen(tag(10));
+    const r = await buchen({ betragCents: 2000 });
+    expect(r.bewertungsAutomatikGesperrt).toBe(true);
+    expect(r.hinweise[0]).toContain("eine frühere stille Buchung");
+    expect(await vermerke()).toHaveLength(1);
   });
 
   it("Vorschau hinterlässt keinen Vermerk, nennt aber den Hinweis", async () => {
