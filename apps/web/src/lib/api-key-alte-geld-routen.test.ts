@@ -141,6 +141,29 @@ function nurMenschen(rumpf: string, helfer: string[]): boolean {
   return NUR_MENSCHEN.test(rumpf) || helfer.some((n) => new RegExp(`\\b${n}\\(`).test(rumpf));
 }
 
+/**
+ * Lässt der Handler einen Schlüssel mit Scope zu, direkt oder über Hilfsfunktionen
+ * derselben Datei (auch verschachtelt, auch als Pfeilfunktion)? „Mensch oder Scope“
+ * ist keine Nur-Mensch-Sperre.
+ */
+function mitScope(text: string, rumpf: string): boolean {
+  const defs = [...text.matchAll(/(?:^|\n)(?:export\s+)?(?:(?:async\s+)?function\s+([A-Za-z_]\w*)|const\s+([A-Za-z_]\w*)[^=\n]*=\s*(?:async\s*)?(?:\(|[A-Za-z_]\w*\s*=>))/g)];
+  const funktionen = defs.map((m, i) => ({
+    name: m[1] ?? m[2],
+    rumpf: text.slice(m.index, i + 1 < defs.length ? defs[i + 1].index : text.length),
+  }));
+  const gesehen = new Set<string>();
+  const pruefen = (r: string): boolean => {
+    if (/apiKeyGeld/.test(r)) return true;
+    return funktionen.some((f) => {
+      if (gesehen.has(f.name) || !new RegExp(`\\b${f.name}\\b`).test(r)) return false;
+      gesehen.add(f.name);
+      return pruefen(f.rumpf);
+    });
+  };
+  return pruefen(rumpf);
+}
+
 /** Exportierte Handler mit ihrem Rumpf (bis zum nächsten Export). */
 function handler(text: string): { methode: string; rumpf: string }[] {
   const reExport = /export\s*\{([^}]*)\}/.exec(text);
@@ -366,8 +389,7 @@ describe("ALTE_GELD_ROUTEN gegen die route.ts-Dateien", () => {
       const text = readFileSync(datei, "utf8");
       const helfer = menschenHelfer(text);
       for (const { methode, rumpf } of handler(text)) {
-        // „Mensch oder Scope“ ist keine Nur-Mensch-Sperre.
-        if (methode === "GET" || (nurMenschen(rumpf, helfer) && !/apiKeyGeld/.test(rumpf))) continue;
+        if (methode === "GET" || (nurMenschen(rumpf, helfer) && !mitScope(text, rumpf))) continue;
         offen.push(`${methode} ${pfadVonDatei(datei)}`);
       }
     }
@@ -376,6 +398,18 @@ describe("ALTE_GELD_ROUTEN gegen die route.ts-Dateien", () => {
     const alt = handler(readFileSync(PFADE.get("/api/v1/deals/[id]/payments")!, "utf8")).find((h) => h.methode === "POST")!.rumpf;
     expect(alt).toMatch(/!istMensch\(ctx\)\) return forbidden/);
     expect(alt).not.toContain("apiKeyGeld");
+  });
+
+  it("Wächter erkennt „Mensch oder Scope“ auch in Hilfsfunktionen", () => {
+    const post = (helfer: string) => {
+      const text = `import x from "y";\n${helfer}\nexport async function POST(req) {\n  const v = await vorlauf(req);\n  return v;\n}\n`;
+      return mitScope(text, handler(text)[0].rumpf);
+    };
+    expect(post("async function vorlauf(req) {\n  if (!istMensch(ctx) && ctx.apiKeyGeld !== true) return forbidden();\n}")).toBe(true);
+    expect(post("const vorlauf = async (req) => {\n  if (!istMensch(ctx) && !ctx.apiKeyGeld) return forbidden();\n};")).toBe(true);
+    expect(post("function darf(ctx) {\n  return istMensch(ctx) || ctx.apiKeyGeld;\n}\nasync function vorlauf(req) {\n  if (!darf(ctx)) return forbidden();\n}")).toBe(true);
+    expect(post("async function vorlauf(req) {\n  if (!istMensch(ctx)) return forbidden();\n}")).toBe(false);
+    expect(post("function andere(ctx) {\n  return ctx.apiKeyGeld;\n}\nasync function vorlauf(req) {\n  if (!istMensch(ctx)) return forbidden();\n}")).toBe(false);
   });
 
   it("Wächter findet bekannte Fälle (sonst prüft er nichts)", () => {
