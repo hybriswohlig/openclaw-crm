@@ -157,6 +157,12 @@ describe.skipIf(!url)("ladeBewertungen gegen Postgres", () => {
     }
     await vorm("freigabe", "entwurf");
     await vorm("vorgemerkt", "auto");
+    // Still gebuchte Zahlung: der Vermerk für den Cron ändert keine Liste, weder allein noch neben anderem.
+    await deal("still", { firma: ocK, stage: quoted, entered: kuerzlich });
+    for (const key of ["still", "faellig", "vorgemerkt"]) {
+      await s`insert into review_vormerkungen (id, workspace_id, deal_record_id, operating_company_record_id, art, status, sperre, faellig_ab, frist_bis, created_at)
+        values (${randomUUID()}, ${ws}, ${id[key]!}, ${ocK}, 'auto', 'verworfen', 'STILL_GEBUCHT', now(), now(), now() + interval '1 hour')`;
+    }
 
     const fremdObj = neu("fremdDeals");
     const fremdDeal = neu("fremdDeal");
@@ -202,6 +208,7 @@ describe.skipIf(!url)("ladeBewertungen gegen Postgres", () => {
     expect(zeile("altsperre")).toBeUndefined();
     expect(zeile("ausserhalb")).toBeUndefined();
     expect(zeile("zualt")).toBeUndefined();
+    expect(zeile("still")).toBeUndefined();
     expect(a.zeilen.some((z) => z.dealId === id.geloescht || z.dealId === id.fremdDeal)).toBe(false);
     expect(a.altsperren).toBe(1);
     expect(a.zaehler).toEqual({ freigabe: 1, vorgemerkt: 1, faellig: 1, angefragt: 1, geklickt: 1, gesperrt: 1 });

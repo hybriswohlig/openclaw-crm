@@ -472,6 +472,13 @@ describe.skipIf(!url)("Kunden gegen Postgres", () => {
       dealId: D.wandaC,
     });
 
+    // Still gebuchte Zahlung: der technische Vermerk für den Cron ändert den Bewertungsstand nicht.
+    for (const d of [D.wandaC, D.wandaK]) {
+      await sql!`insert into review_vormerkungen (id, workspace_id, deal_record_id, art, status, sperre, faellig_ab, frist_bis)
+        values (${randomUUID()}, ${ws}, ${d}, 'auto', 'verworfen', 'STILL_GEBUCHT', now(), now())`;
+    }
+    expect((await ladeKundenAkte(ws, P.wanda))?.umzuege).toEqual(akte?.umzuege);
+
     const anna = await ladeKundenAkte(ws, P.anna1);
     expect(anna?.dubletten).toEqual([{ personId: P.anna2, name: "Anna Berger", grund: "gleicher_name" }]);
     const cem = await ladeKundenAkte(ws, P.cem);
