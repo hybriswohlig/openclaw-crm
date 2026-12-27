@@ -78,6 +78,7 @@ describe("API-Schlüssel auf /api/v1/geld/** (W2)", () => {
       ["/api/v1/geld/orte", "POST"],
       ["/api/v1/geld/einstellungen", "PATCH"],
       ["/api/v1/geld/kundenzahlung", "POST"],
+      ["/api/v1/geld/auszahlung", "POST"],
     ] as const) {
       const r = await ergebnis(pfad, method, ["*"]);
       expect(r.status, pfad).toBe(403);
@@ -97,11 +98,27 @@ describe("API-Schlüssel auf /api/v1/geld/** (W2)", () => {
     const schreiben = await ergebnis("/api/v1/geld/orte", "POST", ["read", "geld"]);
     expect(schreiben.status).toBe(403);
     expect(schreiben.body?.error.message).toBe("Dieser API-Schlüssel darf Lohn und Geld nur lesen, nicht buchen.");
+    const auszahlungLesen = await ergebnis("/api/v1/geld/auszahlung", "POST", ["read", "geld"]);
+    expect(auszahlungLesen.status).toBe(403);
+    expect(auszahlungLesen.body?.error.message).toBe("Dieser API-Schlüssel darf Lohn und Geld nur lesen, nicht buchen.");
   });
 
   it("voller Schlüssel mit Scope: kommt an die Route (die „nur Menschen“-Sperre der Route bleibt dort)", async () => {
     const r = await ergebnis("/api/v1/geld/orte", "POST", ["*", "geld"]);
     expect(r.ctx).toMatchObject({ authMethod: "api_key", apiKeyAccess: "full", apiKeyGeld: true });
+    const auszahlung = await ergebnis("/api/v1/geld/auszahlung", "POST", ["*", "geld"]);
+    expect(auszahlung.ctx).toMatchObject({ authMethod: "api_key", apiKeyAccess: "full", apiKeyGeld: true });
+  });
+
+  it("Auszahlung: ohne Scope 403, Nur-Lese mit Scope 403, voller Schlüssel mit Scope kommt an die Route", async () => {
+    const ohne = await ergebnis("/api/v1/geld/auszahlung", "POST", ["*"]);
+    expect(ohne.status).toBe(403);
+    expect(ohne.body?.error.message).toBe(KEIN_GELD);
+    const nurLesen = await ergebnis("/api/v1/geld/auszahlung", "POST", ["read", "geld"]);
+    expect(nurLesen.status).toBe(403);
+    expect(nurLesen.body?.error.message).toBe("Dieser API-Schlüssel darf Lohn und Geld nur lesen, nicht buchen.");
+    const voll = await ergebnis("/api/v1/geld/auszahlung", "POST", ["*", "geld"]);
+    expect(voll.ctx).toMatchObject({ authMethod: "api_key", apiKeyAccess: "full", apiKeyGeld: true });
   });
 
   it("andere Pfade und Cookie-Sitzungen unverändert", async () => {
@@ -295,6 +312,7 @@ describe("Nachtrag: Cookie-Sitzung über MCP (Kopf x-crm-mcp-tool) erreicht kein
       ["/api/v1/employees/m1", "GET"],
       ["/api/v1/geld/uebersicht", "GET"],
       ["/api/v1/geld/orte", "POST"],
+      ["/api/v1/geld/auszahlung", "POST"],
       ["/api/v1/financial/receipt?type=ledger&id=l1", "GET"],
     ] as const) {
       for (const kopf of ["crm_api", "mcp", "crm_update_deal_quotation"]) {

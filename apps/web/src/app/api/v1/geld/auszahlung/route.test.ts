@@ -49,18 +49,40 @@ describe("POST /api/v1/geld/auszahlung", () => {
     expect((await POST(req(einzeln))).status).toBe(401);
     m.ctx = { userId: "u1", workspaceId: "w1", authMethod: "api_key", apiKeyAccess: "read" };
     expect((await POST(req(einzeln))).status).toBe(403);
+    m.ctx = { userId: "u1", workspaceId: "w1", authMethod: "api_key", apiKeyAccess: "read", apiKeyGeld: true };
+    for (const b of [einzeln, sammel, { art: "stornieren", ledgerId: "l1" }]) {
+      expect((await POST(req(b))).status, JSON.stringify(b)).toBe(403);
+    }
     expect(m.einzeln).not.toHaveBeenCalled();
+    expect(m.sammel).not.toHaveBeenCalled();
+    expect(m.storno).not.toHaveBeenCalled();
   });
 
-  it("voller API-Schlüssel (Agent über crm_api): 403 für jede Art, nichts gebucht", async () => {
+  it("voller API-Schlüssel ohne Scope „geld“: 403 für jede Art, nichts gebucht", async () => {
     m.ctx = { userId: "u1", workspaceId: "w1", authMethod: "api_key", apiKeyAccess: "full" };
     for (const b of [einzeln, sammel, { art: "stornieren", ledgerId: "l1" }]) {
       const r = await POST(req(b));
       expect(r.status).toBe(403);
       expect((await r.json()).error.message).toBe("Auszahlungen bucht nur ein Mensch.");
     }
+    m.ctx = { userId: "u1", workspaceId: "w1", authMethod: "api_key", apiKeyAccess: "full", apiKeyGeld: false };
+    for (const b of [einzeln, sammel, { art: "stornieren", ledgerId: "l1" }]) {
+      expect((await POST(req(b))).status, JSON.stringify(b)).toBe(403);
+    }
     expect(m.einzeln).not.toHaveBeenCalled();
     expect(m.sammel).not.toHaveBeenCalled();
+    expect(m.storno).not.toHaveBeenCalled();
+  });
+
+  it("voller API-Schlüssel mit Scope „geld“: einzeln und sammel 201, stornieren 403", async () => {
+    m.ctx = { userId: "u1", workspaceId: "w1", authMethod: "api_key", apiKeyAccess: "full", apiKeyGeld: true };
+    expect((await POST(req(einzeln))).status).toBe(201);
+    expect(m.einzeln).toHaveBeenCalledTimes(1);
+    expect((await POST(req(sammel))).status).toBe(201);
+    expect(m.sammel).toHaveBeenCalledTimes(1);
+    const storno = await POST(req({ art: "stornieren", ledgerId: "l1" }));
+    expect(storno.status).toBe(403);
+    expect((await storno.json()).error.message).toBe("Auszahlungen bucht nur ein Mensch.");
     expect(m.storno).not.toHaveBeenCalled();
   });
 

@@ -1,11 +1,13 @@
 /**
- * POST /api/v1/geld/auszahlung, nur für Menschen (jeder API-Schlüssel 403):
+ * POST /api/v1/geld/auszahlung:
  *   `{ art: "einzeln", employeeId, firmaId, betragCents, datum, geldortId, notiz?, zuordnungen? }`
  *     → `{ ledgerId, vorschussCents }` (ohne `zuordnungen` automatisch verteilt, `[]` = alles Vorschuss)
  *   `{ art: "sammel", empfaengerEmployeeId, firmaId, datum, geldortId, notiz?, teile: [{ employeeId, betragCents }] }`
  *     → `{ sammelId, ledgerIds }`
  *   `{ art: "stornieren", ledgerId, gruppe? }` → 200 `{ storniert }` (Gegenzeile je Auszahlung;
  *     `gruppe: true` storniert die ganze Sammelauszahlung)
+ * einzeln und sammel: angemeldete Menschen und API-Schlüssel mit Scope „geld“
+ * und Schreibrecht. stornieren bleibt nur für Menschen. Sonst 403.
  * Fehler mit deutschem Text: Eingabe 400, unbekannte Auszahlung 404, schon storniert
  * oder nicht stornierbar 409; einzeln und sammel 409, solange die Lohnabrechnung nicht
  * eingerichtet ist (kein Geldort außer Art person).
@@ -40,8 +42,9 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
   const ctx = await getAuthContext(req);
   if (!ctx) return unauthorized(req);
   if (isReadOnlyApiKey(ctx)) return forbidden("Nur-Lese-Schlüssel darf keine Auszahlung buchen.");
-  // Wie die Zahlungsrouten (Plan 9, Entscheidung 9): ein Wiederholversuch würde doppelt buchen.
-  if (!istMensch(ctx)) return forbidden("Auszahlungen bucht nur ein Mensch.");
+  // Eine Sitzung über MCP ist kein Mensch und trägt nie `apiKeyGeld`.
+  // Storno bleibt darunter nur für Menschen.
+  if (!istMensch(ctx) && ctx.apiKeyGeld !== true) return forbidden("Auszahlungen bucht nur ein Mensch.");
   const ws = ctx.workspaceId;
 
   let body: unknown;
@@ -56,6 +59,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
   const userId = ctx.userId ?? null;
 
   if (e.art === "stornieren") {
+    if (!istMensch(ctx)) return forbidden("Auszahlungen bucht nur ein Mensch.");
     try {
       return success(await auszahlungStornieren(ws, e.ledgerId, userId, { gruppe: e.gruppe === true }));
     } catch (err) {
