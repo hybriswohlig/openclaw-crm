@@ -44,9 +44,11 @@ import type { DbExecutor } from "@/services/einsatz-personen";
 import { createPayment, getProfitSummary, resolveDealOperatingCompany } from "@/services/financial";
 import { maybeNotifyDepositReceived } from "@/services/customer-portal-notifications";
 import { nachZahlung } from "@/services/nach-zahlung";
-import { offenerRest } from "@/services/offener-rest";
+import { bezahltBisherCent, offenerRest } from "@/services/offener-rest";
 import { erinnerungenStoppen } from "@/services/rechnungen";
+import { stilleSperreAufheben, stillGebuchtMerken } from "@/services/still-gebucht";
 import { aktualisiereWartet } from "@/services/wartet";
+import { ladeZahlungsmeldungen } from "@/services/zahlungsmeldungen";
 import type { IncomeTaxTreatment } from "@/lib/expense-categories";
 import { centZuDezimal } from "@/lib/kosten-aufteilen";
 import { ZAHLUNGSART_FEHLER, zahlungsartAus } from "@/lib/zahlungsart";
@@ -1444,6 +1446,9 @@ function eindeutigVorlage<T extends { id: string; name: string; aktiv: boolean }
   );
 }
 
+/** Höchstbetrag je Kundenzahlung (100.000 €) und frühestes Datum: Tippfehler verbrauchen sonst eine Belegnummer. */
+export const KUNDENZAHLUNG_MAX_CENTS = 10_000_000;
+export const KUNDENZAHLUNG_FRUEHESTENS = "2020-01-01";
 const ZAHLUNG_STEUER: readonly IncomeTaxTreatment[] = ["betriebseinnahme", "nicht_steuerbar"];
 
 /** Wie `textAus`, aber ein falscher Typ ist ein Fehler statt still leer (die Route hat kein Schema davor). */
@@ -1460,6 +1465,8 @@ function zahlungText(v: unknown, feld: string): string | undefined {
  * Der Kunde bekommt nur mit `kundeBenachrichtigen: true` eine Nachricht. Ohne
  * den Schalter fällt die Meldung „Anzahlung erhalten“ weg, und `nachZahlung`
  * setzt `bezahlt_am` nicht: daran hängt die automatische Bewertungsanfrage.
+ * `stillGebuchtMerken` hält das am Auftrag fest, damit auch ein späterer
+ * Vorgang (Rechnung hochladen, Zahlung bearbeiten) nichts auslöst.
  */
 async function kundenzahlungBuchenWerkzeug(ctx: GeldKontext, a: Args) {
   const ws = ctx.workspaceId;
@@ -1468,8 +1475,13 @@ async function kundenzahlungBuchenWerkzeug(ctx: GeldKontext, a: Args) {
   const benachrichtigen = a.kundeBenachrichtigen === true;
   await startPruefen(ws);
   const betragCents = cents(a.betragCents, "betragCents")!;
+  if (betragCents > KUNDENZAHLUNG_MAX_CENTS) {
+    throw fehler("EINGABE", `„betragCents“ ist zu hoch: höchstens ${euroText(KUNDENZAHLUNG_MAX_CENTS)} je Zahlung (ganze Cent, 200 € = 20000).`);
+  }
   if (a.datum !== undefined && a.datum !== null && typeof a.datum !== "string") throw fehler("EINGABE", "„datum“ muss JJJJ-MM-TT sein.");
   const datum = datumAus(a.datum);
+  if (datum < KUNDENZAHLUNG_FRUEHESTENS) throw fehler("EINGABE", `„datum“ liegt vor dem ${KUNDENZAHLUNG_FRUEHESTENS}. Bitte den Tag des Zahlungseingangs angeben.`);
+  if (datum > berlinDateString()) throw fehler("EINGABE", "„datum“ liegt in der Zukunft. Bitte den Tag des Zahlungseingangs angeben.");
   const art = zahlungsartAus(a.zahlungsart);
   if (art === "ungueltig") throw fehler("EINGABE", ZAHLUNGSART_FEHLER);
   const steuer = (zahlungText(a.steuer, "steuer") ?? "betriebseinnahme") as IncomeTaxTreatment;
@@ -1480,26 +1492,26 @@ async function kundenzahlungBuchenWerkzeug(ctx: GeldKontext, a: Args) {
 
   const auftrag = await auftragAufloesen(ws, text(a.auftrag) ?? "");
   const ort = await geldortAufloesen(ws, text(a.geldort) ?? "");
-  const [firmaId, firmen, stand, bestandVorher] = await Promise.all([
+  const [firmaId, firmen, wert, bestandVorher, meldungen] = await Promise.all([
     resolveDealOperatingCompany(ws, auftrag.id),
     ladeFirmen(ws),
     offenerRest(ws, auftrag.id),
     geldortBestandCents(db, ws, ort.id),
+    ladeZahlungsmeldungen(ws, auftrag.id),
   ]);
   const firma = firmaId ? { id: firmaId, name: firmen.find((f) => f.id === firmaId)?.name ?? null } : null;
   // Kaution und durchlaufende Posten zählen wie überall nicht auf den Preis.
   const zaehlt = steuer === "betriebseinnahme";
-  const summeDanach = stand.bezahltCent + (zaehlt ? betragCents : 0);
-  const restDanach = stand.gesamtCent === null ? null : Math.max(0, stand.gesamtCent - summeDanach);
-
   const warnungen: string[] = [];
   const was = `eine Zahlung über ${betragCents} Cent um den ${datum} (±3 Tage) am Auftrag ${auftrag.name}`;
-  const treffer = async (ex: DbExecutor) =>
-    (await zahlungDubletten(ws, { dealId: auftrag.id, betragCents, datum }, ex)).map((d) => `${d.id} vom ${d.datum}`);
-  const w = dublettenRegel(vorschau, await treffer(db), trotz, was);
+  const suche = (ex: DbExecutor) => zahlungDubletten(ws, { dealId: auftrag.id, betragCents, datum }, ex);
+  const trefferText = (d: { id: string; datum: string }) => `${d.id} vom ${d.datum}`;
+  const w = dublettenRegel(vorschau, (await suche(db)).map(trefferText), trotz, was);
   if (w) warnungen.push(w);
-  if (zaehlt && stand.gesamtCent !== null && summeDanach > stand.gesamtCent) {
-    warnungen.push(`Die Zahlungen übersteigen den Auftragswert: danach ${euroText(summeDanach)} gezahlt bei ${euroText(stand.gesamtCent)}.`);
+  for (const m of meldungen) {
+    warnungen.push(
+      `Der Kunde hat ${euroText(m.betragCent)} schon selbst als bezahlt gemeldet (${m.variante === "deposit" ? "Anzahlung" : "Restzahlung"}, ${berlinDateString(new Date(m.gemeldetAm))}), die Meldung ist noch offen. Ist es dieselbe Zahlung: nur hier buchen und die Meldung in der Akte verwerfen, sonst steht das Geld doppelt da.`
+    );
   }
   if (!zaehlt) warnungen.push("Nicht steuerbar (etwa Kaution): zählt nicht auf den Auftragswert und bekommt keine Belegnummer.");
   if (!firma) warnungen.push("Der Auftrag hat keine Firma: die Zahlung bekommt keine Belegnummer.");
@@ -1507,12 +1519,14 @@ async function kundenzahlungBuchenWerkzeug(ctx: GeldKontext, a: Args) {
     warnungen.push(`Der Geldort gehört zu ${ort.firmaName}, nicht zur Firma des Auftrags: die Zahlung zählt in der Verrechnung zwischen den Firmen.`);
   }
   if (datum < ort.startDatum) warnungen.push(`Das Datum liegt vor dem Startdatum des Geldorts (${ort.startDatum}): die Zahlung ändert seinen Bestand nicht.`);
-  if (datum > berlinDateString()) warnungen.push("Das Datum liegt in der Zukunft.");
 
   const g = await buchen(ws, vorschau, async (tx) => {
     // Unter Sperre noch einmal suchen (zwei gleiche Aufrufe nacheinander).
     await dublettenSperren(tx, ws, "kundenzahlung", [auftrag.id]);
-    dublettenRegel(vorschau, await treffer(tx), trotz, was);
+    const bekannt = await suche(tx);
+    dublettenRegel(vorschau, bekannt.map(trefferText), trotz, was);
+    // Erst unter der Sperre lesen: eine gleichzeitige andere Zahlung zählt dann mit.
+    const bezahltVorher = await bezahltBisherCent(ws, auftrag.id, tx);
     const zahlung = await createPayment(
       ws,
       auftrag.id,
@@ -1531,11 +1545,29 @@ async function kundenzahlungBuchenWerkzeug(ctx: GeldKontext, a: Args) {
       },
       tx
     );
-    return { zahlung, bestandDanach: await geldortBestandCents(tx, ws, ort.id) };
+    let anzahlungStumm = false;
+    if (benachrichtigen) await stilleSperreAufheben(tx, ws, auftrag.id);
+    else ({ anzahlungStumm } = await stillGebuchtMerken(tx, { workspaceId: ws, dealId: auftrag.id, firmaId, userId: ctx.userId }));
+    return { zahlung, bezahltVorher, anzahlungStumm, bekannt: bekannt.map((d) => d.id), bestandDanach: await geldortBestandCents(tx, ws, ort.id) };
   });
-  const { zahlung, bestandDanach } = g.ergebnis;
+  const { zahlung, bezahltVorher, anzahlungStumm, bekannt, bestandDanach } = g.ergebnis;
+  const summeDanach = bezahltVorher + (zaehlt ? betragCents : 0);
+  const rest = (bezahlt: number) => (wert.gesamtCent === null ? null : Math.max(0, wert.gesamtCent - bezahlt));
+  const restDanach = rest(summeDanach);
+  if (zaehlt && wert.gesamtCent !== null && summeDanach > wert.gesamtCent) {
+    warnungen.push(`Die Zahlungen übersteigen den Auftragswert: danach ${euroText(summeDanach)} gezahlt bei ${euroText(wert.gesamtCent)}.`);
+  }
   const folgen = vorschau ? null : await kundenzahlungFolgen(ctx, auftrag.id, benachrichtigen);
-  if (folgen) warnungen.push(...folgen.warnungen);
+  if (folgen) {
+    warnungen.push(...folgen.warnungen);
+    // Die Oberfläche nimmt die Sperre nicht: hat jemand dort im selben Moment gebucht, steht es jetzt da.
+    try {
+      const neu = (await suche(db)).filter((d) => d.id !== zahlung.id && !bekannt.includes(d.id));
+      if (neu.length > 0) warnungen.push(`Achtung, mögliche Dublette: ${was} kam gleichzeitig dazu (${neu.map(trefferText).join(", ")}). Bitte prüfen und eine davon stornieren.`);
+    } catch (err) {
+      console.error("[kundenzahlung] Dublettensuche nach dem Buchen fehlgeschlagen:", err);
+    }
+  }
 
   return {
     ...kopf(vorschau),
@@ -1550,19 +1582,26 @@ async function kundenzahlungBuchenWerkzeug(ctx: GeldKontext, a: Args) {
     referenz: referenz ?? null,
     notiz: notiz ?? null,
     steuer,
-    bisherGezahltCents: stand.bezahltCent,
+    bisherGezahltCents: bezahltVorher,
     summeDanachCents: summeDanach,
     // quelle: rechnung, annahme, angebot, stunden (Betrag steht erst mit der Rechnung fest) oder keins.
-    auftragswert: { betragCents: stand.gesamtCent, quelle: stand.quelle },
-    offenerRest: { vorherCents: stand.restCent, danachCents: restDanach },
+    auftragswert: { betragCents: wert.gesamtCent, quelle: wert.quelle },
+    offenerRest: { vorherCents: rest(bezahltVorher), danachCents: restDanach },
     geldort: ortKurz(ort),
     geldortBestand: { vorherCents: bestandVorher, danachCents: bestandDanach },
     kundeBenachrichtigen: benachrichtigen,
     ...(folgen ? { stufeAufBezahlt: folgen.stufeGesetzt } : {}),
     hinweise: [
-      benachrichtigen
-        ? "Der Kunde kann eine Nachricht bekommen: „Anzahlung erhalten“, wenn die vereinbarte Anzahlung damit gedeckt ist, und nach voller Zahlung die automatische Bewertungsanfrage (je nach Einstellung der Firma)."
-        : "Der Kunde bekommt durch diese Buchung keine Nachricht, auch keine automatische Bewertungsanfrage.",
+      ...(benachrichtigen
+        ? [
+            "Der Kunde kann eine Nachricht bekommen: „Anzahlung erhalten“, wenn die vereinbarte Anzahlung damit gedeckt ist, und nach voller Zahlung die automatische Bewertungsanfrage (je nach Einstellung der Firma).",
+          ]
+        : [
+            "Der Kunde bekommt durch diese Buchung keine Nachricht. Für den Auftrag wird auch später keine automatische Bewertungsanfrage mehr vorgemerkt; von Hand geht sie weiter.",
+            anzahlungStumm
+              ? "Die vereinbarte Anzahlung ist gedeckt. „Anzahlung erhalten“ geht für diesen Auftrag auch später nicht automatisch raus."
+              : "„Anzahlung erhalten“ kann später noch rausgehen: wenn ein Mensch in der Oberfläche eine Zahlung bucht oder bearbeitet, eine vereinbarte Anzahlung dann gedeckt ist und Portal-Nachrichten eingeschaltet sind.",
+          ]),
       ...(vorschau && restDanach === 0 ? ["Der Auftrag ist danach voll bezahlt. Ist er durchgeführt und die Rechnung gestellt, wechselt er auf Bezahlt."] : []),
       ...(vorschau ? ["Vorschau: ID und Belegnummer gibt es nach der Vorschau nicht mehr."] : []),
     ],

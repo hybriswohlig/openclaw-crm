@@ -11,6 +11,7 @@ import { nameAusWert } from "@/lib/personen-name";
 import { parseReviewUrl } from "@/lib/reviews/review-url";
 import {
   BACKFILL_STICHTAG,
+  SPERRE_STILL_GEBUCHT,
   markeAusFirmenname,
   type BewertungFirma,
   type BewertungListe,
@@ -229,6 +230,7 @@ function dealsLesen(ws: string, grenze: Date, jetzt: Date) {
           OR EXISTS (
             SELECT 1 FROM review_vormerkungen v
             WHERE v.workspace_id = ${ws} AND v.deal_record_id = r.id
+              AND v.sperre IS DISTINCT FROM ${SPERRE_STILL_GEBUCHT}
           )
           OR EXISTS (
             SELECT 1
@@ -396,6 +398,7 @@ async function vormerkungenLesen(ws: string, ids: string[]): Promise<VormerkungS
       FROM review_vormerkungen v
       WHERE v.workspace_id = ${ws}
         AND v.deal_record_id IN (${idListe(ids)})
+        AND v.sperre IS DISTINCT FROM ${SPERRE_STILL_GEBUCHT}
       ORDER BY v.deal_record_id, v.created_at DESC, v.id DESC
     `)
   );

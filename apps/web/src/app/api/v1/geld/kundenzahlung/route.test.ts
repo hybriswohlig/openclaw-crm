@@ -21,6 +21,10 @@ const m = vi.hoisted(() => ({
   nachZahlung: vi.fn(),
   erinnerungenStoppen: vi.fn(),
   aktualisiereWartet: vi.fn(),
+  bezahltBisher: vi.fn(),
+  merken: vi.fn(),
+  aufheben: vi.fn(),
+  meldungen: vi.fn(),
 }));
 vi.mock("@/db", () => ({ db: {} }));
 vi.mock("@/lib/api-utils", async (orig) => ({ ...(await orig<typeof import("@/lib/api-utils")>()), getAuthContext: async () => m.ctx }));
@@ -60,7 +64,9 @@ vi.mock("@/services/dubletten", async (orig) => ({
   dublettenSperren: m.sperren,
 }));
 vi.mock("@/services/geld-bewegungen", async (orig) => ({ ...(await orig<typeof import("@/services/geld-bewegungen")>()), geldortBestandCents: m.bestand }));
-vi.mock("@/services/offener-rest", () => ({ offenerRest: m.offenerRest }));
+vi.mock("@/services/offener-rest", () => ({ offenerRest: m.offenerRest, bezahltBisherCent: m.bezahltBisher }));
+vi.mock("@/services/still-gebucht", () => ({ stillGebuchtMerken: m.merken, stilleSperreAufheben: m.aufheben }));
+vi.mock("@/services/zahlungsmeldungen", () => ({ ladeZahlungsmeldungen: m.meldungen }));
 vi.mock("@/services/customer-portal-notifications", () => ({ maybeNotifyDepositReceived: m.notify }));
 vi.mock("@/services/nach-zahlung", () => ({ nachZahlung: m.nachZahlung }));
 vi.mock("@/services/rechnungen", async (orig) => ({ ...(await orig<typeof import("@/services/rechnungen")>()), erinnerungenStoppen: m.erinnerungenStoppen }));
@@ -93,6 +99,10 @@ beforeEach(() => {
   m.offenerRest.mockResolvedValue({ gesamtCent: 200000, bezahltCent: 30000, restCent: 170000, quelle: "annahme" });
   m.bestand.mockImplementation(async (ex: unknown) => (ex === "TX" ? 150000 : 100000));
   m.dubletten.mockResolvedValue([]);
+  m.bezahltBisher.mockResolvedValue(30000);
+  m.merken.mockResolvedValue({ anzahlungStumm: false });
+  m.aufheben.mockResolvedValue(undefined);
+  m.meldungen.mockResolvedValue([]);
   m.nachZahlung.mockResolvedValue({ stufeGesetzt: false, bezahltAm: null });
   m.erinnerungenStoppen.mockResolvedValue(0);
 });
@@ -172,6 +182,24 @@ describe("POST /api/v1/geld/kundenzahlung: Vorschau", () => {
     m.offenerRest.mockResolvedValue({ gesamtCent: null, bezahltCent: 0, restCent: null, quelle: "stunden" });
     expect((await post(eingabe)).body.data).toMatchObject({ auftragswert: { betragCents: null, quelle: "stunden" }, offenerRest: { vorherCents: null, danachCents: null } });
   });
+
+  it("bisher gezahlt kommt aus der Transaktion: eine gleichzeitige andere Zahlung zählt mit und warnt", async () => {
+    m.bezahltBisher.mockImplementation(async (_ws: string, _d: string, ex: unknown) => (ex === "TX" ? 160000 : 30000));
+    for (const body of [eingabe, BUCHEN]) {
+      const r = await post(body);
+      expect(r.body.data).toMatchObject({ bisherGezahltCents: 160000, summeDanachCents: 210000, offenerRest: { vorherCents: 40000, danachCents: 0 } });
+      expect(r.body.data.warnungen.join()).toContain("übersteigen den Auftragswert");
+    }
+  });
+
+  it("offene Zahlungsmeldung des Kunden wird genannt, in Vorschau und Buchung", async () => {
+    m.meldungen.mockResolvedValue([{ eventId: "e1", gemeldetAm: "2026-12-09T10:00:00.000Z", betragCent: 50000, zahlungsart: null, variante: "deposit" }]);
+    for (const body of [eingabe, BUCHEN]) {
+      const text = (await post(body)).body.data.warnungen.join();
+      expect(text).toContain("als bezahlt gemeldet (Anzahlung, 2026-12-09)");
+      expect(text).toContain("Meldung in der Akte verwerfen");
+    }
+  });
 });
 
 describe("POST /api/v1/geld/kundenzahlung: Buchen", () => {
@@ -208,12 +236,49 @@ describe("POST /api/v1/geld/kundenzahlung: Buchen", () => {
       expect(m.nachZahlung).toHaveBeenLastCalledWith("w1", "d1", "u1", { ohneBewertungsAnker: true });
     }
     expect(m.notify).not.toHaveBeenCalled();
+    expect(m.merken).toHaveBeenCalledTimes(3);
+    expect(m.merken).toHaveBeenLastCalledWith("TX", { workspaceId: "w1", dealId: "d1", firmaId: "fK", userId: "u1" });
+    expect(m.aufheben).not.toHaveBeenCalled();
+  });
+
+  it("Hinweise in Vorschau und Buchung: Anzahlungsmeldung später möglich, außer sie ist abgeschaltet", async () => {
+    for (const body of [eingabe, BUCHEN]) {
+      m.merken.mockResolvedValue({ anzahlungStumm: false });
+      const offen = (await post(body)).body.data.hinweise.join("\n");
+      expect(offen).toContain("keine automatische Bewertungsanfrage mehr vorgemerkt");
+      expect(offen).toContain("„Anzahlung erhalten“ kann später noch rausgehen");
+      expect(offen).toContain("Portal-Nachrichten eingeschaltet");
+      m.merken.mockResolvedValue({ anzahlungStumm: true });
+      const stumm = (await post(body)).body.data.hinweise.join("\n");
+      expect(stumm).toContain("auch später nicht automatisch raus");
+      expect(stumm).not.toContain("kann später noch rausgehen");
+      expect(offen + stumm).not.toContain("—");
+    }
+  });
+
+  it("scheitert der Vermerk, ist nichts gebucht und keine Folge läuft", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    m.merken.mockRejectedValue(new Error("vermerk"));
+    expect((await post(BUCHEN)).status).toBe(500);
+    keineFolgen();
+    log.mockRestore();
+  });
+
+  it("bucht jemand im selben Moment in der Oberfläche, warnt die Antwort nach dem Buchen", async () => {
+    let suchen = 0;
+    m.dubletten.mockImplementation(async () => (++suchen < 3 ? [] : [{ id: "z1", datum: "2026-12-10" }, { id: "hand", datum: "2026-12-10" }]));
+    const r = await post(BUCHEN);
+    expect(r.status).toBe(201);
+    const text = r.body.data.warnungen.join();
+    expect(text).toContain("kam gleichzeitig dazu (hand vom 2026-12-10)");
   });
 
   it("kundeBenachrichtigen: true meldet wie die alte Route", async () => {
     await post({ ...BUCHEN, kundeBenachrichtigen: true });
     expect(m.notify).toHaveBeenCalledWith({ workspaceId: "w1", dealRecordId: "d1" });
     expect(m.nachZahlung).toHaveBeenCalledWith("w1", "d1", "u1", { ohneBewertungsAnker: false });
+    expect(m.aufheben).toHaveBeenCalledWith("TX", "w1", "d1");
+    expect(m.merken).not.toHaveBeenCalled();
   });
 
   it("Dublette: Vorschau warnt, Buchen 409, mit trotzDublette 201; gesucht wird auch unter der Sperre", async () => {
@@ -247,6 +312,29 @@ describe("POST /api/v1/geld/kundenzahlung: Buchen", () => {
   it("Datum fehlt: heute; Steuer nicht_steuerbar geht an den Dienst", async () => {
     await post({ ...BUCHEN, datum: undefined, steuer: "nicht_steuerbar" });
     expect(m.createPayment.mock.calls[0][2]).toMatchObject({ date: berlinDateString(), taxTreatment: "nicht_steuerbar" });
+  });
+
+  it("Grenzen: Betrag bis 100.000 €, Datum ab 2020-01-01 bis heute; darüber hinaus 400 mit deutscher Meldung, auch in der Vorschau", async () => {
+    const morgen = berlinDateString(new Date(Date.now() + 24 * 3600 * 1000));
+    for (const [e, text] of [
+      [{ betragCents: 10_000_001 }, "höchstens 100.000"],
+      [{ betragCents: 1e15 }, "höchstens 100.000"],
+      [{ datum: "2019-12-31" }, "vor dem 2020-01-01"],
+      [{ datum: "0020-10-05" }, "vor dem 2020-01-01"],
+      [{ datum: morgen }, "in der Zukunft"],
+      [{ datum: "9999-12-31" }, "in der Zukunft"],
+    ] as const) {
+      for (const body of [{ ...eingabe, ...e }, { ...BUCHEN, ...e, trotzDublette: true }]) {
+        const r = await post(body);
+        expect(r.status, JSON.stringify(e)).toBe(400);
+        expect(r.body.error).toMatchObject({ code: "EINGABE" });
+        expect(r.body.error.message).toContain(text);
+      }
+    }
+    expect(m.inTransaktion).not.toHaveBeenCalled();
+    for (const e of [{ betragCents: 10_000_000 }, { datum: "2020-01-01" }, { datum: berlinDateString() }]) {
+      expect((await post({ ...BUCHEN, ...e })).status, JSON.stringify(e)).toBe(201);
+    }
   });
 
   it("falsche Eingaben 400 ohne Buchung", async () => {

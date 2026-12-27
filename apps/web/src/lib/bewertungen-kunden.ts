@@ -149,6 +149,13 @@ export type VormerkungArt = (typeof VORMERKUNG_ARTEN)[number];
 export const VORMERKUNG_STATUS = ["offen", "gesendet", "verworfen", "gesperrt"] as const;
 export type VormerkungStatus = (typeof VORMERKUNG_STATUS)[number];
 
+/**
+ * `sperre` einer technischen Vormerkung (art „auto“, status „verworfen“): am
+ * Auftrag wurde still eine Zahlung gebucht, die Automatik lässt ihn aus. Kein
+ * Stand für Menschen: Arbeitsliste und Kundenakte lesen diese Zeilen nicht.
+ */
+export const SPERRE_STILL_GEBUCHT = "STILL_GEBUCHT";
+
 /** Darf der Treiber diese Vormerkung jetzt senden? Entwürfe sendet nie der Treiber. */
 export function vormerkungSendebereit(
   v: { art: VormerkungArt; status: VormerkungStatus; faelligAb: Date; fristBis: Date },

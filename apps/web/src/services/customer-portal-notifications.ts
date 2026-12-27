@@ -11,7 +11,9 @@
  *  - Master switch `portal_notifications_enabled` in workspace_settings,
  *    default OFF (same pattern as the sales agent flags).
  *  - At most one notification per (deal, kind), deduped via the
- *    `portal.notification_sent` activity event.
+ *    `portal.notification_sent` activity event. A silently booked deposit
+ *    (`portal.notification_unterdrueckt`, services/still-gebucht.ts) counts
+ *    as already sent.
  *  - NEVER creates a conversation, contact or deal. Only sends into an
  *    existing WhatsApp thread of the deal via the same service functions
  *    the inbox composer uses.
@@ -20,7 +22,7 @@
 
 import { kundenGruss, kundenText } from "@openclaw-crm/customer-portal-core";
 import { vornameFuerAnrede } from "@/lib/personen-name";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { activityEvents } from "@/db/schema";
 import { channelAccounts, inboxConversations } from "@/db/schema/inbox";
@@ -35,6 +37,7 @@ import { sendPortalNotificationEmail } from "./customer-portal-emails";
 import { sendBaileysReply, sendWhatsAppReply } from "./inbox-whatsapp";
 import { preisZahlungenCent } from "@/lib/preis-zahlungen";
 import { ladeBewertungModus } from "./bewertung-modus";
+import type { DbExecutor } from "./einsatz-personen";
 
 const KEY_ENABLED = "portal_notifications_enabled";
 
@@ -127,6 +130,23 @@ export async function maybeNotifyPortalEvent(
   }
 }
 
+/** Ist am Deal eine Anzahlung vereinbart und durch die gebuchten Zahlungen gedeckt? */
+export async function anzahlungGedeckt(dealRecordId: string, ex: DbExecutor = db): Promise<boolean> {
+  const [q] = await ex
+    .select({ depositRequiredCents: quotations.depositRequiredCents })
+    .from(quotations)
+    .where(eq(quotations.dealRecordId, dealRecordId))
+    .limit(1);
+  const required = q?.depositRequiredCents ?? 0;
+  if (required <= 0) return false;
+
+  const paymentRows = await ex
+    .select({ amount: payments.amount, taxTreatment: payments.taxTreatment })
+    .from(payments)
+    .where(eq(payments.dealRecordId, dealRecordId));
+  return preisZahlungenCent(paymentRows) >= required;
+}
+
 /**
  * Payments hook helper: fires `deposit_received` only once the deal actually
  * requires a deposit AND the sum of recorded payments covers it (same rule
@@ -137,21 +157,7 @@ export async function maybeNotifyDepositReceived(
   input: PortalNotificationInput
 ): Promise<void> {
   try {
-    const [q] = await db
-      .select({ depositRequiredCents: quotations.depositRequiredCents })
-      .from(quotations)
-      .where(eq(quotations.dealRecordId, input.dealRecordId))
-      .limit(1);
-    const required = q?.depositRequiredCents ?? 0;
-    if (required <= 0) return;
-
-    const paymentRows = await db
-      .select({ amount: payments.amount, taxTreatment: payments.taxTreatment })
-      .from(payments)
-      .where(eq(payments.dealRecordId, input.dealRecordId));
-    const receivedCents = preisZahlungenCent(paymentRows);
-    if (receivedCents < required) return;
-
+    if (!(await anzahlungGedeckt(input.dealRecordId))) return;
     await maybeNotifyPortalEvent("deposit_received", input);
   } catch (err) {
     console.error("[customer-portal-notifications] deposit check failed:", err);
@@ -171,7 +177,7 @@ async function wasAlreadySent(
       and(
         eq(activityEvents.workspaceId, input.workspaceId),
         eq(activityEvents.recordId, input.dealRecordId),
-        eq(activityEvents.eventType, "portal.notification_sent")
+        inArray(activityEvents.eventType, ["portal.notification_sent", "portal.notification_unterdrueckt"])
       )
     );
   return rows.some((r) => {

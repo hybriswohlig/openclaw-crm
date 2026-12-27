@@ -29,6 +29,7 @@ import {
   type BewertungListe,
   type TokenQuelle,
   type TokenZustand,
+  SPERRE_STILL_GEBUCHT,
   type VormerkungArt,
   type VormerkungStatus,
 } from "@/lib/bewertungen-kunden";
@@ -641,6 +642,7 @@ async function bewertungsLagen(
       ) t ON true
       LEFT JOIN LATERAL (
         SELECT * FROM review_vormerkungen rv WHERE rv.workspace_id = ${ws} AND rv.deal_record_id = d.id
+          AND rv.sperre IS DISTINCT FROM ${SPERRE_STILL_GEBUCHT}
         ORDER BY (rv.status = 'offen') DESC, rv.created_at DESC LIMIT 1
       ) m ON true
       WHERE d.id IN (${idListe(dealIds)}) AND d.deleted_at IS NULL

@@ -70,6 +70,8 @@ export type ActivityEventType =
   | "agent.action"
   | "portal.notification_sent"
   | "portal.notification_skipped"
+  // Zahlung still gebucht: diese Portal-Nachricht (payload.kind) geht an diesem Deal nie automatisch raus.
+  | "portal.notification_unterdrueckt"
   // Projekte & Operative Aufgaben (spec §10.1, plus project.member_role_changed
   // and project.milestone_created, which the spec omitted — every other
   // resource in the batch records an unconditional creation row, milestones
