@@ -201,6 +201,7 @@ export const CRM_TOOL_NAMES = [
   "crm_firmenverrechnung",
   "crm_abos_faellig",
   "crm_abo_buchen",
+  "crm_kundenzahlung_buchen",
   // ── Escape hatch ──────────────────────────────────────────────────
   "crm_api",
 ] as const;
@@ -448,6 +449,7 @@ export const GELD_WERKZEUG_NAMEN = [
   "crm_ausgabe_stornieren",
   "crm_konto_buchen",
   "crm_abo_buchen",
+  "crm_kundenzahlung_buchen",
 ] as const;
 
 /**

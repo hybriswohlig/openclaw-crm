@@ -8,7 +8,7 @@
  */
 import { and, eq, inArray, isNull, ne, sql } from "drizzle-orm";
 import { db } from "@/db";
-import { employeeLedger, expenses, geldUmbuchungen } from "@/db/schema";
+import { employeeLedger, expenses, geldUmbuchungen, payments } from "@/db/schema";
 import { centZuDezimal } from "@/lib/kosten-aufteilen";
 import type { DbExecutor } from "./einsatz-personen";
 
@@ -132,9 +132,40 @@ export async function kontoDubletten(
   return rows.map((r) => r.id);
 }
 
+export interface ZahlungDublette {
+  id: string;
+  datum: string;
+  belegnummer: string | null;
+}
+
 /**
- * Sperre für die Dubletten-Prüfung von Umbuchung und Ausgabe über die
- * Claude-Werkzeuge: Beratungssperre je Workspace, Art und Geldort, bis zum Ende
+ * Gleiche Kundenzahlung: gleicher Auftrag, gleicher Betrag, Datum ±3 Tage.
+ * Stornierte Zahlungen und ihre Gegenbuchungen zählen nicht. Älteste zuerst.
+ */
+export async function zahlungDubletten(
+  ws: string,
+  e: { dealId: string; betragCents: number; datum: string },
+  ex: DbExecutor = db
+): Promise<ZahlungDublette[]> {
+  return ex
+    .select({ id: payments.id, datum: payments.date, belegnummer: payments.receiptNumber })
+    .from(payments)
+    .where(
+      and(
+        eq(payments.workspaceId, ws),
+        eq(payments.dealRecordId, e.dealId),
+        eq(payments.amount, centZuDezimal(e.betragCents)),
+        sql`${payments.date} between (${e.datum}::date - 3) and (${e.datum}::date + 3)`,
+        isNull(payments.stornoVonPaymentId),
+        sql`NOT EXISTS (SELECT 1 FROM payments s WHERE s.storno_von_payment_id = ${payments.id})`
+      )
+    )
+    .orderBy(payments.date, payments.id);
+}
+
+/**
+ * Sperre für die Dubletten-Prüfung von Umbuchung, Ausgabe und Kundenzahlung über die
+ * Claude-Werkzeuge: Beratungssperre je Workspace, Art und Geldort (Kundenzahlung: je Auftrag), bis zum Ende
  * der Transaktion. Nur diese Werkzeuge nehmen sie, darum kein Warten im Kreis
  * mit den Wegen der Oberfläche (eine Zeilensperre am Geldort könnte gegen den
  * Belegnummer-Zähler einer gleichzeitigen Ausgabe verklemmen). Zwei gleiche
@@ -142,8 +173,8 @@ export async function kontoDubletten(
  * Auszahlungen und freie Kontobuchungen nutzen statt dessen die
  * Zuordnungssperre je Person und Firma.
  */
-export async function dublettenSperren(tx: DbExecutor, ws: string, art: "umbuchung" | "ausgabe", geldortIds: (string | null)[]): Promise<void> {
-  for (const id of [...new Set(geldortIds.filter((x): x is string => !!x))].sort()) {
+export async function dublettenSperren(tx: DbExecutor, ws: string, art: "umbuchung" | "ausgabe" | "kundenzahlung", ids: (string | null)[]): Promise<void> {
+  for (const id of [...new Set(ids.filter((x): x is string => !!x))].sort()) {
     await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`dublette:${art}:${ws}:${id}`}, 0))`);
   }
 }

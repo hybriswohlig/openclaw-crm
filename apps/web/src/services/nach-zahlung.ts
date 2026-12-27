@@ -20,10 +20,21 @@ import { stufenKategorie } from "./lagekarte/status";
 import { offenerRest } from "./offener-rest";
 import { statusWechselnWennNoch } from "./records";
 
+export interface NachZahlungOptionen {
+  /**
+   * true: `bezahlt_am` nicht setzen. Der Zeitpunkt ist der Anker der
+   * Bewertungs-Automatik (Cron `bewertung-auto`), die sonst dem Kunden eine
+   * Bewertungsanfrage schickt. Für das Nachbuchen alter Zahlungen; Leeren und
+   * Stufenwechsel laufen wie immer.
+   */
+  ohneBewertungsAnker?: boolean;
+}
+
 export async function nachZahlung(
   workspaceId: string,
   dealRecordId: string,
   userId: string | null,
+  opts: NachZahlungOptionen = {},
 ): Promise<{ stufeGesetzt: boolean; bezahltAm?: "gesetzt" | "geleert" | null }> {
   const rest = await offenerRest(workspaceId, dealRecordId);
   const rechnungGestellt = await hatGestellteRechnung(workspaceId, dealRecordId);
@@ -42,7 +53,7 @@ export async function nachZahlung(
   });
 
   let bezahltAm: "gesetzt" | "geleert" | null = null;
-  if (e.bezahltAmSetzen) {
+  if (e.bezahltAmSetzen && !opts.ohneBewertungsAnker) {
     const jetzt = new Date();
     const rows = await db
       .insert(dealWorkflowState)

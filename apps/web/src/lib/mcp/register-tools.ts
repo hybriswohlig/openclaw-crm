@@ -1673,6 +1673,24 @@ export function registerCrmTools(server: McpServer, req?: Request, zugriff: Geld
     }
   );
   geldTool(
+    "crm_kundenzahlung_buchen",
+    `Zahlung eines Kunden an einem Auftrag buchen, Anzahlung oder Zahlung, auch zum Nachbuchen alter Zahlungen. auftrag (Deal-ID, finden mit crm_search), betragCents (ganze Cent, 200 € = 20000), geldort (${GELDORT}; wo das Geld eingegangen ist), datum JJJJ-MM-TT (Tag des Eingangs, Standard heute), zahlungsart (Überweisung, PayPal, Bar, Karte oder Sonstiges), zahler, referenz (Verwendungszweck), notiz, steuer (betriebseinnahme, Standard, oder nicht_steuerbar für Kaution und durchlaufende Posten; das zählt nicht auf den Auftragswert). Die Firma ist die des Auftrags. Der Kunde bekommt keine Nachricht; nur mit kundeBenachrichtigen: true können die Meldung „Anzahlung erhalten“ und nach voller Zahlung die automatische Bewertungsanfrage rausgehen. Ist der Auftrag durchgeführt, die Rechnung gestellt und nichts mehr offen, wechselt er auf Bezahlt; offene Entwürfe für Zahlungserinnerungen werden gestoppt. Gleicher Betrag am selben Auftrag im Fenster ±3 Tage: Warnung, gebucht wird dann nur mit trotzDublette: true. Warnung auch, wenn die Zahlungen den Auftragswert übersteigen. Die Vorschau zeigt Auftrag, bisher gezahlt, Summe danach, offenen Rest und den Bestand des Geldorts vorher und danach. dryRun Standard true.`,
+    {
+      auftrag: z.string(),
+      betragCents: z.number(),
+      geldort: z.string(),
+      datum: z.string().optional(),
+      zahlungsart: z.string().optional(),
+      zahler: z.string().optional(),
+      referenz: z.string().optional(),
+      notiz: z.string().optional(),
+      steuer: z.enum(["betriebseinnahme", "nicht_steuerbar"]).optional(),
+      kundeBenachrichtigen: z.boolean().optional().describe("Standard false: keine Nachricht an den Kunden."),
+      trotzDublette: z.boolean().optional(),
+      dryRun,
+    }
+  );
+  geldTool(
     "crm_geldort_startbestand",
     `Startbestand eines Geldorts setzen (nur Admins): geldort (${GELDORT}), startbestandCents (ganze Cent, auch negativ, etwa beim Inhaber), startDatum JJJJ-MM-TT optional (ab dann zählen Zu- und Abgänge). Die Vorschau zeigt Startbestand und Bestand vorher und danach. dryRun Standard true.`,
     { geldort: z.string(), startbestandCents: z.number(), startDatum: z.string().optional(), dryRun }
@@ -1681,7 +1699,7 @@ export function registerCrmTools(server: McpServer, req?: Request, zugriff: Geld
   tool(
     server,
     "crm_api",
-    "Raw authenticated request to any /api/… path (escape hatch). A binary response (image, PDF) is wrapped as { _binary: true, mimeType, byteLength, contentBase64 } rather than being parsed as JSON, and a path with no route handler reports NOT_JSON_HTML instead of dumping the Next.js app shell. For inbox attachment bytes prefer crm_get_attachment — it returns a renderable image block; crm_api only ever gives you base64. Deal-field KI suggestions: GET /api/v1/deals/enrichment-suggestions and POST /api/v1/deals/{recordId}/enrichment-suggestions/{suggestionId} with {action:accept|reject}. Money: do NOT book expenses through crm_api. Use crm_ausgabe_buchen (preview with dryRun, duplicate warning, splits across deals), crm_ausgabe_stornieren and crm_konto_buchen. Writing to /api/v1/deals/{id}/expenses, /api/v1/financial/bookings, employee-costs, employee ledger, /lohn and private-transactions, and reading wages, employee accounts or private transactions, needs a key with the scope „Lohn und Geld“ (otherwise 403). Without it, finance reads leave out wages per person, employee accounts and private transactions.",
+    "Raw authenticated request to any /api/… path (escape hatch). A binary response (image, PDF) is wrapped as { _binary: true, mimeType, byteLength, contentBase64 } rather than being parsed as JSON, and a path with no route handler reports NOT_JSON_HTML instead of dumping the Next.js app shell. For inbox attachment bytes prefer crm_get_attachment — it returns a renderable image block; crm_api only ever gives you base64. Deal-field KI suggestions: GET /api/v1/deals/enrichment-suggestions and POST /api/v1/deals/{recordId}/enrichment-suggestions/{suggestionId} with {action:accept|reject}. Money: do NOT book expenses through crm_api. Use crm_ausgabe_buchen (preview with dryRun, duplicate warning, splits across deals), crm_ausgabe_stornieren and crm_konto_buchen. Customer payments: use crm_kundenzahlung_buchen (POST /api/v1/deals/{id}/payments is for humans only). Writing to /api/v1/deals/{id}/expenses, /api/v1/financial/bookings, employee-costs, employee ledger, /lohn and private-transactions, and reading wages, employee accounts or private transactions, needs a key with the scope „Lohn und Geld“ (otherwise 403). Without it, finance reads leave out wages per person, employee accounts and private transactions.",
     {
       method: z.enum(["GET", "POST", "PATCH", "PUT", "DELETE"]).optional(),
       path: z.string(),

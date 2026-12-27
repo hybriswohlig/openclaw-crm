@@ -171,6 +171,8 @@ export const MCP_MUTATING_TOOL_NAMES = new Set<string>([
   "crm_konto_buchen",
   // P4: Abo buchen.
   "crm_abo_buchen",
+  // Kundenzahlung an einem Auftrag.
+  "crm_kundenzahlung_buchen",
 ]);
 
 /**

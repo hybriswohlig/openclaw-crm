@@ -1858,7 +1858,7 @@ export const TOOLS: ToolDef[] = [
   {
     name: "crm_api",
     description:
-      "Raw authenticated request to any CRM path (escape hatch). path e.g. /api/v1/inbox/sync. Prefer specific tools when available. Deal-field KI suggestions: GET /api/v1/deals/enrichment-suggestions and POST /api/v1/deals/{recordId}/enrichment-suggestions/{suggestionId} with {action:accept|reject}. Money: writing expenses, company bookings, employee ledger, wages or private transactions, and reading wages, employee accounts or private transactions, needs a key with the scope „Lohn und Geld“ (otherwise 403). Expenses are better booked with crm_ausgabe_buchen (preview, duplicate warning) on the web MCP connector.",
+      "Raw authenticated request to any CRM path (escape hatch). path e.g. /api/v1/inbox/sync. Prefer specific tools when available. Deal-field KI suggestions: GET /api/v1/deals/enrichment-suggestions and POST /api/v1/deals/{recordId}/enrichment-suggestions/{suggestionId} with {action:accept|reject}. Money: writing expenses, company bookings, employee ledger, wages or private transactions, and reading wages, employee accounts or private transactions, needs a key with the scope „Lohn und Geld“ (otherwise 403). Expenses are better booked with crm_ausgabe_buchen (preview, duplicate warning) on the web MCP connector. Customer payments: crm_kundenzahlung_buchen there, or POST /api/v1/geld/kundenzahlung with {auftrag, betragCents, geldort, datum, zahlungsart, dryRun:false} (key with the scope „Lohn und Geld“; without dryRun:false it is only a preview); POST /api/v1/deals/{id}/payments is for humans only.",
     inputSchema: {
       type: "object",
       properties: {

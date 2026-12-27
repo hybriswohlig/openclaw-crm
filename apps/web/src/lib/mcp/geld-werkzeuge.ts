@@ -38,10 +38,18 @@ import {
   pruefeAusgabeEingabe,
   type AusgabeAnteilAnsicht,
 } from "@/services/ausgabe";
-import { aboDubletten, ausgabeDubletten, auszahlungDubletten, dublettenSperren, kontoDubletten, umbuchungDubletten } from "@/services/dubletten";
+import { aboDubletten, ausgabeDubletten, auszahlungDubletten, dublettenSperren, kontoDubletten, umbuchungDubletten, zahlungDubletten } from "@/services/dubletten";
 import { teamLohnLesen, teamLohnSetzen } from "@/services/einsatz";
 import type { DbExecutor } from "@/services/einsatz-personen";
-import { getProfitSummary, resolveDealOperatingCompany } from "@/services/financial";
+import { createPayment, getProfitSummary, resolveDealOperatingCompany } from "@/services/financial";
+import { maybeNotifyDepositReceived } from "@/services/customer-portal-notifications";
+import { nachZahlung } from "@/services/nach-zahlung";
+import { offenerRest } from "@/services/offener-rest";
+import { erinnerungenStoppen } from "@/services/rechnungen";
+import { aktualisiereWartet } from "@/services/wartet";
+import type { IncomeTaxTreatment } from "@/lib/expense-categories";
+import { centZuDezimal } from "@/lib/kosten-aufteilen";
+import { ZAHLUNGSART_FEHLER, zahlungsartAus } from "@/lib/zahlungsart";
 import { geldortBestandCents, ladeBewegungen, ladeGeldUebersicht } from "@/services/geld-bewegungen";
 import { featureStart, geldortAendern, ladeFirmen } from "@/services/geldorte";
 import { KONTO_BUCHUNG_TEXT, KontoBuchungFehler, kontoBuchen, pruefeKontoBuchung, type KontoBuchungArt, type KontoBuchungEingabe } from "@/services/konto-buchung";
@@ -112,6 +120,8 @@ export const GELD_SCHREIB_WERKZEUGE = [
   "crm_konto_buchen",
   // P4: Abo aus einer Vorlage als Ausgabe buchen.
   "crm_abo_buchen",
+  // Kundenzahlung (Anzahlung oder Zahlung) an einem Auftrag, auch zum Nachbuchen.
+  "crm_kundenzahlung_buchen",
 ] as const;
 export const GELD_WERKZEUGE = [...GELD_LESE_WERKZEUGE, ...GELD_SCHREIB_WERKZEUGE] as const;
 export type GeldWerkzeug = (typeof GELD_WERKZEUGE)[number];
@@ -1434,6 +1444,157 @@ function eindeutigVorlage<T extends { id: string; name: string; aktiv: boolean }
   );
 }
 
+const ZAHLUNG_STEUER: readonly IncomeTaxTreatment[] = ["betriebseinnahme", "nicht_steuerbar"];
+
+/** Wie `textAus`, aber ein falscher Typ ist ein Fehler statt still leer (die Route hat kein Schema davor). */
+function zahlungText(v: unknown, feld: string): string | undefined {
+  if (v !== undefined && v !== null && typeof v !== "string") throw fehler("EINGABE", `„${feld}“ muss Text sein.`);
+  return textAus(v, feld) ?? undefined;
+}
+
+/**
+ * Kundenzahlung an einem Auftrag buchen, über denselben Dienst wie
+ * `POST /deals/[recordId]/payments` (`createPayment`), Quelle „api“. Auch
+ * `POST /api/v1/geld/kundenzahlung` läuft hierüber.
+ *
+ * Der Kunde bekommt nur mit `kundeBenachrichtigen: true` eine Nachricht. Ohne
+ * den Schalter fällt die Meldung „Anzahlung erhalten“ weg, und `nachZahlung`
+ * setzt `bezahlt_am` nicht: daran hängt die automatische Bewertungsanfrage.
+ */
+async function kundenzahlungBuchenWerkzeug(ctx: GeldKontext, a: Args) {
+  const ws = ctx.workspaceId;
+  const vorschau = istVorschau(a);
+  const trotz = a.trotzDublette === true;
+  const benachrichtigen = a.kundeBenachrichtigen === true;
+  await startPruefen(ws);
+  const betragCents = cents(a.betragCents, "betragCents")!;
+  if (a.datum !== undefined && a.datum !== null && typeof a.datum !== "string") throw fehler("EINGABE", "„datum“ muss JJJJ-MM-TT sein.");
+  const datum = datumAus(a.datum);
+  const art = zahlungsartAus(a.zahlungsart);
+  if (art === "ungueltig") throw fehler("EINGABE", ZAHLUNGSART_FEHLER);
+  const steuer = (zahlungText(a.steuer, "steuer") ?? "betriebseinnahme") as IncomeTaxTreatment;
+  if (!ZAHLUNG_STEUER.includes(steuer)) throw fehler("EINGABE", "„steuer“ muss betriebseinnahme oder nicht_steuerbar sein.");
+  const zahler = zahlungText(a.zahler, "zahler");
+  const referenz = zahlungText(a.referenz, "referenz");
+  const notiz = zahlungText(a.notiz, "notiz");
+
+  const auftrag = await auftragAufloesen(ws, text(a.auftrag) ?? "");
+  const ort = await geldortAufloesen(ws, text(a.geldort) ?? "");
+  const [firmaId, firmen, stand, bestandVorher] = await Promise.all([
+    resolveDealOperatingCompany(ws, auftrag.id),
+    ladeFirmen(ws),
+    offenerRest(ws, auftrag.id),
+    geldortBestandCents(db, ws, ort.id),
+  ]);
+  const firma = firmaId ? { id: firmaId, name: firmen.find((f) => f.id === firmaId)?.name ?? null } : null;
+  // Kaution und durchlaufende Posten zählen wie überall nicht auf den Preis.
+  const zaehlt = steuer === "betriebseinnahme";
+  const summeDanach = stand.bezahltCent + (zaehlt ? betragCents : 0);
+  const restDanach = stand.gesamtCent === null ? null : Math.max(0, stand.gesamtCent - summeDanach);
+
+  const warnungen: string[] = [];
+  const was = `eine Zahlung über ${betragCents} Cent um den ${datum} (±3 Tage) am Auftrag ${auftrag.name}`;
+  const treffer = async (ex: DbExecutor) =>
+    (await zahlungDubletten(ws, { dealId: auftrag.id, betragCents, datum }, ex)).map((d) => `${d.id} vom ${d.datum}`);
+  const w = dublettenRegel(vorschau, await treffer(db), trotz, was);
+  if (w) warnungen.push(w);
+  if (zaehlt && stand.gesamtCent !== null && summeDanach > stand.gesamtCent) {
+    warnungen.push(`Die Zahlungen übersteigen den Auftragswert: danach ${euroText(summeDanach)} gezahlt bei ${euroText(stand.gesamtCent)}.`);
+  }
+  if (!zaehlt) warnungen.push("Nicht steuerbar (etwa Kaution): zählt nicht auf den Auftragswert und bekommt keine Belegnummer.");
+  if (!firma) warnungen.push("Der Auftrag hat keine Firma: die Zahlung bekommt keine Belegnummer.");
+  else if (ort.operatingCompanyId !== firma.id) {
+    warnungen.push(`Der Geldort gehört zu ${ort.firmaName}, nicht zur Firma des Auftrags: die Zahlung zählt in der Verrechnung zwischen den Firmen.`);
+  }
+  if (datum < ort.startDatum) warnungen.push(`Das Datum liegt vor dem Startdatum des Geldorts (${ort.startDatum}): die Zahlung ändert seinen Bestand nicht.`);
+  if (datum > berlinDateString()) warnungen.push("Das Datum liegt in der Zukunft.");
+
+  const g = await buchen(ws, vorschau, async (tx) => {
+    // Unter Sperre noch einmal suchen (zwei gleiche Aufrufe nacheinander).
+    await dublettenSperren(tx, ws, "kundenzahlung", [auftrag.id]);
+    dublettenRegel(vorschau, await treffer(tx), trotz, was);
+    const zahlung = await createPayment(
+      ws,
+      auftrag.id,
+      {
+        date: datum,
+        amount: centZuDezimal(betragCents),
+        payer: zahler,
+        paymentMethod: art,
+        reference: referenz,
+        notes: notiz,
+        operatingCompanyId: firmaId,
+        taxTreatment: steuer,
+        quelle: "api",
+        createdBy: ctx.userId,
+        geldortId: ort.id,
+      },
+      tx
+    );
+    return { zahlung, bestandDanach: await geldortBestandCents(tx, ws, ort.id) };
+  });
+  const { zahlung, bestandDanach } = g.ergebnis;
+  const folgen = vorschau ? null : await kundenzahlungFolgen(ctx, auftrag.id, benachrichtigen);
+  if (folgen) warnungen.push(...folgen.warnungen);
+
+  return {
+    ...kopf(vorschau),
+    id: zahlung.id,
+    belegnummer: zahlung.receiptNumber,
+    auftrag,
+    firma,
+    betragCents,
+    datum,
+    zahlungsart: art,
+    zahler: zahler ?? null,
+    referenz: referenz ?? null,
+    notiz: notiz ?? null,
+    steuer,
+    bisherGezahltCents: stand.bezahltCent,
+    summeDanachCents: summeDanach,
+    // quelle: rechnung, annahme, angebot, stunden (Betrag steht erst mit der Rechnung fest) oder keins.
+    auftragswert: { betragCents: stand.gesamtCent, quelle: stand.quelle },
+    offenerRest: { vorherCents: stand.restCent, danachCents: restDanach },
+    geldort: ortKurz(ort),
+    geldortBestand: { vorherCents: bestandVorher, danachCents: bestandDanach },
+    kundeBenachrichtigen: benachrichtigen,
+    ...(folgen ? { stufeAufBezahlt: folgen.stufeGesetzt } : {}),
+    hinweise: [
+      benachrichtigen
+        ? "Der Kunde kann eine Nachricht bekommen: „Anzahlung erhalten“, wenn die vereinbarte Anzahlung damit gedeckt ist, und nach voller Zahlung die automatische Bewertungsanfrage (je nach Einstellung der Firma)."
+        : "Der Kunde bekommt durch diese Buchung keine Nachricht, auch keine automatische Bewertungsanfrage.",
+      ...(vorschau && restDanach === 0 ? ["Der Auftrag ist danach voll bezahlt. Ist er durchgeführt und die Rechnung gestellt, wechselt er auf Bezahlt."] : []),
+      ...(vorschau ? ["Vorschau: ID und Belegnummer gibt es nach der Vorschau nicht mehr."] : []),
+    ],
+    warnungen,
+  };
+}
+
+/**
+ * Folgen nach dem Festschreiben, wie an der Zahlungs-Route. Die Zahlung steht
+ * schon: ein Fehler hier wird Warnung, nie ein Fehler des Aufrufs (sonst bucht
+ * jemand noch einmal).
+ */
+async function kundenzahlungFolgen(ctx: GeldKontext, dealId: string, benachrichtigen: boolean): Promise<{ stufeGesetzt: boolean; warnungen: string[] }> {
+  const ws = ctx.workspaceId;
+  const warnungen: string[] = [];
+  const schritt = async <T>(was: string, fn: () => Promise<T>): Promise<T | null> => {
+    try {
+      return await fn();
+    } catch (err) {
+      console.error(`[kundenzahlung] ${was} fehlgeschlagen:`, err);
+      warnungen.push(`Die Zahlung ist gebucht, aber dieser Schritt hat nicht geklappt: ${was}.`);
+      return null;
+    }
+  };
+  // `createPayment` lässt das mit eigener Transaktion des Aufrufers aus.
+  await schritt("Anzeige „Rechnung offen“ nachführen", () => aktualisiereWartet(ws, dealId));
+  if (benachrichtigen) await schritt("Kunden benachrichtigen", () => maybeNotifyDepositReceived({ workspaceId: ws, dealRecordId: dealId }));
+  const nach = await schritt("Stufe nachführen", () => nachZahlung(ws, dealId, ctx.userId, { ohneBewertungsAnker: !benachrichtigen }));
+  await schritt("offene Zahlungserinnerungen stoppen", () => erinnerungenStoppen(ws, dealId, "zahlung"));
+  return { stufeGesetzt: nach?.stufeGesetzt === true, warnungen };
+}
+
 // ─── Einstieg ───────────────────────────────────────────────────────────────
 
 export function istGeldWerkzeug(name: string): name is GeldWerkzeug {
@@ -1499,5 +1660,7 @@ async function geldWerkzeugAusfuehren(ctx: GeldKontext, name: GeldWerkzeug, args
       return abosFaelligWerkzeug(ctx, args);
     case "crm_abo_buchen":
       return aboBuchenWerkzeug(ctx, args);
+    case "crm_kundenzahlung_buchen":
+      return kundenzahlungBuchenWerkzeug(ctx, args);
   }
 }
