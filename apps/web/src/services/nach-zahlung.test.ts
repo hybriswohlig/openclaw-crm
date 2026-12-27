@@ -119,6 +119,14 @@ describe("nachZahlung", () => {
     }));
   });
 
+  it("ohneBewertungsAnker: Stufe wird Bezahlt, bezahlt_am bleibt leer (keine automatische Bewertungsanfrage)", async () => {
+    mocks.offenerRest.mockResolvedValue({ gesamtCent: 248000, bezahltCent: 248000, restCent: 0, quelle: "annahme" });
+    dbLiefert(GESTELLT, ZUSTAND_LEER, DURCHGEFUEHRT, [{ id: "st-bezahlt" }]);
+    await expect(nachZahlung(ws, deal, "usr-1", { ohneBewertungsAnker: true })).resolves.toEqual({ stufeGesetzt: true, bezahltAm: null });
+    expect(mocks.insert).not.toHaveBeenCalled();
+    expect(stand.stufe).toBe("st-bezahlt");
+  });
+
   it("setzt von Durchgeführt auf Bezahlt, wenn eine Rechnung da ist und der Rest 0 ist, mit den Folgen des Stufenwechsels", async () => {
     mocks.offenerRest.mockResolvedValue({ gesamtCent: 248000, bezahltCent: 248000, restCent: 0, quelle: "annahme" });
     dbLiefert(GESTELLT, ZUSTAND_LEER, DURCHGEFUEHRT, [{ id: "st-bezahlt" }]);

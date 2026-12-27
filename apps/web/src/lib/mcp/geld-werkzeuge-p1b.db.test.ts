@@ -123,6 +123,8 @@ describe.skipIf(!url)("Geld-Werkzeuge mit den P1b-Diensten", { timeout: 60_000 }
       await sql`delete from geld_umbuchungen where workspace_id = ${ws}`;
       await sql`update expenses set storno_von_expense_id = null where workspace_id = ${ws}`;
       await sql`delete from expenses where workspace_id = ${ws}`;
+      await sql`update payments set storno_von_payment_id = null where workspace_id = ${ws}`;
+      await sql`delete from payments where workspace_id = ${ws}`;
       await sql`delete from geld_import_zeilen where workspace_id = ${ws}`;
       await sql`delete from beleg_number_counters where workspace_id = ${ws}`;
       await sql`delete from geldorte where workspace_id = ${ws}`;
@@ -351,5 +353,35 @@ describe.skipIf(!url)("Geld-Werkzeuge mit den P1b-Diensten", { timeout: 60_000 }
     expect(w[3]).toEqual([]);
     const r = await importBuchen(ws, text, v.pruefcode, null);
     expect(r.gebucht).toBe(4);
+  });
+
+  it("Kundenzahlung: Vorschau ohne Spur, Buchen mit Belegnummer und Bestand, Dublette ±3 Tage, storniert zählt nicht", async () => {
+    const args = { auftrag: dealA, betragCents: 50000, geldort: "Barkasse Kottke", datum: "2026-12-15", zahlungsart: "Bar", zahler: "Meier", referenz: "Anzahlung" };
+    const v = await vorschauOhneSpur("crm_kundenzahlung_buchen", args);
+    expect(v).toMatchObject({ bisherGezahltCents: 0, summeDanachCents: 50000, auftrag: { id: dealA, name: "Umzug Meier" }, firma: { id: firmaK, name: "Kottke-Umzüge" }, warnungen: [] });
+    expect(v.geldortBestand.danachCents - v.geldortBestand.vorherCents).toBe(50000);
+
+    const b = await buchen("crm_kundenzahlung_buchen", args);
+    const [z] = await sql`select *, date::text as tag from payments where id = ${b.id}`;
+    expect(z).toMatchObject({
+      workspace_id: ws, deal_record_id: dealA, operating_company_id: firmaK, amount: "500.00", tag: "2026-12-15", payer: "Meier", payment_method: "cash",
+      reference: "Anzahlung", quelle: "api", geldort_id: barK, tax_treatment: "betriebseinnahme", receipt_number: b.belegnummer,
+    });
+    expect(b.belegnummer).toMatch(/^K-E-2026-\d{4}$/);
+    expect(b.geldortBestand).toEqual(v.geldortBestand);
+
+    // Fenster ±3 Tage, anderer Tag davor, anderer Betrag und anderer Auftrag sind frei.
+    expect((await vorschauOhneSpur("crm_kundenzahlung_buchen", { ...args, datum: "2026-12-18" })).warnungen.join()).toContain("mögliche Dublette");
+    expect((await fehlerVon(buchen("crm_kundenzahlung_buchen", { ...args, datum: "2026-12-12" }))).code).toBe("DUBLETTE");
+    for (const frei of [{ datum: "2026-12-19" }, { datum: "2026-12-11" }, { betragCents: 50001 }, { auftrag: dealB }]) {
+      expect((await vorschauOhneSpur("crm_kundenzahlung_buchen", { ...args, ...frei })).warnungen, JSON.stringify(frei)).toEqual([]);
+    }
+    // Zwei gleiche Aufrufe gleichzeitig: genau einer bucht.
+    const doppelt = await Promise.allSettled([1, 2].map(() => buchen("crm_kundenzahlung_buchen", { ...args, auftrag: dealC })));
+    expect(doppelt.map((d) => d.status).sort()).toEqual(["fulfilled", "rejected"]);
+
+    const { stornierePayment } = await import("@/services/financial");
+    await stornierePayment(ws, dealA, b.id, "falsch gebucht", "u");
+    expect((await vorschauOhneSpur("crm_kundenzahlung_buchen", args)).warnungen).toEqual([]);
   });
 });

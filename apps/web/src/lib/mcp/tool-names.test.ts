@@ -530,7 +530,7 @@ describe("Lohn- und Geld-Werkzeuge (P3)", () => {
       const text = web.get(name) ?? "";
       expect(text, name).toContain("dryRun");
     }
-    for (const name of ["crm_auszahlung_buchen", "crm_umbuchung_buchen", "crm_ausgabe_buchen", "crm_geldort_startbestand", "crm_konto_buchen"]) {
+    for (const name of ["crm_auszahlung_buchen", "crm_umbuchung_buchen", "crm_ausgabe_buchen", "crm_geldort_startbestand", "crm_konto_buchen", "crm_kundenzahlung_buchen"]) {
       expect(web.get(name), name).toContain("Cent");
     }
   });
@@ -546,6 +546,16 @@ describe("Lohn- und Geld-Werkzeuge (P3)", () => {
     expect(web.get("crm_ausgabe_buchen")).not.toContain("geht hier noch nicht");
     expect(web.get("crm_konto_buchen")).toContain("trotzDublette");
     expect(web.get("crm_konto_buchung_korrigieren")).toContain("Sachbezug");
+  });
+});
+
+describe("Lohn- und Geld-Werkzeuge: Kundenzahlung", () => {
+  it("schreibend, nennt Dublette und Schalter für die Kundennachricht; crm_api verweist darauf", () => {
+    expect(GELD_SCHREIB_WERKZEUGE as readonly string[]).toContain("crm_kundenzahlung_buchen");
+    const web = webRegistry();
+    expect(web.get("crm_kundenzahlung_buchen")).toContain("trotzDublette");
+    expect(web.get("crm_kundenzahlung_buchen")).toContain("kundeBenachrichtigen: true");
+    expect(web.get("crm_api")).toContain("crm_kundenzahlung_buchen");
   });
 });
 

@@ -244,6 +244,7 @@ describe("Lohn und Geld nur mit Scope „geld“ am Schlüssel", () => {
     "crm_konto_buchen",
     // P4: Abo aus einer Vorlage buchen.
     "crm_abo_buchen",
+    "crm_kundenzahlung_buchen",
   ];
   async function werkzeuge(): Promise<string[]> {
     const body = await readRpc(await POST(rpc("tools/list", 1)));
@@ -271,7 +272,7 @@ describe("Lohn und Geld nur mit Scope „geld“ am Schlüssel", () => {
     for (const n of GELD_LESEN) expect(namen).not.toContain(n);
   });
 
-  it("voller Schlüssel mit Scope: alle elf", async () => {
+  it("voller Schlüssel mit Scope: alle", async () => {
     auth.getAuthContext.mockResolvedValue({ ...AUTH_CTX, apiKeyGeld: true });
     const namen = await werkzeuge();
     for (const n of [...GELD_LESEN, ...GELD_BUCHEN]) expect(namen).toContain(n);

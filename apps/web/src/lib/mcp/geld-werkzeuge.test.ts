@@ -208,6 +208,7 @@ describe("Geld-Werkzeuge: schreiben", () => {
       "crm_umbuchung_buchen",
       "crm_ausgabe_buchen",
       "crm_geldort_startbestand",
+      "crm_kundenzahlung_buchen",
     ] as const) {
       const f = await fehlerVon(geldWerkzeug(ctx, name, { dryRun: false }));
       expect(f.code, name).toBe("NICHT_EINGERICHTET");

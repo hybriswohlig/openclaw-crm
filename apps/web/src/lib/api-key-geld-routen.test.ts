@@ -77,6 +77,7 @@ describe("API-Schlüssel auf /api/v1/geld/** (W2)", () => {
       ["/api/v1/geld/ausgabe", "GET"],
       ["/api/v1/geld/orte", "POST"],
       ["/api/v1/geld/einstellungen", "PATCH"],
+      ["/api/v1/geld/kundenzahlung", "POST"],
     ] as const) {
       const r = await ergebnis(pfad, method, ["*"]);
       expect(r.status, pfad).toBe(403);

@@ -354,6 +354,30 @@ describe("ALTE_GELD_ROUTEN gegen die route.ts-Dateien", () => {
     expect(Object.keys(AUSNAHMEN).filter((k) => !gebraucht.has(k))).toEqual([]);
   });
 
+  it("Wächter: unter /api/v1/geld schreibt ein Schlüssel mit Scope nur an den geführten Routen, sonst nur ein Mensch", () => {
+    const MIT_SCOPE: Record<string, string> = {
+      "POST /api/v1/geld/orte": "Geldort anlegen (Admin), bewegt kein Geld.",
+      "PATCH /api/v1/geld/orte/[id]": "Geldort ändern (Admin).",
+      "PATCH /api/v1/geld/einstellungen": "Lohn-Einstellungen (Admin).",
+      "POST /api/v1/geld/kundenzahlung": "Kundenzahlung mit Vorschau und Dublettenwarnung, wie crm_kundenzahlung_buchen.",
+    };
+    const offen: string[] = [];
+    for (const datei of routeDateien(path.join(V1, "geld"))) {
+      const text = readFileSync(datei, "utf8");
+      const helfer = menschenHelfer(text);
+      for (const { methode, rumpf } of handler(text)) {
+        // „Mensch oder Scope“ ist keine Nur-Mensch-Sperre.
+        if (methode === "GET" || (nurMenschen(rumpf, helfer) && !/apiKeyGeld/.test(rumpf))) continue;
+        offen.push(`${methode} ${pfadVonDatei(datei)}`);
+      }
+    }
+    expect(offen.sort()).toEqual(Object.keys(MIT_SCOPE).sort());
+    // Die alte Zahlungs-Route bleibt nur für Menschen.
+    const alt = handler(readFileSync(PFADE.get("/api/v1/deals/[id]/payments")!, "utf8")).find((h) => h.methode === "POST")!.rumpf;
+    expect(alt).toMatch(/!istMensch\(ctx\)\) return forbidden/);
+    expect(alt).not.toContain("apiKeyGeld");
+  });
+
   it("Wächter findet bekannte Fälle (sonst prüft er nichts)", () => {
     const pfadDatei = (rel: string) => path.join(API, rel, "route.ts");
     expect(geldRelevant(pfadDatei("v1/financial/bookings"))).toBe(true);
