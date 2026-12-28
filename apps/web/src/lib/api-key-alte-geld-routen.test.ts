@@ -383,6 +383,7 @@ describe("ALTE_GELD_ROUTEN gegen die route.ts-Dateien", () => {
       "PATCH /api/v1/geld/orte/[id]": "Geldort ändern (Admin).",
       "PATCH /api/v1/geld/einstellungen": "Lohn-Einstellungen (Admin).",
       "POST /api/v1/geld/kundenzahlung": "Kundenzahlung mit Vorschau und Dublettenwarnung, wie crm_kundenzahlung_buchen.",
+      "POST /api/v1/geld/auszahlung": "Mitarbeiter-Auszahlung einzeln und sammel; stornieren bleibt nur für Menschen.",
     };
     const offen: string[] = [];
     for (const datei of routeDateien(path.join(V1, "geld"))) {
