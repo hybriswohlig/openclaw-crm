@@ -606,15 +606,11 @@ export class SocketManager {
       this.armResumeWatch(entry, !freshPair);
 
       sock.ev.on("creds.update", () => {
-        // While catch-up is pending, write through immediately. The debounce
-        // otherwise loses the race with the post-scan reconnect, and the
-        // socket that receives history would load `me.id` without the flag.
-        if (authState.isHistoryCatchupPending()) {
-          void authState.flush().catch((err) => {
-            accountLog.warn({ err }, "[manager] catch-up flag flush failed");
-          });
-          return;
-        }
+        // Nie am Drosselschutz vorbei schreiben. Früher lief hier bei gesetztem
+        // Catch-up-Flag bei jeder Meldung ein sofortiger Voll-PUT des Blobs;
+        // hing das Flag fest, wurden daraus 2,5 PUTs pro Sekunde (2,9 TB im
+        // Dezember 2026). Den Pairing-Fall (neue creds.me.id, Reconnect nach
+        // dem QR-Scan) schreibt crm-auth-state selbst sofort.
         authState.markDirty();
       });
 
@@ -721,7 +717,18 @@ export class SocketManager {
             );
             return;
           }
-          // Reconnect path.
+          // Reconnect path. Der nächste Socket lädt den Blob per GET: vorher
+          // den letzten Stand schreiben (wartet auch auf einen laufenden PUT)
+          // und diesen Handle schließen, damit er später nichts überschreibt.
+          try {
+            await authState.flush();
+          } catch (err) {
+            accountLog.warn(
+              { err },
+              "[manager] flush before reconnect failed; next socket may load an older state",
+            );
+          }
+          authState.detach();
           entry.retryCount += 1;
           accountLog.info(
             { delayMs: decision.delayMs, retryCount: entry.retryCount },

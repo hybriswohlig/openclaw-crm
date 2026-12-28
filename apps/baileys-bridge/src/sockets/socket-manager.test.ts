@@ -84,6 +84,7 @@ describe("SocketManager.reset", () => {
       version: string | null;
       browserSet: boolean;
       sock: ReturnType<typeof fakeSocket>;
+      creds: { registrationId: number } | null;
     }> = [];
     const manager = new SocketManager({
       crm,
@@ -99,6 +100,7 @@ describe("SocketManager.reset", () => {
           version: config.version ? config.version.join(".") : null,
           browserSet: config.browser != null,
           sock,
+          creds: (config.auth?.creds as { registrationId: number } | undefined) ?? null,
         });
         return sock as unknown as WASocket;
       },
@@ -112,6 +114,8 @@ describe("SocketManager.reset", () => {
     assert.equal(opened[1]?.meId, "session-b");
     assert.equal(opened[1]?.syncFullHistory, false);
 
+    // Echte Änderung, sonst entfällt der PUT als „unverändert“.
+    opened[0]!.creds!.registrationId = 4242;
     await opened[0]!.sock.emit("creds.update", {});
     mock.timers.tick(PERSIST_DEBOUNCE_MS);
     assert.equal(puts.length, 1);
@@ -511,5 +515,76 @@ describe("history catch-up and on-demand resync", () => {
       assert.equal(silent.empty, true);
       assert.equal(silent.reason, "whatsapp_returned_nothing");
     }
+  });
+});
+
+describe("SocketManager reconnect", () => {
+  afterEach(() => {
+    mock.timers.reset();
+  });
+
+  it("writes the latest creds before the next socket loads them, and the old handle never writes again", async () => {
+    mock.timers.enable({ apis: ["setTimeout"] });
+    let stored: unknown = { creds: { me: { id: "session-a" } }, keys: {} };
+    const calls: string[] = [];
+    const crm = {
+      async getAuthState() {
+        calls.push("get");
+        return stored;
+      },
+      async putAuthState(_id: string, state: unknown) {
+        calls.push("put");
+        stored = state;
+      },
+      async getHistoryCursor() {
+        return { supported: false, historySince: null };
+      },
+      async postPairing() {},
+    } as unknown as CrmClient;
+    const opened: Array<{
+      sock: ReturnType<typeof fakeSocket>;
+      creds: { registrationId: number; me?: { id: string } } | null;
+    }> = [];
+    const manager = new SocketManager({
+      crm,
+      log: createLogger("silent"),
+      async resolveWaVersion() {
+        return { version: [2, 3000, 1056491763], isLatest: true };
+      },
+      openSocket(config) {
+        const sock = fakeSocket();
+        opened.push({
+          sock,
+          creds: (config.auth?.creds as { registrationId: number } | undefined) ?? null,
+        });
+        return sock as unknown as WASocket;
+      },
+    });
+
+    await manager.start(A);
+    assert.equal(opened.length, 1);
+    assert.deepEqual(calls, ["get"]);
+
+    // Änderung, die noch auf dem Drossel-Timer liegt, dann Close 515.
+    opened[0]!.creds!.registrationId = 4711;
+    await opened[0]!.sock.emit("creds.update", {});
+    await opened[0]!.sock.emit("connection.update", {
+      connection: "close",
+      lastDisconnect: { error: { output: { statusCode: 515 } } },
+    });
+    assert.deepEqual(calls, ["get", "put"]);
+
+    mock.timers.tick(5_000);
+    await tick();
+    await tick();
+    assert.equal(opened.length, 2);
+    assert.deepEqual(calls, ["get", "put", "get"]);
+    assert.equal(opened[1]!.creds!.registrationId, 4711);
+
+    // Der alte Handle ist geschlossen: auch viel später kommt kein PUT von ihm.
+    await opened[0]!.sock.emit("creds.update", {});
+    mock.timers.tick(600_000);
+    await tick();
+    assert.deepEqual(calls, ["get", "put", "get"]);
   });
 });
