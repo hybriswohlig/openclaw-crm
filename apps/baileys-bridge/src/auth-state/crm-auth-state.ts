@@ -46,6 +46,20 @@ interface FullState {
 }
 
 export const PERSIST_DEBOUNCE_MS = 500;
+/**
+ * Mindestabstand zwischen zwei PUTs des Zugangsblobs je Konto. Der Blob ist
+ * inzwischen rund 1 MB groß und läuft bei jedem PUT durch Vercel (Fast Origin
+ * Transfer). Im Dezember 2026 schrieb die Bridge ihn zwölf Tage lang etwa
+ * 2,5 Mal pro Sekunde und verursachte 2,9 TB. Mit 15 s sind es höchstens
+ * 5760 Schreibvorgänge pro Tag und Konto, auch wenn Baileys ununterbrochen
+ * Änderungen meldet. Ausnahmen, die die Sperre bewusst umgehen: `flush()`
+ * (Abschalten), `setHistoryCatchupPending()` (Ende des History-Abgleichs) und
+ * ein Wechsel der Identität `creds.me.id` (Pairing, damit der Reconnect nach
+ * dem QR-Scan die Sitzung findet).
+ */
+export const MIN_PERSIST_INTERVAL_MS = 15_000;
+/** Nach fehlgeschlagenen PUTs verdoppelt sich der Abstand bis zu dieser Grenze. */
+export const MAX_PERSIST_BACKOFF_MS = 300_000;
 
 export interface CrmAuthStateHandle {
   state: AuthenticationState;
@@ -61,6 +75,11 @@ export interface CrmAuthStateHandle {
    * written before this resolves.
    */
   flush: () => Promise<void>;
+  /**
+   * Close this handle without deleting the CRM blob (reconnect: the next socket
+   * loads a fresh handle). Call `flush()` first; afterwards nothing is written.
+   */
+  detach: () => void;
   /** True while this account still needs the post-pair full history sync. */
   isHistoryCatchupPending: () => boolean;
   /**
@@ -116,44 +135,113 @@ export async function makeCrmAuthState(params: {
   let persistTimer: NodeJS.Timeout | null = null;
   let inflight: Promise<void> | null = null;
   let closed = false;
-  const schedulePersist = () => {
-    if (closed) return;
-    if (persistTimer) clearTimeout(persistTimer);
+  // Beginn des letzten PUT und sein Inhalt. Ein Snapshot, der dem zuletzt
+  // geschriebenen (oder beim Start geladenen) gleicht, wird nicht gesendet.
+  let lastPutAt: number | null = null;
+  let failedPuts = 0;
+  let lastPersistedJson: string | null = remote
+    ? JSON.stringify(JSON.parse(JSON.stringify(cached, BufferJSON.replacer)))
+    : null;
+  let lastPersistedMeId: string | null = remote
+    ? (cached.creds.me?.id ?? null)
+    : null;
+  // Der geplante Timer ist ein Sofort-Timer (Identitätswechsel beim Pairing).
+  let persistTimerImmediate = false;
+  const currentGap = () =>
+    Math.min(
+      MIN_PERSIST_INTERVAL_MS * 2 ** Math.min(failedPuts, 10),
+      MAX_PERSIST_BACKOFF_MS,
+    );
+  const armTimer = (wait: number, immediate: boolean) => {
+    persistTimerImmediate = immediate;
     persistTimer = setTimeout(() => {
       persistTimer = null;
+      persistTimerImmediate = false;
       void persistNow();
-    }, PERSIST_DEBOUNCE_MS);
+    }, wait);
   };
-  const persistNow = async (): Promise<void> => {
+  // Drosselung statt Debounce: ein bereits geplanter Schreibvorgang wird nicht
+  // weiter hinausgeschoben, sonst käme er bei Dauer-Änderungen nie an die Reihe.
+  // Er schreibt den Stand zum Zeitpunkt des Auslösens.
+  const schedulePersist = () => {
     if (closed) return;
+    // Pairing: neue Identität sofort schreiben, der Reconnect nach dem Scan
+    // liest den Blob. Nur ohne vorherigen Fehler, sonst gilt der Backoff, und
+    // ein schon geplanter Sofort-Timer wird nicht noch einmal neu gesetzt.
+    const identityChanged = (cached.creds.me?.id ?? null) !== lastPersistedMeId;
+    if (identityChanged && failedPuts === 0) {
+      if (persistTimer && persistTimerImmediate) return;
+      if (persistTimer) clearTimeout(persistTimer);
+      armTimer(0, true);
+      return;
+    }
+    if (persistTimer) return;
+    // Die Uhr kann zurückspringen: die Wartezeit ist nie länger als der Abstand.
+    const wait =
+      lastPutAt !== null
+        ? Math.max(
+            PERSIST_DEBOUNCE_MS,
+            currentGap() -
+              Math.min(Math.max(Date.now() - lastPutAt, 0), currentGap()),
+          )
+        : PERSIST_DEBOUNCE_MS;
+    armTimer(wait, false);
+  };
+  /** @returns false, wenn der PUT abgelehnt wurde (Aufrufer können warnen). */
+  const persistNow = async (): Promise<boolean> => {
+    if (closed) return true;
     // Wait out a write that already captured a snapshot, then write the
     // current cache. Scheduling another debounce here used to let flush()
     // return while that follow-up was still pending, so a later delete
     // lost the race to the PUT.
     while (inflight) {
       await inflight;
-      if (closed) return;
+      if (closed) return true;
     }
-    if (closed) return;
-    const snapshot = JSON.parse(
-      JSON.stringify(cached, BufferJSON.replacer),
-    );
+    if (closed) return true;
+    const snapshotJson = JSON.stringify(cached, BufferJSON.replacer);
+    if (snapshotJson === lastPersistedJson) {
+      log.debug(
+        { accountId },
+        "[crm-auth-state] state unchanged; skipping PUT",
+      );
+      return true;
+    }
+    const snapshot = JSON.parse(snapshotJson);
+    // Die Identität aus dem Snapshot merken, nicht aus dem Stand nach dem PUT:
+    // währenddessen kann ein QR-Scan eine neue Identität gesetzt haben.
+    const snapshotMeId = cached.creds.me?.id ?? null;
+    let ok = true;
     let write!: Promise<void>;
     write = (async () => {
       try {
         if (closed) return;
+        lastPutAt = Date.now();
         await crm.putAuthState(accountId, snapshot);
-      } catch (err) {
-        log.error(
-          { err, accountId },
-          "[crm-auth-state] persist failed; will retry on next change",
+        lastPersistedJson = snapshotJson;
+        lastPersistedMeId = snapshotMeId;
+        failedPuts = 0;
+        log.info(
+          { accountId, bytes: Buffer.byteLength(snapshotJson) },
+          "[crm-auth-state] persisted",
         );
+      } catch (err) {
+        ok = false;
+        failedPuts += 1;
+        log.error(
+          { err, accountId, failedPuts },
+          "[crm-auth-state] persist failed; retrying with backoff",
+        );
+        // Auch ohne weitere Änderung neu versuchen, sonst bleibt der Stand
+        // eines ruhigen Kontos bis zum nächsten Ereignis ungesichert.
+        if (!persistTimer) schedulePersist();
       } finally {
         if (inflight === write) inflight = null;
       }
     })();
     inflight = write;
     await write;
+    return ok;
   };
 
   const keys: SignalKeyStore = {
@@ -220,22 +308,36 @@ export async function makeCrmAuthState(params: {
         clearTimeout(persistTimer);
         persistTimer = null;
       }
-      await persistNow();
+      // Scheitert der PUT, bleibt der Backoff-Timer aus persistNow gesetzt und
+      // schreibt den Stand später; der Aufrufer bekommt trotzdem den Fehler.
+      if (!(await persistNow())) {
+        throw new Error("catch-up flag was not persisted");
+      }
     },
     flush: async () => {
       if (closed) return;
       // persistNow waits for an in-flight PUT and then writes the latest
-      // cache. A creds.update during that write only arms the debounce, so
-      // keep going until the timer and the request are both idle.
-      for (;;) {
-        if (closed) return;
-        if (persistTimer) {
-          clearTimeout(persistTimer);
-          persistTimer = null;
-        }
-        await persistNow();
-        if (closed) return;
-        if (!persistTimer && !inflight) return;
+      // cache. Genau ein Durchgang: Änderungen, die während dieses letzten
+      // PUT eintreffen, würden sonst Schreibvorgang um Schreibvorgang
+      // nachziehen und flush() unter Dauer-Events nie beenden.
+      if (persistTimer) {
+        clearTimeout(persistTimer);
+        persistTimer = null;
+      }
+      if (!(await persistNow())) {
+        throw new Error("auth state was not persisted");
+      }
+    },
+    /**
+     * Schließt dieses Handle, ohne den Blob im CRM zu löschen: kein geplanter
+     * oder späterer Schreibvorgang mehr. Nach einem Reconnect darf der alte
+     * Handle nie den Stand des neuen überschreiben.
+     */
+    detach: () => {
+      closed = true;
+      if (persistTimer) {
+        clearTimeout(persistTimer);
+        persistTimer = null;
       }
     },
     clear: async () => {
@@ -253,6 +355,8 @@ export async function makeCrmAuthState(params: {
         historyCatchupPending: false,
       };
       cached = fresh;
+      lastPersistedJson = null;
+      lastPersistedMeId = null;
       // Replace the live references the socket holds, so any in-flight
       // operations see the wiped state too.
       state.creds = fresh.creds;
